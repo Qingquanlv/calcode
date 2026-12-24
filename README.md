@@ -6,13 +6,19 @@
 
 **English** · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-CalCode is a macOS desktop app for scheduling coding agents and following their work. Plan a task on a calendar, link the exact session, and compare the scheduled time with the agent’s actual activity on a Gantt chart.
+**Move more projects forward in the same workday.**
 
-![Planned work grouped by tag, session progress on the Gantt chart, and the right-hand Main Chat using sample data](.github/assets/workspace-tasks-after.png)
+https://github.com/user-attachments/assets/36aeac77-fd25-4c17-b67f-a7ecf4159f71
 
-## Try it from source
+CalCode is a macOS app for coordinating coding agents across projects. Schedule work in **Main chat** on the right and check the calendar on the left. Reserve time to focus, then open the **Inbox** to answer questions and review results in one sitting. **Insights** shows where agents spent time waiting and what to change tomorrow.
 
-Use an **Apple Silicon Mac running macOS 14 or later**, Node.js 24 with npm, and Xcode Command Line Tools. Run `xcode-select --install` if `swiftc --version` fails. The first run may download Electron.
+> Block 10:00–10:45 tomorrow for coding and 10:45–11:00 for questions and reviews. Check for conflicts and show me the plan before changing my calendar.
+
+## Run from source
+
+Use an **Apple Silicon Mac running macOS 14 or later**, Node.js 24 with npm, and Xcode Command Line Tools. Run `xcode-select --install` if `swiftc --version` fails. The first install may download Electron.
+
+Development and packaged builds **share a local profile**. Quit the other instance and check any existing automation schedules before starting. Use a separate macOS account if you need an isolated test profile.
 
 ```sh
 git clone https://github.com/Qingquanlv/calcode.git
@@ -22,53 +28,99 @@ npm run build:helper
 npm run dev
 ```
 
-Development and packaged builds use the **same local profile**. Quit any other instance first. If you have configured automation before, check your schedules before starting a development build. For a separate test profile, use another macOS account.
+## Schedule your first event
 
-1. Open **Settings** with ⌘, and choose System, English, or 简体中文. Changes apply immediately. System uses Simplified Chinese for Chinese locales and English otherwise.
-2. Open **Calendar**. You can skip the initial Apple Calendar import. Create a test event with a title and a project. Leave automatic session creation off for a first run. Local drafts appear on the board before you push changes to Calendar.
-3. In **Tasks**, refresh and link a session. Inspect the planned block, activity, and replies. Completing a row marks it completed locally in CalCode without modifying native client archives.
-4. Use **Insights** for activity and waiting time. To try **Automation**, connect a repository in observe mode first. Review incoming events before enabling dispatch or worktree creation.
+CalCode looks for agents on your Mac. In the [first-launch dialog](.github/assets/link-en.png), choose which agents’ sessions CalCode may read and click **Link selected**, or choose **Maybe later**. Scanning makes no model request. Linking sends no messages and starts no tasks. If no agents are detected, choose **Look around** or **Use an API key** to set up chat.
 
-In **Tasks**, **By tag** groups tasks that share a lightweight tag and collects untagged tasks under **Untagged**. **By project** lets you collapse entire projects. When you hide the task list, use the [group names on the timeline](.github/assets/gantt-folded-after.png) to expand or collapse each group. Click the month in Calendar or the date above the Gantt chart to select a [time range](.github/assets/calendar-range-en.png). Both dates are included. Choose **Set exact times** to specify minutes. The arrows move by the selected span and **Today** returns to the current day.
+1. **Draft a plan.** With a model available and the Main chat input empty, click **Try an example**. Check the date and time, then send the draft yourself. The unchanged example can only add one local event, “Review plans for the week.” It starts on the next hour or half hour and lasts 30 minutes. It cannot launch an agent or sync to Apple Calendar. Edited examples are handled as regular messages.
+2. **Check the schedule.** When you see “Added to your calendar,” choose **View Gantt**. The same event appears in **Tasks** as a dashed bar. Once a linked session starts, the row shows actual activity and time spent waiting for you.
+3. **Check progress.** Choose **View execution dashboard** to open **Insights**. If you’ve only scheduled work, there may be no activity or usage to report yet.
+4. **Connect a project when ready.** Choose **Next**, then **Set up** to open **Automation**. Choose **Got it** to finish the tour without configuring anything.
 
-After choosing a range or paging in **Calendar**, open **Tasks** in the sidebar to see that same period on the Gantt chart. Changing the chart’s dates leaves Calendar unchanged. Simply switching tabs keeps your latest Gantt selection. Clicking a task time within the range scrolls to it without shifting the dates. If the chart is empty, you can open that same range in Calendar.
+Without a model, create an event manually in Calendar or choose **Skip to Gantt**. Press ⌘, to open Settings, where you can change the language, configure agents, or **Replay the tour**.
 
-**Calendar** and **Tasks** share a mini calendar. In the sidebar, clicking a date opens that full day view, sets the range start, and previews up to three items below; dragging or Shift-clicking another date applies the range right away. In smaller windows, with the sidebar collapsed, or in Calendar’s Month view, click the date heading to open the mini calendar: clicking a date previews it and sets the range start (choose **View day** to open that day), and dragging or Shift-clicking updates the draft until you click **Apply**. Any exact start and end times you set are kept across sidebar re-anchoring + Shift-click, Shift-extending from the current start, and the top mini calendar. Browsing months leaves the current range unchanged.
+## Run projects in parallel
 
-In Calendar, dots reflect your event search. In Tasks, dots and previews count local task plans across all tools and statuses. Click a plan to highlight its matching Gantt rows, switching to that day if it falls outside the current range. This keeps your filters and leaves sessions closed.
+Go to **Automation → New project → Choose folder**, select a local code folder and save. Every project includes a **Manual tasks** workflow. Try it with a small task first.
 
-In **Tasks**, combine the **Tag**, **Source**, **Priority**, **Tool**, and inline **Status** filters. Each count reflects the other filters. Hover over or focus an option and choose **Only** to isolate it. **Tasks** has no built-in review or export entry; reviews live in **Insights**. **Insights** supports **Today**, **This week**, **This month**, **Last 3 / 7 / 14 / 30 days**, or custom ranges of up to 31 days ending today or earlier, plus tag and agent filters. In **Automation**, combine the last 24 hours with repository and status filters.
+| Goal | How to do it |
+| --- | --- |
+| Start work yourself | Create an event in **Calendar**, select the project and agent, check the working directory and choose **Start now**. |
+| Start at a set time | On a timed event, select an agent and enable **Start a session when the event begins**. Put the scope and acceptance criteria in the notes and keep CalCode running. |
+| Run tests after development | Add development as a prerequisite for testing. Every prerequisite must be marked complete. Work awaiting review still needs approval. **Allow early start** lets a scheduled session start early when prerequisites are complete and a slot is free. |
+| Share plans across agents | Group related tasks with a tag. Put designs or handoff notes in the **Tag shared folder** while agents work in separate Git worktrees. |
+| Answer questions and review work | Open the **Inbox** to see questions, errors and work awaiting review in priority order. Marking work complete in CalCode leaves the original client’s archive unchanged. |
 
-In **Insights**, the top **Review report** bar shows a local summary (**Tasks / subtasks**, **Planned / AI active**, **Blocked / review**, and **Tokens / cost**) scoped to the Insights page’s selected period, task, and agent filters, including unlinked subtasks. It is computed locally with no model key or API request. Click **View review** to expand the AI review tabs (**AI yesterday report** for the full previous local day, **AI today so far** from local midnight to now, and **AI 7-day** for today and the six preceding local days). AI reviews ignore board and Insights filters and include all linked tasks across enabled agents that have scheduled work or AI activity in that window. Opening the panel or switching tabs makes no model request; a single request sending linked task metadata plus cached summaries or conversation excerpts to your configured model runs only when you click **Generate AI review** (or **Regenerate**). Neither the local overview nor the AI review provides one-click Markdown export or copy; after generating an AI report (or immediately from the local snapshot), you can inspect **Report sources**, select and copy the rendered text manually, or click **Send recommendations to main chat** to drop only the distilled recommendations straight into the main Assistant thread for upcoming calendar scheduling (drafts are not sent until you submit them).
+In Main chat, use `/breakdown` to find steps that can run in parallel and `/plan` to fit them around your commitments. Open a temporary side thread to investigate a separate issue. To attach an existing session to a scheduled task, open **Tasks**, click **Refresh**, then **Link**.
 
-For ranges longer than 1,460 days, Calendar shows local events first. Choose **Pull from Mac** to fetch the entire range in batches. If a batch fails, the existing cache stays intact.
+![Work across projects grouped by tag, with session activity and Main chat on the right (sample data)](.github/assets/workspace-tasks-after.png)
 
-## Integrations
+### Bring in work from GitHub or GitLab
 
-| Tool | Browse sessions | Start and reply via CLI | Completion |
-| --- | --- | --- | --- |
-| Codex | Yes | `codex` | Local completion |
-| OpenCode | Yes | `opencode` | Local completion |
-| Claude Code | Yes | `claude` | Local completion |
-| AGY Client | Yes | Desktop only | Local completion |
-| AGY CLI | Yes | `agy` | Local completion |
-| DeepSeek Harness | Yes | `dsh` | Local completion |
+Sign in with `gh auth login` or `glab auth login --hostname gitlab.com`. For self-hosted GitLab, use the same host in the CLI and CalCode. Open the project, choose **New workflow**, then select the repository, event types, labels and permitted authors. Workflows can watch issues, pull or merge requests, comments and inline reviews, and CI failures on the default branch.
 
-Install and sign in to the tools you use. Set an absolute CLI path in Settings if the app cannot find a command. Session support depends on the client’s local data format. CalCode reads local agent sessions strictly read-only and never modifies native client archives.
+Check two independent settings before saving. A preset may have selected some options for you.
 
-- **Apple Calendar** uses a Swift EventKit helper. Allow Calendar access when you want to import or push changes. Pushing to a shared calendar can affect other people.
-- **Assistant & Inbox** support both OpenAI-compatible model providers and local CLI agents (`codex`, `claude`, `opencode`, `agy`, `dsh`) with live streaming replies, isolated side threads for deep diagnosis without polluting main chat context, `04:00` cross-day warm context handover, live Markdown memory (`MEMORY.md` / `USER.md`), and an **Inbox** triage queue for blocked or review-ready subtasks. Summaries, reviews and automated assessments may send selected session or repository content to the configured model and incur charges; local scheduling and the task board need no model key.
-- **Voice input** uses a macOS Swift Speech helper (`speech-helper`) when you click the microphone button in Assistant. It prefers on-device recognition when supported and falls back to Apple speech services otherwise.
-- **Repository automation** uses authenticated `gh` or `glab`. Run `gh auth login` or `glab auth login --hostname gitlab.com` in Terminal. For self-hosted GitLab, use the same host in CalCode and the CLI. Incoming issues, comments, reviews and CI failures flow through `DeterministicTriggerDispatcher` into flat scheduled tasks (`calendar_event_automation`) and lightweight grouping tags (`tags`); scheduled agents can run in isolated worktrees, verify delivery, open PRs/MRs, self-heal failing CI (bounded), and queue external replies via the Outbox according to each repository's trust and reply mode. After an interrupted launch, check the original client before retrying.
+- **Auto-create calendar events** enables background polling and scheduling for that source. Turning it off stops polling.
+- **Start an agent session at the scheduled time** controls execution. To collect tickets and decide when to start each one yourself, enable only the first option.
+
+Check the prompt, verification command, post-run action and external reply policy. For a first run, you can keep changes local and disable external replies. Automatic pushes and PR/MR creation require isolated Git worktrees. If a launch is interrupted, check the original client before retrying.
+
+## Use today’s review to plan tomorrow
+
+In **Insights**, filter by date range, tag and agent to inspect deliveries, concurrency, waiting time and estimated cost. The **Tasks completed** and **Blocked / review** counts in the **Review report** bar use those filters and are calculated locally. Opening **View review** or browsing history makes no model request.
+
+**Start with local data.** If there are tasks in the selected period, choose **Send recommendations to main chat** to draft a message with open items and blockers. If you have an AI review, the draft includes its recommendations. Read it and send it yourself. It asks for a calendar preview before changes and separate confirmation before saving lasting rules to memory.
+
+**Investigate a bottleneck.** Choose a period and click **Generate AI review** or **Regenerate**. These reports use fixed windows in local time, independent of dashboard filters. Session evidence comes from linked tasks across enabled agents. The diagnosis also distinguishes scheduled work that hasn’t started, unmet prerequisites and results waiting for approval.
+
+| Report | Time covered |
+| --- | --- |
+| AI yesterday report | The entire previous day |
+| AI today so far | Local midnight to generation time |
+| AI 7-day | The six preceding calendar days plus today so far |
+
+The review identifies the main bottleneck, groups waiting and rework by cause, and proposes two or three experiments with measurable targets. For example, if agents spent 15 minutes waiting for clarification, agree on acceptance criteria before starting work. In the next review, see whether that wait fell to five minutes or less.
+
+![Review with sample data showing causes of delays, improvement targets and the handoff to Main chat](.github/assets/review-en.png)
+
+Reports are saved locally by period and date. Expand **Report sources** when session evidence is available. The next report of the same type can check how the previous experiments went. You can also use `/review` in Main chat to query the same underlying metrics.
+
+<details>
+<summary>Calendar navigation, task filters and metric definitions</summary>
+
+- Click the month in Calendar or the date above the Gantt chart to [choose a date range](.github/assets/calendar-range-en.png). Both dates are included by default. Choose **Set exact times** for minute precision. Drag or Shift-click dates in the sidebar to apply a range immediately. In the popover, choose **Apply**.
+- Open Tasks after changing dates in Calendar to see the same period. Changing the Gantt range leaves Calendar unchanged. Calendar dots reflect event searches. Task dots count all local plans. Selecting a plan keeps your filters.
+- Group tasks **By tag** or **By project**. With the list hidden, click [group names on the timeline](.github/assets/gantt-folded-after.png) to expand or collapse them. Combine tag, source, priority, tool and status filters. Choose **Only** to isolate an option.
+- Insights covers today, this week, this month, the last 3, 7, 14 or 30 days, or a custom 1–31 day period ending today or earlier. Deliveries are counted by completion date, so the total may differ from the number currently complete. Reviews exclude cancelled tasks, but token usage includes tokens they consumed. Missing usage may be estimated from conversations. Check your provider’s bill for actual costs.
+
+</details>
+
+## Agents, data and permissions
+
+CalCode reads linked tools’ local session records without modifying them. Install and sign in to the tools you use. If a command is missing, set its absolute path in **Settings → Task agents**.
+
+| Browse local sessions from | Start or continue a conversation with |
+| --- | --- |
+| Codex | `codex` |
+| OpenCode | `opencode` |
+| Claude Code | `claude` |
+| AGY CLI | `agy` |
+| DeepSeek Harness | `dsh` |
+| AGY Client | View sessions only. Continue in the desktop client. |
+
+- **Apple Calendar.** Local planning requires no Calendar permission. **Pull from Mac** and **Sync to Mac** use EventKit to read and write calendar data. Pushing changes to a shared calendar can affect other people. For ranges over 1,460 days, Calendar shows local events first and lets you pull updates in batches.
+- **Model requests.** Main chat and AI reviews support OpenAI-compatible providers and local CLIs. Testing a connection, sending messages, generating reports and opening some Inbox cards for automatic analysis may incur charges. Task details, session summaries or excerpts, errors and relevant memory may reach the configured model. A local CLI follows its own provider settings.
+- **Voice input.** When you click the microphone in Main chat, CalCode prefers on-device recognition when supported and may otherwise use Apple speech services.
 
 ## Development
 
 ```sh
-npm run check       # TypeScript, tests, production bundles and notices
+npm run check       # Types, tests, production builds, notices and public file scan
 npm run build:mac   # Local arm64 app and DMG under dist/
 ```
 
-The macOS build uses ad hoc signing and is not notarized for public binary distribution yet. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Community guidelines](CODE_OF_CONDUCT.md).
+The macOS build uses ad hoc signing and is not yet notarized for public binary distribution. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Community guidelines](CODE_OF_CONDUCT.md).
 
 ## License
 
