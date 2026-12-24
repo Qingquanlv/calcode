@@ -32,6 +32,14 @@ Load command 12
       cmd LC_MAIN`
 }
 
+it('runs native builds and repository checks on Intel macOS under the required check name', () => {
+  const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')
+  const job = workflow.split(/^  macos:$/m)[1]?.split(/^  \w+:/m)[0]
+  expect(job).toMatch(/^    runs-on: macos-\d+-intel$/m)
+  expect(job).toContain('name: macOS / Node 24')
+  expect(job).toMatch(/- run: npm run build:helper\s+- run: npm run check$/m)
+})
+
 describe('macOS deployment target', () => {
   let versions: Record<string, string>
   beforeEach(() => {
