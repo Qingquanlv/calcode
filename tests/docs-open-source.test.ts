@@ -61,8 +61,12 @@ describe('open-source documentation hygiene', () => {
     expect(readmeZh).toContain('.github/assets/workspace-tasks-after.png')
     expect(readmeEn).toContain('[Changelog](CHANGELOG.md)')
     expect(readmeEn).toContain('[Roadmap](ROADMAP.md)')
+    expect(readmeEn).toContain('https://github.com/Qingquanlv/calcode/releases')
+    expect(readmeEn).toContain('xattr -cr /Applications/CalCode.app')
     expect(readmeZh).toContain('[更新日志](CHANGELOG.md)')
     expect(readmeZh).toContain('[路线图](ROADMAP.md)')
+    expect(readmeZh).toContain('https://github.com/Qingquanlv/calcode/releases')
+    expect(readmeZh).toContain('xattr -cr /Applications/CalCode.app')
 
     const gitignore = readFileSync(resolve(root, '.gitignore'), 'utf8')
     expect(gitignore.split(/\r?\n/)).toContain('docs/')

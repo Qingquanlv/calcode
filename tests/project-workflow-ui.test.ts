@@ -291,7 +291,8 @@ describe('project workflow UI & Pure-CI 4-hook controls', () => {
       expect(zhManualEditHtml).not.toContain('>Manual<')
       expect(zhManualEditHtml).toContain('任务设置')
       expect(zhManualEditHtml).toContain('执行前提示词')
-      expect(zhManualEditHtml).toContain('交付')
+      expect(zhManualEditHtml).not.toContain('>交付<')
+      expect(zhManualEditHtml).not.toContain('自动推送并创建 PR/MR')
       expect(zhManualEditHtml).not.toContain('Worktree 初始化命令')
       expect(zhManualEditHtml).not.toContain('执行后本地快筛命令')
       expect(zhManualEditHtml).not.toContain('门禁通过后交付动作')
@@ -305,6 +306,8 @@ describe('project workflow UI & Pure-CI 4-hook controls', () => {
       expect(zhProjectHtml).toContain('项目配置')
       expect(zhProjectHtml).toContain('新建工作流')
       expect(zhProjectHtml).toContain('GitHub · acme/calcode')
+      expect(zhProjectHtml).toContain('无（仅保留本地改动） · 含执行前补充 Prompt')
+      expect(zhProjectHtml).not.toContain('自动推送并创建 PR/MR')
       expect(zhProjectHtml).not.toContain('全部事件')
       expect(zhProjectHtml).not.toContain('全部来源')
       const multi = render({
@@ -322,7 +325,7 @@ describe('project workflow UI & Pure-CI 4-hook controls', () => {
       expect(enHtml).toContain('Manual tasks')
       expect(enHtml).toContain('Task settings')
       expect(enHtml).toContain('Pre-run prompt')
-      expect(enHtml).toContain('Delivery')
+      expect(enHtml).not.toContain('>Delivery<')
       expect(enHtml).not.toMatch(/\p{Script=Han}/u)
 
       const enProjectHtml = render({

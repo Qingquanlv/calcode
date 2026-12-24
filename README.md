@@ -4,7 +4,7 @@
 
 # CalCode
 
-**English** · [简体中文](README.zh-CN.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+**English** · [简体中文](README.zh-CN.md) · [Releases](https://github.com/Qingquanlv/calcode/releases) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 **Move more projects forward in the same workday.**
 
@@ -14,9 +14,22 @@ CalCode is a macOS app for coordinating coding agents across projects. Schedule 
 
 > Block 10:00–10:45 tomorrow for coding and 10:45–11:00 for questions and reviews. Check for conflicts and show me the plan before changing my calendar.
 
-## Run from source
+## Install on macOS
 
-Use an **Apple Silicon Mac running macOS 14 or later**, Node.js 24 with npm, and Xcode Command Line Tools. Run `xcode-select --install` if `swiftc --version` fails. The first install may download Electron.
+Requires an **Apple Silicon Mac running macOS 14 or later**.
+
+1. Download the latest `arm64` `.dmg` from [**GitHub Releases**](https://github.com/Qingquanlv/calcode/releases) and drag **CalCode.app** into `/Applications`.
+2. Preview builds use ad hoc signing and are not Apple-notarized yet. Clear the macOS quarantine attribute once in Terminal before first launch:
+
+```sh
+xattr -cr /Applications/CalCode.app
+```
+
+3. Open **CalCode** from `/Applications`.
+
+### Run from source
+
+Install Node.js 24 with npm and Xcode Command Line Tools. Run `xcode-select --install` if `swiftc --version` fails. The first install may download Electron.
 
 Development and packaged builds **share a local profile**. Quit the other instance and check any existing automation schedules before starting. Use a separate macOS account if you need an isolated test profile.
 

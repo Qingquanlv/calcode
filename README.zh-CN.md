@@ -4,7 +4,7 @@
 
 # CalCode
 
-[English](README.md) · **简体中文** · [更新日志](CHANGELOG.md) · [路线图](ROADMAP.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
+[English](README.md) · **简体中文** · [下载安装包](https://github.com/Qingquanlv/calcode/releases) · [更新日志](CHANGELOG.md) · [路线图](ROADMAP.md) · [参与贡献](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
 
 **同样的一天，推进更多项目。**
 
@@ -14,9 +14,22 @@ CalCode 是一款 macOS 桌面应用，帮你安排多个项目里的编程智�
 
 > 明天 10:00 到 10:45 留给我写代码。10:45 到 11:00 集中答疑和验收。先检查有没有冲突，给我看排期再改日历。
 
-## 从源码运行
+## 下载与安装
 
-准备一台 **macOS 14 或更高版本的 Apple 芯片 Mac**，安装 Node.js 24、npm 和 Xcode 命令行工具。若 `swiftc --version` 不可用，运行 `xcode-select --install`。首次安装可能需要下载 Electron。
+支持 **macOS 14 或更高版本的 Apple 芯片 Mac（arm64）**。
+
+1. 前往 [**GitHub Releases**](https://github.com/Qingquanlv/calcode/releases) 下载最新 `arm64` `.dmg` 安装包，将 **CalCode.app** 拖入 `/Applications`（应用程序）。
+2. 当前预览版使用临时签名、尚未完成 Apple 公证，首次打开前请在终端执行一次以下命令清除系统隔离属性：
+
+```sh
+xattr -cr /Applications/CalCode.app
+```
+
+3. 从「应用程序」打开 **CalCode**。
+
+### 从源码运行
+
+安装 Node.js 24、npm 和 Xcode 命令行工具。若 `swiftc --version` 不可用，运行 `xcode-select --install`。首次安装可能需要下载 Electron。
 
 开发版与打包版**共用本地数据目录**。启动前请退出另一个实例，检查已有自动化排期。需要隔离测试时，可使用单独的 macOS 用户账户。
 
