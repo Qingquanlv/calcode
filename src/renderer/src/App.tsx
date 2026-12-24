@@ -1,0 +1,1138 @@
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
+import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../shared/i18n'
+import type {
+  AppSettings,
+  AttachedCalendarEventRef,
+  BoardSnapshot,
+  CachedSummary,
+  CalendarEventItem,
+  DashboardSubtaskRow,
+  GanttRow,
+  SessionStatus,
+  TaskPriority,
+  TaskSourceKind
+} from '../../shared/types'
+import { AppSidebar, type AppSection } from './components/AppSidebar'
+import { AutomationView } from './components/AutomationView'
+import { BindSessionModal, type BindModalMode } from './components/BindSessionModal'
+import { CalendarPullConfirmModal } from './components/CalendarPullConfirmModal'
+import { CalendarView } from './components/CalendarView'
+import { getAppModalState } from './utils/dialog-focus'
+import { calendarPeriodForGantt, computeCalendarRange, type CalendarPeriod } from './utils/calendar-range'
+import { customTimeWindow, shiftTimeRange, type TimeRange } from './utils/time-range'
+import { DashboardView } from './components/DashboardView'
+import { GanttBoard } from './components/GanttBoard'
+import { SettingsModal } from './components/SettingsModal'
+import { useWorkspaceGuide } from './components/useWorkspaceGuide'
+import { TaskRightPanel } from './components/TaskRightPanel'
+import { TopToolbar } from './components/TopToolbar'
+import {
+  ALL_PRIORITY_VALUES,
+  ALL_SOURCE_VALUES,
+  ALL_STATUS_VALUES,
+  ALL_TOOL_VALUES,
+  collectBoardTagOptions,
+  filterTasks,
+  findCalendarJumpRow,
+  type CalendarJumpTarget,
+  type TaskSortBy,
+  type ToolOption
+} from './utils/task-filters'
+import { useAutomationStore } from './stores/automation-store'
+import { useBoardStore } from './stores/board-store'
+import { useCalendarStore } from './stores/calendar-store'
+import { MAX_CHAT_ATTACHMENTS, useChatStore } from './stores/chat-store'
+import { useSettingsStore } from './stores/settings-store'
+import { useAppBootstrap } from './stores/useAppBootstrap'
+import { executeRowCompletionToggle } from './utils/gantt-completion'
+import {
+  computeTimeWindow,
+  endJumpTimestamp,
+  focusDay,
+  formatDateTimeShort,
+  ganttViewForSelection,
+  rangeScale,
+  shiftAnchorDate,
+  type ZoomScale
+} from './utils/gantt-math'
+import { findDashboardJumpRow } from './utils/dashboard-subtasks'
+
+interface ToastMessage {
+  id: number
+  message: string
+  type: 'info' | 'success' | 'error'
+}
+
+const SECTION_STORAGE_KEY = 'calcode.active-section'
+const SIDEBAR_COLLAPSED_KEY = 'calcode.sidebar-collapsed'
+
+// Keep about 880px for a seven-column week after the sidebar and assistant.
+function sidebarRoom(width: number) {
+  return width >= 880 + 240 ? 'wide' : width >= 880 + 144 ? 'standard' : 'tight'
+}
+
+export function App() {
+  useSyncExternalStore(subscribeLanguage, getLanguagePreference, getLanguagePreference)
+  const locale = getLocale()
+  const [activeSection, setActiveSection] = useState<AppSection>(() => {
+    try {
+      const saved = localStorage.getItem(SECTION_STORAGE_KEY)
+      if (
+        saved === 'calendar' ||
+        saved === 'tasks' ||
+        saved === 'dashboard' ||
+        saved === 'automation'
+      ) {
+        return saved
+      }
+    } catch {
+      // Ignore storage error
+    }
+    return 'tasks'
+  })
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true'
+    } catch {
+      return false
+    }
+  })
+  const [isAssistantOpen, setAssistantOpen] = useState(true)
+  useEffect(() => {
+    useChatStore.getState().setAssistantOpen(isAssistantOpen)
+  }, [isAssistantOpen])
+  useEffect(() => {
+    return useChatStore.subscribe((state, prev) => {
+      if (state.isAssistantOpen !== prev.isAssistantOpen) {
+        setAssistantOpen(state.isAssistantOpen)
+      }
+    })
+  }, [])
+
+  const calendarAnchor = useCalendarStore((s) => s.anchor)
+  const calendarPeriod = useCalendarStore((s) => s.period)
+  const navigateCalendar = useCalendarStore((s) => s.navigateCalendar)
+  const hasPendingCalendarRange = useRef(false)
+  const handleCalendarNavigation = useCallback((anchor: number, period: CalendarPeriod) => {
+    navigateCalendar(anchor, period)
+    hasPendingCalendarRange.current = true
+  }, [navigateCalendar])
+  const calendarRange = useMemo(
+    () => computeCalendarRange(calendarAnchor, calendarPeriod),
+    [calendarAnchor, calendarPeriod, locale]
+  )
+  const [calendarSlot, setCalendarSlot] = useState<HTMLDivElement | null>(null)
+  const center = useRef<HTMLDivElement>(null)
+  const [room, setRoom] = useState(() => sidebarRoom(window.innerWidth))
+  useLayoutEffect(() => {
+    const pane = center.current
+    if (!pane) return
+    // Its right edge accounts for the assistant, independent of left sidebar animations.
+    const measure = () => setRoom(sidebarRoom(Math.round(pane.getBoundingClientRect().right)))
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(pane)
+    return () => observer.disconnect()
+  }, [])
+  const timeline = activeSection === 'calendar' || activeSection === 'tasks'
+  const autoCollapse = isAssistantOpen && room === 'tight'
+  const [showCompactLabels, setShowCompactLabels] = useState(false)
+  useEffect(() => {
+    if (!autoCollapse) setShowCompactLabels(false)
+  }, [autoCollapse])
+  const isCollapsed = autoCollapse ? !showCompactLabels : sidebarCollapsed
+  const showMonth = timeline && !isCollapsed && room === 'wide' &&
+    (activeSection === 'tasks' || calendarRange.mode !== 'month')
+
+  const calendarRefreshTick = useCalendarStore((s) => s.calendarRefreshTick)
+  const bumpCalendarRefresh = useCalendarStore((s) => s.bumpCalendarRefresh)
+  const automationActionCount = useAutomationStore((s) => s.automationActionCount)
+  // Keep the first Calendar visit's sync decision while switching pages.
+  const calendarPullDecision = useCalendarStore((s) => s.calendarPullDecision)
+  const setCalendarPullDecision = useCalendarStore((s) => s.setCalendarPullDecision)
+
+  const period = useCalendarStore((s) => s.ganttPeriod)
+  const setPeriod = useCalendarStore((s) => s.setGanttPeriod)
+  const anchorDate = useCalendarStore((s) => s.ganttAnchorDate)
+  const setAnchorDate = useCalendarStore((s) => s.setGanttAnchorDate)
+  const customRange = typeof period === 'string' ? null : period
+  const scale = typeof period === 'string' ? period : rangeScale(period)
+  const [nowMs, setNowMs] = useState(Date.now)
+
+  const rows = useBoardStore((s) => s.rows)
+  const setRows = useBoardStore((s) => s.setRows)
+  const visibleRows = useRef(rows)
+  visibleRows.current = rows
+  const warnings = useBoardStore((s) => s.warnings)
+  const lastSyncedAt = useBoardStore((s) => s.lastSyncedAt)
+  const isLoading = useBoardStore((s) => s.isLoading)
+  const setIsLoading = useBoardStore((s) => s.setLoading)
+  const isRefreshing = useBoardStore((s) => s.isRefreshing)
+  const setIsRefreshing = useBoardStore((s) => s.setRefreshing)
+  const boardError = useBoardStore((s) => s.boardError)
+  const setBoardError = useBoardStore((s) => s.setBoardError)
+
+  const toolFilter = useBoardStore((s) => s.toolFilter)
+  const statusFilter = useBoardStore((s) => s.statusFilter)
+  const priorityFilter = useBoardStore((s) => s.priorityFilter)
+  const sourceFilter = useBoardStore((s) => s.sourceFilter)
+  const tagFilter = useBoardStore((s) => s.tagFilter)
+  const taskSearchQuery = useBoardStore((s) => s.taskSearchQuery)
+  const taskSortBy = useBoardStore((s) => s.taskSortBy)
+  const setBoardFilters = useBoardStore((s) => s.setFilters)
+  const revealRowInFilters = useBoardStore((s) => s.revealRowInFilters)
+  const applyBoardSnapshot = useBoardStore((s) => s.applySnapshot)
+
+  const setToolFilter = useCallback((tools: ToolOption[]) => setBoardFilters({ toolFilter: tools }), [setBoardFilters])
+  const setStatusFilter = useCallback((statuses: SessionStatus[]) => setBoardFilters({ statusFilter: statuses }), [setBoardFilters])
+  const setPriorityFilter = useCallback((priorities: TaskPriority[]) => setBoardFilters({ priorityFilter: priorities }), [setBoardFilters])
+  const setSourceFilter = useCallback((sources: TaskSourceKind[]) => setBoardFilters({ sourceFilter: sources }), [setBoardFilters])
+  const setTagFilter = useCallback((tags: string[]) => setBoardFilters({ tagFilter: tags }), [setBoardFilters])
+  const setTaskSearchQuery = useCallback((q: string) => setBoardFilters({ taskSearchQuery: q }), [setBoardFilters])
+  const setTaskSortBy = useCallback((sort: TaskSortBy) => setBoardFilters({ taskSortBy: sort }), [setBoardFilters])
+
+  const [pendingCompletionId, setPendingCompletionId] = useState<string | null>(null)
+  const completing = useRef(false)
+
+  const openTaskTabIds = useChatStore((s) => s.openTaskTabIds)
+  const activeTaskTabId = useChatStore((s) => s.activeTaskTabId)
+  const setActiveTaskTabId = useChatStore((s) => s.setActiveTaskTabId)
+  const openTaskTab = useChatStore((s) => s.openTaskTab)
+  const setOpenTaskTabIds = useChatStore((s) => s.setOpenTaskTabIds)
+
+  const triageItems = useAutomationStore((s) => s.triageItems)
+  const setTriageItems = useAutomationStore((s) => s.setTriageItems)
+  const triageItemsRef = useRef(triageItems)
+  triageItemsRef.current = triageItems
+  const triageJumpTarget = useRef<string | null>(null)
+
+  const attachedChatRows = useChatStore((s) => s.attachedChatRows)
+  const attachedChatEvents = useChatStore((s) => s.attachedChatEvents)
+  const chatDraftInjection = useChatStore((s) => s.chatDraftInjection)
+  const storeAttachRow = useChatStore((s) => s.attachRow)
+  const storeAttachEvent = useChatStore((s) => s.attachEvent)
+  const handleRemoveAttachedRow = useChatStore((s) => s.removeAttachedRow)
+  const handleRemoveAttachedEvent = useChatStore((s) => s.removeAttachedEvent)
+  const handleClearChatAttachments = useChatStore((s) => s.clearChatAttachments)
+  const handleRestoreChatAttachments = useChatStore((s) => s.restoreChatAttachments)
+  const storeInjectDraft = useChatStore((s) => s.injectDraft)
+  const handleDraftInjectionConsumed = useChatStore((s) => s.clearDraftInjection)
+
+  const [bindModalState, setBindModalState] = useState<{
+    row: GanttRow
+    mode: BindModalMode
+  } | null>(null)
+  const isSettingsOpen = useSettingsStore((s) => s.isSettingsOpen)
+  const settingsInitialSection = useSettingsStore((s) => s.initialSection)
+  const openSettings = useSettingsStore((s) => s.openSettings)
+  const closeSettings = useSettingsStore((s) => s.closeSettings)
+
+  const [toast, setToast] = useState<ToastMessage | null>(null)
+
+  const requestSeq = useRef(0)
+  const dashboardTarget = useRef<DashboardSubtaskRow | null>(null)
+  const calendarJumpTarget = useRef<CalendarJumpTarget | null>(null)
+  const calendarFocusTarget = useCalendarStore((s) => s.focusTarget)
+  const setCalendarFocusTarget = useCalendarStore((s) => s.setFocusTarget)
+  const boardRevision = useBoardStore((s) => s.boardRevision)
+  const invalidateBoard = useBoardStore((s) => s.invalidateBoard)
+  const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const timeWindow = useMemo(
+    () => customRange ? customTimeWindow(customRange) : computeTimeWindow(anchorDate, scale),
+    [anchorDate, scale, customRange, locale]
+  )
+
+  const showToast = useCallback(
+    (message: string, type: 'info' | 'success' | 'error' = 'info') => {
+      const id = Date.now()
+      setToast({ id, message, type })
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current)
+      }
+      toastTimerRef.current = setTimeout(() => {
+        setToast((prev) => (prev?.id === id ? null : prev))
+      }, 3200)
+    },
+    []
+  )
+
+  const handleSelectRow = useCallback((row: GanttRow) => {
+    openTaskTab(row.rowId)
+    setAssistantOpen(true)
+  }, [openTaskTab, setAssistantOpen])
+
+  const handleToggleCompletion = useCallback(async (row: GanttRow) => {
+    if (completing.current) return
+    completing.current = true
+    try {
+      await executeRowCompletionToggle(row, {
+        setGanttCompletion: input => window.api.setGanttCompletion(input),
+        confirmQuestioning: message => window.confirm(message),
+        updateRows: setRows,
+        showToast,
+        invalidateBoard,
+        setPendingCompletionId
+      })
+    } finally {
+      completing.current = false
+    }
+  }, [invalidateBoard, setRows, showToast])
+
+  const applySnapshot = useCallback((snapshot: BoardSnapshot) => {
+    applyBoardSnapshot(snapshot)
+    const target = dashboardTarget.current
+    if (target) {
+      dashboardTarget.current = null
+      const match = findDashboardJumpRow(snapshot.rows, target)
+      if (match) {
+        handleSelectRow(match)
+        revealRowInFilters(match)
+      } else {
+        showToast(t('当前时段未找到对应任务，请刷新会话'))
+      }
+    }
+    const calTarget = calendarJumpTarget.current
+    if (calTarget) {
+      calendarJumpTarget.current = null
+      const match = calTarget.exact
+        ? snapshot.rows.find(row => row.plannedBlocks.some(block => block.eventId === calTarget.eventId))
+        : findCalendarJumpRow(snapshot.rows, calTarget)
+      if (match) {
+        handleSelectRow(match)
+        revealRowInFilters(match)
+      } else {
+        showToast(t('已切换到当天甘特图，未找到该日程对应的任务行'), 'info')
+      }
+    }
+    const triageTargetRowId = triageJumpTarget.current
+    if (triageTargetRowId) {
+      triageJumpTarget.current = null
+      const match = snapshot.rows.find((row) => row.rowId === triageTargetRowId)
+      if (match) {
+        handleSelectRow(match)
+        revealRowInFilters(match)
+      }
+    }
+  }, [applyBoardSnapshot, handleSelectRow, revealRowInFilters, showToast])
+
+  const timeWindowRef = useRef(timeWindow)
+  timeWindowRef.current = timeWindow
+
+  // Keep the current board mounted (dimmed/inert via isLoading) while fetching a new date
+  // window instead of synchronously wiping rows and tearing down observers on every click.
+  useLayoutEffect(() => {
+    setBoardError(null)
+    setIsLoading(true)
+  }, [timeWindow.rangeStart, timeWindow.rangeEnd, setBoardError, setIsLoading])
+
+  useAppBootstrap({
+    getTimeWindow: () => timeWindowRef.current,
+    onBoardSnapshot: applySnapshot
+  })
+
+  const loadBoard = useCallback(
+    async (refresh = false) => {
+      const seq = ++requestSeq.current
+      setIsRefreshing(refresh)
+      setIsLoading(!refresh)
+      try {
+        const read = refresh ? window.api.refreshSessions : window.api.getBoard
+        const snapshot = await read(timeWindow.rangeStart, timeWindow.rangeEnd)
+        if (seq === requestSeq.current) applySnapshot(snapshot)
+      } catch (err) {
+        if (seq === requestSeq.current) {
+          dashboardTarget.current = null
+          calendarJumpTarget.current = null
+          triageJumpTarget.current = null
+          const action = refresh ? t('刷新会话') : t('加载看板')
+          const message = t('{0}失败：{1}', action, err instanceof Error ? err.message : String(err))
+          setBoardError(message)
+          if (visibleRows.current.length) showToast(message, 'error')
+        }
+      } finally {
+        if (seq === requestSeq.current) {
+          setIsLoading(false)
+          setIsRefreshing(false)
+        }
+      }
+    },
+    [applySnapshot, setBoardError, setIsLoading, setIsRefreshing, showToast, timeWindow.rangeStart, timeWindow.rangeEnd]
+  )
+
+  useLayoutEffect(() => {
+    // Coalesce rapid date changes and StrictMode's initial effect replay.
+    const timer = setTimeout(() => void loadBoard(), 0)
+    return () => {
+      clearTimeout(timer)
+      requestSeq.current++
+    }
+  }, [loadBoard, boardRevision])
+
+  useEffect(() => () => {
+    if (toastTimerRef.current) clearTimeout(toastTimerRef.current)
+  }, [])
+
+  const minuteNowMs = Math.floor(nowMs / 60_000) * 60_000
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setNowMs(Date.now())
+    }, 30_000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const boardTagOptions = useMemo(
+    () => collectBoardTagOptions(rows, t('无标签'), t('未命名标签')),
+    [rows, locale]
+  )
+
+  const { filteredRows, toolCounts, statusCounts, priorityCounts, sourceCounts, tagCounts } = useMemo(
+    () => filterTasks(rows, toolFilter, statusFilter, priorityFilter, sourceFilter, taskSearchQuery, tagFilter),
+    [rows, toolFilter, statusFilter, priorityFilter, sourceFilter, taskSearchQuery, tagFilter]
+  )
+  const clearFilters = useCallback(() => {
+    setBoardFilters({
+      toolFilter: [...ALL_TOOL_VALUES],
+      statusFilter: [...ALL_STATUS_VALUES],
+      priorityFilter: [...ALL_PRIORITY_VALUES],
+      sourceFilter: [...ALL_SOURCE_VALUES],
+      tagFilter: [],
+      taskSearchQuery: '',
+      taskSortBy: 'default'
+    })
+  }, [setBoardFilters])
+
+  const openTaskTabs = useMemo(() => {
+    const byId = new Map(rows.map((r) => [r.rowId, r]))
+    return openTaskTabIds
+      .map((id) => byId.get(id))
+      .filter((r): r is GanttRow => Boolean(r))
+  }, [openTaskTabIds, rows])
+
+  const effectiveActiveTaskTabId = useMemo(() => {
+    if (activeTaskTabId === 'main') return 'main'
+    if (openTaskTabs.some((r) => r.rowId === activeTaskTabId)) {
+      return activeTaskTabId
+    }
+    return 'main'
+  }, [activeTaskTabId, openTaskTabs])
+
+  const selectedRowId =
+    isAssistantOpen && effectiveActiveTaskTabId !== 'main'
+      ? effectiveActiveTaskTabId
+      : null
+
+  const isMainChatActive = isAssistantOpen && effectiveActiveTaskTabId === 'main'
+
+  // Keep attached row snapshots fresh whenever the board reloads, without dropping chips across date/page switches
+  const resolvedAttachedChatRows = useMemo(() => {
+    const byId = new Map(rows.map((r) => [r.rowId, r]))
+    return attachedChatRows.map((r) => byId.get(r.rowId) ?? r)
+  }, [attachedChatRows, rows])
+
+  const attachedRowIdSet = useMemo(
+    () => new Set(resolvedAttachedChatRows.map((r) => r.rowId)),
+    [resolvedAttachedChatRows]
+  )
+
+  const attachedEventIdSet = useMemo(
+    () => new Set(attachedChatEvents.map((e) => e.eventId)),
+    [attachedChatEvents]
+  )
+
+  const handleAttachRowToChat = useCallback(
+    (row: GanttRow, options?: { openMainChat?: boolean; toggle?: boolean }) => {
+      const { capped } = storeAttachRow(row, options)
+      if (capped) {
+        showToast(t('最多同时引入 {0} 项任务或日程', MAX_CHAT_ATTACHMENTS), 'info')
+        return
+      }
+      if (options?.openMainChat) {
+        setAssistantOpen(true)
+      }
+    },
+    [setAssistantOpen, showToast, storeAttachRow]
+  )
+
+  const handleAttachEventToChat = useCallback(
+    (ev: CalendarEventItem, options?: { openMainChat?: boolean; toggle?: boolean }) => {
+      const { capped } = storeAttachEvent(ev, options)
+      if (capped) {
+        showToast(t('最多同时引入 {0} 项任务或日程', MAX_CHAT_ATTACHMENTS), 'info')
+        return
+      }
+      if (options?.openMainChat) {
+        setAssistantOpen(true)
+      }
+    },
+    [setAssistantOpen, showToast, storeAttachEvent]
+  )
+
+  const refreshTriageQueue = useCallback(() => {
+    void window.api
+      .listTriageQueue?.()
+      .then((list) => setTriageItems(list))
+      .catch(() => {
+        // Ignore triage refresh failure
+      })
+  }, [])
+
+  useEffect(() => {
+    refreshTriageQueue()
+    const unsub = window.api.onTriageUpdated?.(() => {
+      refreshTriageQueue()
+    })
+    return () => unsub?.()
+  }, [refreshTriageQueue, locale])
+
+  const handleToggleAttachRow = useCallback(
+    (row: GanttRow) => handleAttachRowToChat(row, { toggle: true }),
+    [handleAttachRowToChat]
+  )
+
+  const openTaskTabsRef = useRef(openTaskTabs)
+  openTaskTabsRef.current = openTaskTabs
+
+  const handleCloseTaskTab = useCallback((rowId: string) => {
+    const tabs = openTaskTabsRef.current
+    const idx = tabs.findIndex(row => row.rowId === rowId)
+    setOpenTaskTabIds(prev => prev.filter(id => id !== rowId))
+    if (useChatStore.getState().activeTaskTabId === rowId) {
+      setActiveTaskTabId(tabs[idx + 1]?.rowId ?? tabs[idx - 1]?.rowId ?? 'main')
+    }
+  }, [setActiveTaskTabId, setOpenTaskTabIds])
+
+  const handleRefreshSessions = useCallback(() => {
+    setNowMs(Date.now())
+    bumpCalendarRefresh()
+    void loadBoard(true)
+  }, [bumpCalendarRefresh, loadBoard])
+
+  const handleOpenBindModal = useCallback((row: GanttRow, mode?: BindModalMode) => {
+    const resolvedMode: BindModalMode =
+      mode ?? (row.tool !== null && row.sessionId !== null ? 'replace' : 'add')
+    setBindModalState({ row, mode: resolvedMode })
+  }, [])
+
+  const existingSessionKeysForBindTask = useMemo(() => {
+    if (!bindModalState) return undefined
+    const keys = new Set<string>()
+    for (const row of rows) {
+      if (row.taskKey === bindModalState.row.taskKey && row.tool && row.sessionId && !row.needsRebind) {
+        keys.add(`${row.tool}:${row.sessionId}`)
+      }
+    }
+    return keys
+  }, [bindModalState, rows])
+
+  const applyGanttRange = useCallback((range: TimeRange, mode?: ZoomScale) => {
+    const view = ganttViewForSelection(range, mode)
+    setPeriod(view.period)
+    setAnchorDate(view.anchorDate)
+  }, [])
+
+  const handleNavigateRange = useCallback(
+    (direction: -1 | 1) => {
+      if (customRange) {
+        applyGanttRange(shiftTimeRange(customRange, direction))
+        return
+      }
+      setAnchorDate(prev => {
+        const next = shiftAnchorDate(prev, scale, direction)
+        return scale === 'day' ? focusDay(next) : next
+      })
+    },
+    [scale, customRange, applyGanttRange]
+  )
+
+  const handleScaleChange = useCallback((next: ZoomScale, focusMs?: number) => {
+    setPeriod(next)
+    if (focusMs !== undefined) setAnchorDate(focusMs)
+  }, [])
+
+  const handleGoToday = useCallback(() => {
+    const now = Date.now()
+    setNowMs(now)
+    if (customRange) setPeriod('day')
+    setAnchorDate(now)
+  }, [customRange])
+
+  const handleJumpToTimestamp = useCallback(
+    (targetMs: number, row: GanttRow, displayTime = targetMs) => {
+      if (targetMs < timeWindow.rangeStart || targetMs >= timeWindow.rangeEnd) {
+        if (customRange) setPeriod('day')
+        setAnchorDate(targetMs)
+      }
+      showToast(t('已定位至 {0} · {1}', formatDateTimeShort(displayTime), row.taskTitle), 'info')
+    },
+    [showToast, customRange, timeWindow]
+  )
+
+  const handleOpenNative = useCallback(
+    async (
+      row: GanttRow,
+      mode: 'default' | 'desktop' | 'terminal' = 'default',
+      options?: { preserveClipboard?: boolean }
+    ) => {
+      if (!row.tool || !row.sessionId) return
+      try {
+        const res = await window.api.openNativeApp({
+          tool: row.tool,
+          sessionId: row.sessionId,
+          sessionTitle: row.sessionTitle || row.taskTitle,
+          // Viewing a completed row must not resume a CLI session.
+          mode: row.completion ? 'desktop' : mode,
+          preserveClipboard: options?.preserveClipboard
+        })
+        if (!res.ok) {
+          showToast(t('打开失败：{0}', res.message || t('请确认已安装对应客户端')), 'error')
+        } else if (!options?.preserveClipboard) {
+          showToast(res.message, res.copiedTitle ? 'info' : 'success')
+        }
+      } catch (err) {
+        showToast(
+          t('打开客户端出错：{0}', err instanceof Error ? err.message : String(err)),
+          'error'
+        )
+      }
+    },
+    [showToast]
+  )
+
+  const handleUnbind = useCallback(
+    async (row: GanttRow) => {
+      if (!row.tool || !row.sessionId) return
+      try {
+        await window.api.unbindSession({
+          taskKey: row.taskKey,
+          tool: row.tool,
+          sessionId: row.sessionId
+        })
+        invalidateBoard()
+        showToast(t('已解绑会话（后续刷新不再自动重新关联该会话）'), 'info')
+      } catch (err) {
+        showToast(t('解绑失败：{0}', err instanceof Error ? err.message : String(err)), 'error')
+      }
+    },
+    [invalidateBoard, showToast]
+  )
+
+  const handleBindSuccess = useCallback(
+    async (message: string) => {
+      invalidateBoard()
+      showToast(message, 'success')
+    },
+    [invalidateBoard, showToast]
+  )
+
+  const handleSummaryUpdated = useCallback((row: GanttRow, summary: CachedSummary) => {
+    setRows((prev) =>
+      prev.map((item) => {
+        if (item.rowId !== row.rowId || item.tool !== summary.tool ||
+            item.sessionId !== summary.sessionId || item.lastMessageTs !== summary.lastMessageTs) return item
+        const keepStatus = item.completion || item.status === 'answering' ||
+          item.status === 'questioning' || summary.statusHint === 'completed'
+        return { ...item, summary, status: keepStatus ? item.status : summary.statusHint ?? item.status }
+      })
+    )
+  }, [])
+
+  const handleOpenSettings = useCallback(() => {
+    openSettings('agents')
+  }, [openSettings])
+  const handleOpenProviderSettings = useCallback(() => {
+    openSettings('providers')
+  }, [openSettings])
+  const handleCloseSettings = useCallback(() => {
+    closeSettings()
+  }, [closeSettings])
+  const handleSendDraftToMainChat = useCallback(
+    (text: string, options?: { ephemeral?: boolean }) => {
+      const trimmed = text.trim()
+      if (!trimmed) return
+      storeInjectDraft(trimmed, {
+        ephemeral: options?.ephemeral ?? true,
+        openMainChat: true
+      })
+      setAssistantOpen(true)
+    },
+    [setAssistantOpen, storeInjectDraft]
+  )
+  const handleCloseBindModal = useCallback(() => setBindModalState(null), [])
+
+  const [automationNewProjectRequest, setAutomationNewProjectRequest] = useState(0)
+  const handleSelectSection = useCallback((section: AppSection) => {
+    if (section === 'tasks') {
+      hasPendingCalendarRange.current = false
+    } else {
+      dashboardTarget.current = null
+      calendarJumpTarget.current = null
+      triageJumpTarget.current = null
+    }
+    setActiveSection(section)
+    try {
+      localStorage.setItem(SECTION_STORAGE_KEY, section)
+    } catch {
+      // Ignore storage error
+    }
+  }, [])
+
+  const handleOpenAutomationNewProject = useCallback(() => {
+    setAutomationNewProjectRequest((n) => n + 1)
+    handleSelectSection('automation')
+  }, [handleSelectSection])
+
+  // Only consume a deliberate calendar change on the next sidebar visit to Tasks.
+  // Loading the board while browsing dates would also change the active session watcher.
+  const handleSidebarSelect = (section: AppSection) => {
+    if (section === 'tasks' && hasPendingCalendarRange.current) {
+      const { custom, mode, selection } = calendarRange
+      applyGanttRange(selection, custom ? undefined : mode)
+    }
+    handleSelectSection(section)
+  }
+
+  const handleToggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev
+      try {
+        localStorage.setItem(SIDEBAR_COLLAPSED_KEY, String(next))
+      } catch {
+        // Ignore storage error
+      }
+      return next
+    })
+  }, [])
+
+  const handleSelectRowById = useCallback(
+    (rowId: string) => {
+      const target = visibleRows.current.find((r) => r.rowId === rowId)
+      if (target) {
+        handleSelectRow(target)
+        return
+      }
+      const triageItem = triageItemsRef.current.find((item) => item.rowId === rowId)
+      if (!triageItem || triageItem.tool === 'event') return
+      triageJumpTarget.current = rowId
+      const targetMs = triageItem.lastMessageTs || triageItem.waitingSinceAt
+      if (Number.isFinite(targetMs) && targetMs > 0) {
+        setPeriod('day')
+        setAnchorDate(targetMs)
+      }
+      handleSelectSection('tasks')
+      invalidateBoard()
+    },
+    [handleSelectRow, handleSelectSection, invalidateBoard]
+  )
+
+  const handleCalendarMutated = useCallback(() => {
+    bumpCalendarRefresh()
+    invalidateBoard()
+  }, [bumpCalendarRefresh, invalidateBoard])
+
+  const handleSettingsSaved = useCallback(
+    (_settings: AppSettings, shouldRefreshBoard: boolean) => {
+      showToast(t('设置已保存'), 'success')
+      if (shouldRefreshBoard) {
+        bumpCalendarRefresh()
+        invalidateBoard()
+      }
+    },
+    [bumpCalendarRefresh, invalidateBoard, showToast]
+  )
+
+  const { isCalendarPullConfirmOpen, isAppModalOpen: existingModal } = getAppModalState({
+    activeSection,
+    calendarPullDecision,
+    isSettingsOpen,
+    hasBindModal: Boolean(bindModalState)
+  })
+
+  const guide = useWorkspaceGuide({
+    section: activeSection, mainChatVisible: isMainChatActive, blocked: existingModal,
+    select: handleSelectSection, jumpToGantt: event => handleJumpToGanttFromCalendar(event, true),
+    newProject: handleOpenAutomationNewProject, toast: showToast
+  })
+  const isAppModalOpen = existingModal || guide.linking
+
+  const getCalendarNavButton = useCallback(
+    () => document.querySelector<HTMLElement>('nav button[data-nav-section="calendar"]'),
+    []
+  )
+
+  useLayoutEffect(() => {
+    if (isAppModalOpen) {
+      document.querySelectorAll<HTMLElement>(':popover-open').forEach(panel => panel.hidePopover())
+    }
+  }, [isAppModalOpen])
+
+  const handleJumpToSubtaskFromDashboard = (subtask: DashboardSubtaskRow) => {
+    dashboardTarget.current = subtask
+    const { startedAt, endedAt, plannedEndAt, plannedMs } = subtask
+    const planned = plannedEndAt !== null && plannedMs > 0 ? plannedEndAt - 1 : plannedEndAt
+    const target = endedAt !== null ? endJumpTimestamp(startedAt, endedAt) : startedAt ?? planned
+    if (target !== null) setAnchorDate(target)
+    setPeriod('day')
+    handleSelectSection('tasks')
+    invalidateBoard()
+  }
+
+  const handleJumpToCalendar = (targetMs?: number, targetPeriod: CalendarPeriod = 'day') => {
+    if (targetMs !== undefined && Number.isFinite(targetMs)) {
+      navigateCalendar(targetMs, targetPeriod, undefined, { persist: false })
+      hasPendingCalendarRange.current = false
+    }
+    handleSelectSection('calendar')
+  }
+
+  const handleJumpToCalendarFromGantt = useCallback(
+    (row?: GanttRow) => {
+      if (!row) {
+        navigateCalendar(anchorDate, 'day', undefined, { persist: false })
+        hasPendingCalendarRange.current = false
+        handleSelectSection('calendar')
+        return
+      }
+      const block = row.plannedBlocks[0]
+      const targetEventId = block?.eventId ?? null
+      const targetMs = block?.startAt ?? row.startedAt ?? anchorDate
+      navigateCalendar(targetMs, 'day', undefined, { persist: false })
+      hasPendingCalendarRange.current = false
+      setCalendarFocusTarget({ eventId: targetEventId, startAt: targetMs, nonce: Date.now() })
+      handleSelectSection('calendar')
+    },
+    [anchorDate, handleSelectSection, navigateCalendar, setCalendarFocusTarget]
+  )
+
+  const handleJumpToGanttFromCalendar = useCallback(
+    (event?: CalendarEventItem, exact = false) => {
+      if (event) {
+        calendarJumpTarget.current = {
+          exact,
+          eventId: event.eventId,
+          title: event.title,
+          projectName: event.projectName,
+          startAt: event.startAt
+        }
+        setAnchorDate(event.startAt)
+      } else {
+        calendarJumpTarget.current = null
+        setAnchorDate(calendarAnchor)
+      }
+      setPeriod('day')
+      handleSelectSection('tasks')
+      invalidateBoard()
+    },
+    [calendarAnchor, handleSelectSection, invalidateBoard, setAnchorDate, setPeriod]
+  )
+
+  const handleJumpToTasksFromAutomation = (targetMs?: number) => {
+    if (targetMs !== undefined && Number.isFinite(targetMs)) {
+      setAnchorDate(targetMs)
+      setPeriod('day')
+    }
+    handleSelectSection('tasks')
+    invalidateBoard()
+  }
+
+  const handleOpenSessionFromAutomation = (sessionId: string, startAt?: number) => {
+    const matched = rows.find((r) => r.sessionId === sessionId)
+    if (matched) {
+      openTaskTab(matched.rowId)
+      setAssistantOpen(true)
+      return
+    }
+    handleJumpToTasksFromAutomation(startAt)
+  }
+
+  const handleToggleCompactLabels = useCallback(() => {
+    setShowCompactLabels(prev => !prev)
+  }, [])
+  const handleFocusTargetHandled = useCallback(() => setCalendarFocusTarget(null), [setCalendarFocusTarget])
+  const handleOpenCalendarDateFromTriage = useCallback(
+    (startAt: number, eventId: string) => {
+      const targetMs = Number.isFinite(startAt) && startAt > 0 ? startAt : Date.now()
+      navigateCalendar(targetMs, 'day', undefined, { persist: false })
+      hasPendingCalendarRange.current = false
+      setCalendarFocusTarget({ eventId: eventId || null, startAt: targetMs, nonce: Date.now() })
+      handleSelectSection('calendar')
+    },
+    [handleSelectSection, navigateCalendar, setCalendarFocusTarget]
+  )
+
+  const handleOpenCalendarFromGantt = useCallback(
+    () => handleJumpToCalendar(anchorDate, calendarPeriodForGantt(period, timeWindow)),
+    [handleJumpToCalendar, anchorDate, period, timeWindow]
+  )
+  const handleOpenBindModalAdd = useCallback((row: GanttRow) => handleOpenBindModal(row, 'add'), [handleOpenBindModal])
+
+  const handleOpenMainChatFromAutomation = () => {
+    setActiveTaskTabId('main')
+    setAssistantOpen(true)
+  }
+
+  const handleOpenTriageInboxFromAutomation = useCallback(() => {
+    refreshTriageQueue()
+    setActiveTaskTabId('main')
+    setAssistantOpen(true)
+  }, [refreshTriageQueue])
+
+  return (
+    <div className="h-full w-full flex flex-col bg-[#F5F6F7] text-[#1F2329] overflow-hidden">
+      {/* Align with the sidebar icons when macOS hides the window buttons. */}
+      <div
+        inert={isAppModalOpen}
+        aria-hidden={isAppModalOpen || undefined}
+        className="h-[40px] shrink-0 bg-[#F5F6F7] flex items-center justify-between pl-[max(18px,env(titlebar-area-x,0px))] pr-3 drag-region select-none"
+      >
+        <span className="text-[14px] font-bold tracking-tight text-[#1F2329]">CalCode</span>
+
+        {/* Right-side panel toggle button */}
+        <div className="flex items-center gap-1 no-drag">
+          <button
+            type="button"
+            aria-expanded={isAssistantOpen}
+            onClick={() => setAssistantOpen(open => !open)}
+            title={
+              isAssistantOpen
+                ? t('收起右侧助手栏')
+                : triageItems.length > 0
+                  ? t('展开右侧助手栏（{0} 项待决策）', triageItems.length)
+                  : t('展开右侧助手栏')
+            }
+            className={`h-7 rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer border ${
+              isAssistantOpen
+                ? 'w-7 bg-white text-[#1F2329] border-[#DEE0E3] shadow-2xs hover:bg-[#FAFBFD]'
+                : 'px-2.5 text-xs font-medium whitespace-nowrap bg-transparent text-[#646A73] border-transparent hover:bg-[#EAECEF] hover:text-[#1F2329]'
+            }`}
+          >
+            {isAssistantOpen ? <PanelRightClose className="w-4 h-4" /> : t('打开会话')}
+            {!isAssistantOpen && triageItems.length > 0 && (
+              <span aria-hidden="true" className="min-w-[15px] h-[15px] px-1 rounded-full bg-[#245BDB] text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums shadow-xs">
+                {triageItems.length > 9 ? '9+' : triageItems.length}
+              </span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Connected Left Rail + Main Workspace + Shared Right Assistant Panel */}
+      <div
+        inert={isAppModalOpen}
+        aria-hidden={isAppModalOpen || undefined}
+        className="flex-1 flex min-h-0 min-w-0 overflow-hidden"
+      >
+        <AppSidebar
+          activeSection={activeSection}
+          onSelectSection={handleSidebarSelect}
+          calendarSlot={showMonth ? setCalendarSlot : undefined}
+          collapsed={isCollapsed}
+          onToggleCollapse={autoCollapse ? handleToggleCompactLabels : handleToggleSidebar}
+          needsHumanCount={triageItems.length}
+          automationActionCount={automationActionCount}
+          onOpenSettings={handleOpenSettings}
+        />
+
+        <div className="flex-1 flex min-w-0 h-full overflow-hidden bg-[#F5F6F7]">
+          <div ref={center} className="flex-1 flex min-w-0 h-full overflow-hidden">
+            {activeSection === 'calendar' ? (
+              <CalendarView
+                sidebar={showMonth ? calendarSlot : null}
+                anchorMs={calendarAnchor}
+                onNavigate={handleCalendarNavigation}
+                range={calendarRange}
+                shortcutsDisabled={isAppModalOpen}
+                nowMs={minuteNowMs}
+                refreshTick={calendarRefreshTick}
+                calendarPullDecision={calendarPullDecision}
+                onCalendarPullDecision={setCalendarPullDecision}
+                attachedEventIds={attachedEventIdSet}
+                autoAttachOnClick={isMainChatActive}
+                onAttachEventToChat={handleAttachEventToChat}
+                focusTarget={calendarFocusTarget}
+                onFocusTargetHandled={handleFocusTargetHandled}
+                onJumpToGantt={handleJumpToGanttFromCalendar}
+                onOpenAutomationNewProject={handleOpenAutomationNewProject}
+                onBoardChanged={invalidateBoard}
+                onSync={handleCalendarMutated}
+                onToast={showToast}
+              />
+            ) : activeSection === 'dashboard' ? (
+              <DashboardView
+                nowMs={minuteNowMs}
+                boardRows={rows}
+                onJumpToSubtask={handleJumpToSubtaskFromDashboard}
+                onSelectRow={handleSelectRow}
+                onOpenSettings={handleOpenProviderSettings}
+                onSendToMainChat={handleSendDraftToMainChat}
+                onToast={showToast}
+              />
+            ) : activeSection === 'automation' ? (
+              <AutomationView
+                nowMs={minuteNowMs}
+                openNewProjectRequest={automationNewProjectRequest}
+                onNewProjectRequestHandled={() => setAutomationNewProjectRequest(0)}
+                onJumpToCalendar={handleJumpToCalendar}
+                onJumpToTasks={handleJumpToTasksFromAutomation}
+                onOpenSession={handleOpenSessionFromAutomation}
+                onOpenMainChat={handleOpenMainChatFromAutomation}
+                onOpenTriageInbox={handleOpenTriageInboxFromAutomation}
+                onToast={showToast}
+              />
+            ) : (
+              <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-white rounded-tl-xl border-t border-l border-[#E2E4E8]">
+                <TopToolbar
+                  toolCounts={toolCounts}
+                  statusCounts={statusCounts}
+                  priorityCounts={priorityCounts}
+                  sourceCounts={sourceCounts}
+                  onResetFilters={clearFilters}
+                  toolFilter={toolFilter}
+                  onToolFilterChange={setToolFilter}
+                  statusFilter={statusFilter}
+                  onStatusFilterChange={setStatusFilter}
+                  priorityFilter={priorityFilter}
+                  onPriorityFilterChange={setPriorityFilter}
+                  sourceFilter={sourceFilter}
+                  onSourceFilterChange={setSourceFilter}
+                  tagFilter={tagFilter}
+                  tagOptions={boardTagOptions}
+                  tagCounts={tagCounts}
+                  onTagFilterChange={setTagFilter}
+                  searchQuery={taskSearchQuery}
+                  onSearchQueryChange={setTaskSearchQuery}
+                  sortBy={taskSortBy}
+                  onSortByChange={setTaskSortBy}
+                  lastSyncedAt={lastSyncedAt}
+                  isRefreshing={isRefreshing}
+                  warnings={warnings}
+                  onRefreshSessions={handleRefreshSessions}
+                />
+
+                <GanttBoard
+                  sidebar={showMonth ? calendarSlot : null}
+                  refreshTick={calendarRefreshTick}
+                  onToast={showToast}
+                  anchorDate={anchorDate}
+                  allRows={rows}
+                  onShowAll={clearFilters}
+                  onOpenCalendar={handleOpenCalendarFromGantt}
+                  onJumpToCalendar={handleJumpToCalendarFromGantt}
+                  rows={filteredRows}
+                  sortBy={taskSortBy}
+                  scale={scale}
+                  onScaleChange={handleScaleChange}
+                  timeWindow={timeWindow}
+                  customRange={customRange !== null}
+                  onApplyRange={applyGanttRange}
+                  nowMs={nowMs}
+                  isLoading={isLoading || isRefreshing}
+                  loadError={boardError}
+                  onRetry={loadBoard}
+                  selectedRowId={selectedRowId}
+                  onNavigateRange={handleNavigateRange}
+                  onGoToday={handleGoToday}
+                  onJumpToTimestamp={handleJumpToTimestamp}
+                  onSelectRow={handleSelectRow}
+                  attachedRowIds={attachedRowIdSet}
+                  autoAttachOnClick={isMainChatActive}
+                  onAttachRowToChat={handleAttachRowToChat}
+                  onToggleCompletion={handleToggleCompletion}
+                  pendingCompletionId={pendingCompletionId}
+                  onOpenNative={handleOpenNative}
+                  onOpenBindModal={handleOpenBindModalAdd}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Keep conversations mounted while the panel is collapsed. */}
+          <TaskRightPanel
+            chatGuide={guide.chat}
+            visible={isAssistantOpen}
+            activeSection={activeSection}
+            rows={rows}
+            triageItems={triageItems}
+            attachedRows={resolvedAttachedChatRows}
+            attachedEvents={attachedChatEvents}
+            draftInjection={chatDraftInjection}
+            onDraftInjectionConsumed={handleDraftInjectionConsumed}
+            maxAttachments={MAX_CHAT_ATTACHMENTS}
+            onToggleAttachRow={handleToggleAttachRow}
+            onRemoveAttachedRow={handleRemoveAttachedRow}
+            onRemoveAttachedEvent={handleRemoveAttachedEvent}
+            onClearChatAttachments={handleClearChatAttachments}
+            onRestoreChatAttachments={handleRestoreChatAttachments}
+            openTaskTabs={openTaskTabs}
+            activeTabId={effectiveActiveTaskTabId}
+            onSelectTab={setActiveTaskTabId}
+            onCloseTaskTab={handleCloseTaskTab}
+            windowStart={activeSection === 'calendar' ? calendarRange.startAt : timeWindow.rangeStart}
+            windowEnd={activeSection === 'calendar' ? calendarRange.endAt : timeWindow.rangeEnd}
+            nowMs={nowMs}
+            onSelectRowById={handleSelectRowById}
+            onOpenCalendarDate={handleOpenCalendarDateFromTriage}
+            onRefreshTriage={refreshTriageQueue}
+            onBoardChanged={invalidateBoard}
+            onCalendarMutated={handleCalendarMutated}
+            onOpenNative={handleOpenNative}
+            onOpenBindModal={handleOpenBindModal}
+            onUnbind={handleUnbind}
+            onOpenSettings={handleOpenProviderSettings}
+            onSummaryUpdated={handleSummaryUpdated}
+            onToast={showToast}
+          />
+        </div>
+      </div>
+
+      {guide.element}
+      <CalendarPullConfirmModal
+        isOpen={isCalendarPullConfirmOpen && !guide.deferPull}
+        onDecision={setCalendarPullDecision}
+        getFallbackFocusElement={getCalendarNavButton}
+      />
+
+      {/* Bind / Replace Session Modal */}
+      <BindSessionModal
+        targetRow={bindModalState?.row ?? null}
+        mode={bindModalState?.mode ?? 'add'}
+        existingSessionKeys={existingSessionKeysForBindTask}
+        onClose={handleCloseBindModal}
+        onBindSuccess={handleBindSuccess}
+      />
+
+      {/* Settings Modal */}
+      <SettingsModal
+        isOpen={isSettingsOpen}
+        initialSection={settingsInitialSection}
+        onClose={handleCloseSettings}
+        onSaved={handleSettingsSaved}
+        onReplayGuide={guide.restart}
+      />
+
+      {/* Floating Toast Notification */}
+      {toast && (
+        <div role={toast.type === 'error' ? 'alert' : 'status'} className="fixed bottom-5 right-5 z-[100] max-w-md bg-[#1F2329] text-white px-3.5 py-2.5 rounded-lg shadow-xl flex items-center gap-2.5 text-xs">
+          {toast.type === 'success' ? (
+            <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
+          ) : toast.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 text-[#F87171] shrink-0" />
+          ) : (
+            <Info className="w-4 h-4 text-[#60A5FA] shrink-0" />
+          )}
+          <span className="leading-snug">{toast.message}</span>
+          <button
+            type="button"
+            onClick={() => setToast(null)}
+            aria-label={t('关闭提示')}
+            className="text-[#8F959E] hover:text-white cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}

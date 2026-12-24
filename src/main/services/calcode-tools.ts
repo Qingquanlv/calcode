@@ -1,0 +1,121 @@
+import { t } from '../../shared/i18n'
+import type { OpenAiToolDefinition } from './openai-client'
+import {
+  AUTOMATION_CONTROL_TOOL_DEFINITIONS,
+  executeAutomationControlTool,
+  formatAutomationControlToolLabel
+} from './tools/automation-control-tools'
+import {
+  BOARD_AND_SESSION_TOOL_DEFINITIONS,
+  executeBoardAndSessionTool,
+  formatBoardAndSessionToolLabel
+} from './tools/board-and-session-tools'
+import {
+  CALENDAR_TOOL_DEFINITIONS,
+  executeCalendarTool,
+  formatCalendarToolLabel
+} from './tools/calendar-tools'
+import {
+  MEMORY_AND_SKILL_TOOL_DEFINITIONS,
+  executeMemoryAndSkillTool,
+  formatMemoryAndSkillToolLabel
+} from './tools/memory-and-skill-tools'
+import {
+  formatLocalIso,
+  formatShortRange,
+  parseSafeSourceUrl,
+  parseTimestampArg,
+  resolveOrBlockSourceRefTask,
+  type SourceRefDedupResult,
+  type ToolExecutionContext
+} from './tools/tool-context'
+
+export type { OpenAiToolDefinition, SourceRefDedupResult, ToolExecutionContext }
+export { formatLocalIso, formatShortRange, parseSafeSourceUrl, parseTimestampArg, resolveOrBlockSourceRefTask }
+
+export const MANUAL_CHAT_TOOLS: OpenAiToolDefinition[] = [
+  ...MEMORY_AND_SKILL_TOOL_DEFINITIONS,
+  ...BOARD_AND_SESSION_TOOL_DEFINITIONS,
+  ...CALENDAR_TOOL_DEFINITIONS,
+  ...AUTOMATION_CONTROL_TOOL_DEFINITIONS
+]
+
+export function formatToolDisplayLabel(name: string, args: Record<string, unknown>): string {
+  switch (name) {
+    case 'load_skill':
+    case 'memory_search':
+    case 'memory_get':
+    case 'memory_write':
+      return formatMemoryAndSkillToolLabel(name, args)
+    case 'list_tasks':
+    case 'get_session_turns':
+    case 'search_sessions':
+    case 'search_chat_history':
+    case 'get_dashboard_metrics':
+    case 'list_repo_work_items':
+    case 'get_repo_work_item':
+      return formatBoardAndSessionToolLabel(name, args)
+    case 'list_calendar_events':
+    case 'create_calendar_event':
+    case 'update_calendar_event':
+    case 'delete_calendar_event':
+      return formatCalendarToolLabel(name, args)
+    case 'inspect_automation_status':
+    case 'submit_automation_task':
+    case 'control_automation_task':
+    case 'publish_automation_task':
+      return formatAutomationControlToolLabel(name, args)
+    default:
+      return t('调用 {0}', name)
+  }
+}
+
+export async function executeCalCodeTool(
+  name: string,
+  args: Record<string, unknown>,
+  ctx: ToolExecutionContext
+): Promise<{ ok: boolean; result: unknown }> {
+  try {
+    // Also enforce the example scope at dispatch. A provider can return unadvertised calls.
+    if (ctx.onboardingExample !== undefined && name !== 'list_calendar_events') {
+      const startAt = ctx.onboardingExample
+      if (name !== 'create_calendar_event' || ctx.createdCalendarEventIds?.length ||
+          !Number.isSafeInteger(startAt) || startAt <= ctx.nowMs || startAt > ctx.nowMs + 30 * 60_000) {
+        return { ok: false, result: { error: t('示例仅允许新增一条未来的本地日程，请核对日历') } }
+      }
+      // Discard all automation, worktree, external source and project parameters.
+      // The timeline indexes events with a project label. This is a local label only, never a directory.
+      args = { projectName: t('个人计划'), title: t('梳理本周计划'), startAt, endAt: startAt + 30 * 60_000 }
+    }
+    switch (name) {
+      case 'load_skill':
+      case 'memory_search':
+      case 'memory_get':
+      case 'memory_write':
+        return executeMemoryAndSkillTool(name, args, ctx)
+      case 'list_tasks':
+      case 'get_session_turns':
+      case 'search_sessions':
+      case 'search_chat_history':
+      case 'get_dashboard_metrics':
+      case 'list_repo_work_items':
+      case 'get_repo_work_item':
+        return await executeBoardAndSessionTool(name, args, ctx)
+      case 'list_calendar_events':
+      case 'create_calendar_event':
+      case 'update_calendar_event':
+      case 'delete_calendar_event':
+        return executeCalendarTool(name, args, ctx)
+      case 'inspect_automation_status':
+      case 'submit_automation_task':
+      case 'control_automation_task':
+      case 'publish_automation_task':
+        return await executeAutomationControlTool(name, args, ctx)
+      default:
+        return { ok: false, result: { error: `未知工具: ${name}` } }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    return { ok: false, result: { error: msg } }
+  }
+}

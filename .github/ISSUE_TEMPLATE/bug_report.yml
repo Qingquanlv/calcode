@@ -1,0 +1,30 @@
+name: Bug report / 问题反馈
+description: Report a reproducible problem with CalCode. 报告可复现的问题。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use synthetic examples. Remove keys, private URLs, file paths, calendar entries and chat content.
+        请用虚构示例，去除密钥、私有链接、本机路径、真实日程和聊天内容。安全问题请参阅 SECURITY.md。
+  - type: input
+    id: environment
+    attributes:
+      label: Environment / 运行环境
+      description: CalCode version or commit, macOS version, chip, language and relevant CLI versions
+      placeholder: main @ abc1234, macOS 15, Apple M3, English, Node 24
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce / 复现步骤
+      description: Include the affected view and any relevant sync, automation or archive settings.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result / 预期与实际结果
+      description: Include any unexpected writes or repeated actions. Avoid retrying an uncertain operation.
+    validations:
+      required: true

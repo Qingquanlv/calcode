@@ -1,0 +1,283 @@
+@import "tailwindcss";
+
+[data-guide-focus] {
+  outline: 2px solid color-mix(in srgb, var(--color-primary-bright) 40%, transparent);
+  outline-offset: 1px;
+}
+
+.workspace-tip::before {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: inherit;
+  border-top: inherit;
+  border-left: inherit;
+  border-radius: 2px;
+  pointer-events: none;
+}
+.workspace-tip[data-side]:not([data-side=""])::before { content: ""; }
+.workspace-tip:is([data-side="top"], [data-side="bottom"])::before { left: calc(var(--tip-offset) - 6px); }
+.workspace-tip:is([data-side="left"], [data-side="right"])::before { top: calc(var(--tip-offset) - 6px); }
+.workspace-tip[data-side="top"]::before { top: -7px; transform: rotate(45deg); }
+.workspace-tip[data-side="bottom"]::before { bottom: -7px; transform: rotate(225deg); }
+.workspace-tip[data-side="left"]::before { left: -7px; transform: rotate(-45deg); }
+.workspace-tip[data-side="right"]::before { right: -7px; transform: rotate(135deg); }
+
+@source "../../../node_modules/streamdown/dist/*.js";
+
+@theme {
+  --color-canvas: #F5F6F7;
+  --color-surface: #FFFFFF;
+  --color-border: #DEE0E3;
+  --color-weekend: #F2F3F5;
+  --color-primary: #245BDB;
+  --color-primary-bright: #3370FF;
+  --color-thinking: #8F959E;
+  --color-questioning: #FF8800;
+  --color-text-primary: #1F2329;
+  --color-text-secondary: #646A73;
+  --color-text-muted: #8F959E;
+  /* Standard tokens consumed by Streamdown's built-in Markdown components */
+  --color-background: #FFFFFF;
+  --color-foreground: #1F2329;
+  --color-muted: #F2F3F5;
+  --color-muted-foreground: #646A73;
+  --color-primary-foreground: #FFFFFF;
+  --color-sidebar: #F5F6F7;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", Arial, sans-serif;
+    background-color: #F5F6F7;
+    color: #1F2329;
+    overflow: hidden;
+  }
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+@keyframes thinkingEdgePulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 rgba(51, 112, 255, 0.45);
+  }
+  50% {
+    opacity: 0.72;
+    box-shadow: 2px 0 8px 1px rgba(51, 112, 255, 0.35);
+  }
+}
+
+.thinking-active-bar {
+  animation: thinkingEdgePulse 1.5s ease-in-out infinite;
+}
+
+@keyframes ganttTailRadarPing {
+  0% {
+    transform: scale(0.9);
+    opacity: 0.9;
+  }
+  75%,
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+.gantt-tail-ping-dot {
+  position: absolute;
+  right: -4px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 1.5px #ffffff;
+  z-index: 30;
+  pointer-events: none;
+}
+
+.gantt-tail-ping-dot::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  border-radius: 9999px;
+  animation: ganttTailRadarPing 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.gantt-tail-ping-dot--answered {
+  background-color: #ca8a04;
+}
+
+.gantt-tail-ping-dot--answered::after {
+  background-color: rgba(250, 204, 21, 0.78);
+}
+
+.gantt-tail-ping-dot--questioning {
+  background-color: #ea580c;
+}
+
+.gantt-tail-ping-dot--questioning::after {
+  background-color: rgba(255, 136, 0, 0.78);
+}
+
+/* Subtle macOS-style thin scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(143, 149, 158, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 106, 115, 0.55);
+}
+
+/* Clean prose styling for read-only Markdown turns and reviews */
+.markdown-body {
+  font-size: 13px;
+  line-height: 1.6;
+  color: #1F2329;
+  word-break: break-word;
+}
+
+.markdown-body p {
+  margin: 0.35rem 0;
+}
+
+.markdown-body p:first-child {
+  margin-top: 0;
+}
+
+.markdown-body p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+  font-weight: 600;
+  color: #1F2329;
+  margin: 0.75rem 0 0.35rem;
+}
+
+.markdown-body h1 {
+  font-size: 1.08rem;
+}
+
+.markdown-body h2 {
+  font-size: 1rem;
+}
+
+.markdown-body h3 {
+  font-size: 0.94rem;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  margin: 0.35rem 0;
+  padding-left: 1.25rem;
+}
+
+.markdown-body ul {
+  list-style-type: disc;
+}
+
+.markdown-body ol {
+  list-style-type: decimal;
+}
+
+.markdown-body li {
+  margin: 0.15rem 0;
+}
+
+.markdown-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  background-color: rgba(31, 35, 41, 0.06);
+  padding: 0.1rem 0.3rem;
+  border-radius: 4px;
+}
+
+.markdown-body pre {
+  margin: 0.5rem 0;
+  padding: 0.65rem 0.75rem;
+  background-color: #1F2329;
+  color: #F5F6F7;
+  border-radius: 6px;
+  overflow-x: auto;
+}
+
+.markdown-body pre code {
+  background-color: transparent;
+  padding: 0;
+  color: inherit;
+}
+
+.markdown-body blockquote {
+  margin: 0.45rem 0;
+  padding-left: 0.75rem;
+  border-left: 3px solid #DEE0E3;
+  color: #646A73;
+}
+
+.markdown-body table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.5rem 0;
+  font-size: 12px;
+}
+
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid #DEE0E3;
+  padding: 0.35rem 0.5rem;
+  text-align: left;
+}
+
+.markdown-body th {
+  background-color: #F5F6F7;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Keep the existing two-line composer, growing only for longer drafts. */
+textarea.chat-composer {
+  field-sizing: content;
+  min-height: 2lh;
+  max-height: min(9lh, 25vh);
+  overflow-y: auto;
+}
+
+/* Skip layout and paint for off-screen chat messages during panel toggles and scrolling. */
+.chat-message-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}

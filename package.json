@@ -1,0 +1,51 @@
+{
+  "name": "calcode",
+  "version": "1.0.0",
+  "description": "Plan coding agent sessions on a macOS calendar, track work on a Gantt chart, and automate GitHub and GitLab follow-ups.",
+  "main": "./out/main/index.js",
+  "author": "CalCode contributors",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Qingquanlv/calcode.git"
+  },
+  "homepage": "https://github.com/Qingquanlv/calcode#readme",
+  "bugs": {
+    "url": "https://github.com/Qingquanlv/calcode/issues"
+  },
+  "engines": {
+    "node": "^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build:helper": "bash scripts/build-calendar-helper.sh",
+    "build": "electron-vite build",
+    "notices": "node scripts/third-party-notices.mjs",
+    "build:mac": "npm run build:helper && npm run build && npm run notices && electron-builder --mac --publish never",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "check:public": "node scripts/check-public-files.mjs",
+    "check": "npm run typecheck && npm test && npm run build && npm run notices && npm run check:public"
+  },
+  "dependencies": {
+    "lucide-react": "^1.94.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "streamdown": "^2.8.4",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "electron": "^45.8.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "happy-dom": "^21.0.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

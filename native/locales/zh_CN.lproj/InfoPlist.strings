@@ -1,0 +1,4 @@
+"NSCalendarsUsageDescription" = "CalCode 在同步日历时需要读取和写入日程。";
+"NSCalendarsFullAccessUsageDescription" = "CalCode 在同步日历时需要读取和写入日程。";
+"NSMicrophoneUsageDescription" = "CalCode 在主会话语音输入时需要使用麦克风。";
+"NSSpeechRecognitionUsageDescription" = "CalCode 使用 macOS 原生语音识别将语音转为文字。";

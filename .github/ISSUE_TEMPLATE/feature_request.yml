@@ -1,0 +1,22 @@
+name: Feature request / 功能建议
+description: Describe a workflow or translation that could be improved. 提出交互、功能或翻译建议。
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Current workflow / 当前使用场景
+      description: What is difficult today? Please use fictional project names and examples.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Desired outcome / 期望效果
+      description: For translations, include the language, current wording and suggested wording.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Interactions and side effects / 交互与影响
+      description: Would this change a calendar, repository, session or model request?

@@ -1,0 +1,4 @@
+"NSCalendarsUsageDescription" = "CalCode reads and writes events when you sync with Calendar.";
+"NSCalendarsFullAccessUsageDescription" = "CalCode reads and writes events when you sync with Calendar.";
+"NSMicrophoneUsageDescription" = "CalCode uses the microphone for local voice input in the main chat.";
+"NSSpeechRecognitionUsageDescription" = "CalCode uses macOS speech recognition to transcribe your voice into text.";
