@@ -300,4 +300,25 @@ describe('ChatAttachmentStore', () => {
     expect(store.resolveImagePath(orphan.storageName)).toBeNull()
     expect(existsSync(join(dir, 'thumbs', orphanThumbOnly))).toBe(false)
   })
+
+  it('does not load the electron package under plain Node when creating default thumbnails', async () => {
+    const mod = await import('node:module')
+    const internalModule = mod.Module as unknown as {
+      _load: (request: string, parent: unknown, isMain: boolean) => unknown
+    }
+    const origLoad = internalModule._load
+    const loadedRequests: string[] = []
+    internalModule._load = (request: string, parent: unknown, isMain: boolean) => {
+      loadedRequests.push(request)
+      return origLoad(request, parent, isMain)
+    }
+    try {
+      const defaultStore = new ChatAttachmentStore(join(dir, 'plain-node'))
+      const saved = defaultStore.saveFromBuffer(TINY_PNG, { name: 'plain.png' })
+      expect(saved.mimeType).toBe('image/png')
+      expect(loadedRequests).not.toContain('electron')
+    } finally {
+      internalModule._load = origLoad
+    }
+  })
 })

@@ -69,6 +69,7 @@ interface ElectronNativeImageModule {
 }
 
 function loadElectronNativeImage(): ElectronNativeImageModule | null {
+  if (!process.versions?.electron) return null
   try {
     if (typeof require === 'function') {
       const mod = require('electron') as { nativeImage?: ElectronNativeImageModule } | string
