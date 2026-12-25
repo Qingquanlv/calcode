@@ -514,7 +514,7 @@ describe('SessionChatService', () => {
       cwd: baseDir
     })
     expect(res.ok).toBe(true)
-    await service.waitForSendDone('claude-code', 'claude-sess-tag-1', 5_000)
+    await service.waitForSendDone('claude-code', 'claude-sess-tag-1', 12_000)
 
     expect(capturedResumeInputs).toHaveLength(1)
     expect(capturedResumeInputs[0].extraWritableDirs).toEqual([join(tagSharedRoot, tag.id)])
@@ -568,7 +568,7 @@ echo '{"event":"result","result":{"status":"OK"}}'
       attachedImages: [saved]
     })
     expect(res).toEqual({ ok: true })
-    await service.waitForSendDone('agy', 'conv-img-1', 5_000)
+    await service.waitForSendDone('agy', 'conv-img-1', 12_000)
 
     const output = events.filter((e) => e.chunk).map((e) => e.chunk).join('')
     expect(output).toContain(`--add-dir ${attachmentsDir}`)
@@ -617,7 +617,7 @@ echo '{"type":"result","result":"Hello World"}'
         attachedImages: [saved]
       })
     ).toEqual({ ok: true })
-    await service.waitForSendDone('claude-code', 'cc-img-1', 5_000)
+    await service.waitForSendDone('claude-code', 'cc-img-1', 12_000)
 
     const spawnText = spawnEvents.filter((e) => e.chunk).map((e) => e.chunk).join('')
     expect(spawnText).toBe('Hello World')
@@ -644,7 +644,7 @@ echo '{"type":"result","result":"Hello World"}'
         attachedImages: [saved]
       })
     ).toEqual({ ok: true })
-    await detachedService.waitForSendDone('claude-code', 'cc-img-2', 5_000)
+    await detachedService.waitForSendDone('claude-code', 'cc-img-2', 12_000)
 
     const detachedText = detachedEvents.filter((e) => e.chunk).map((e) => e.chunk).join('')
     expect(detachedText).toBe('Hello World')

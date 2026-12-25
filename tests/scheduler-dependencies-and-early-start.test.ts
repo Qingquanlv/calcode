@@ -335,6 +335,7 @@ describe('CalendarSessionScheduler allowEarlyStart & dependsOnEventIds', () => {
       await scheduler.tick()
       expect(launchSession).toHaveBeenCalledTimes(1)
       expect(launchSession.mock.calls[0][0].eventId).toBe('child-b')
+      scheduler.stop()
     } finally {
       cache.close()
     }
@@ -681,5 +682,18 @@ describe('CalendarSessionScheduler allowEarlyStart & dependsOnEventIds', () => {
     } finally {
       cache.close()
     }
+  })
+
+  it('ignores delayed requestTick callbacks after AppCacheDb is closed without unhandled rejections', async () => {
+    const cache = new AppCacheDb(':memory:')
+    const scheduler = new CalendarSessionScheduler({
+      cache,
+      launchSession: makeLaunchMock()
+    })
+    scheduler.requestTick(15)
+    cache.close()
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    scheduler.stop()
+    expect(cache.isClosed).toBe(true)
   })
 })
