@@ -101,4 +101,50 @@ describe('AGY chat interruptions', () => {
     ])
     expect(await verification).toMatchObject({ exitCode, runState: 'failed' })
   })
+
+  it('invokes AGY main chat without --print and surfaces stderr diagnostic when CLI exits non-zero', async () => {
+    // Reject --print when passed with --input-format stream-json (mirrors real agy >= 1.6.4 behavior).
+    writeFileSync(join(dir, 'agy'), [
+      '#!/bin/sh',
+      'for arg in "$@"; do',
+      '  if [ "$arg" = "--print" ] || [ "$arg" = "-p" ]; then',
+      '    echo "Error: --print took next flag as its prompt" >&2',
+      '    exit 2',
+      '  fi',
+      'done',
+      'cat >/dev/null',
+      'printf "%s\\n" \'{"event":"result","result":{"status":"SUCCESS","response":"主会话回复正常"}}\'',
+      'exit 0'
+    ].join('\n'), { mode: 0o700 })
+
+    const service = new TaskChatService({
+      cache, settingsStore, memoryDir: dir,
+      getBoard: vi.fn(), getSessionDetail: vi.fn(), searchSessions: vi.fn()
+    })
+    const res = await service.sendMessage({
+      text: '你好',
+      providerId: 'agent:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      windowStart: 0,
+      windowEnd: 1000
+    })
+    expect(res.assistantMessage.content).toBe('主会话回复正常')
+
+    // When AGY exits 2 with a stderr error, surface the diagnostic reason in the thrown error.
+    writeFileSync(join(dir, 'agy'), [
+      '#!/bin/sh',
+      'cat >/dev/null',
+      'echo "Error: invalid model selection" >&2',
+      'exit 2'
+    ].join('\n'), { mode: 0o700 })
+    await expect(
+      service.sendMessage({
+        text: '再次测试',
+        providerId: 'agent:agy',
+        windowStart: 0,
+        windowEnd: 1000
+      })
+    ).rejects.toThrow(/AGY CLI 回复已中断（exit 2）：Error: invalid model selection/)
+  })
 })

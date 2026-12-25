@@ -411,8 +411,10 @@ const AGY_PROVIDER: AgentProvider = {
   buildChatCommand: ({ model, effort, prompt }) => {
     const effectiveModel = cleanEffectiveModel(model)
     const cleanEffort = effort && effort !== 'default' ? effort : null
+    // Note: `--input-format stream-json` already runs AGY CLI in headless print mode.
+    // Do NOT pass `--print` here: in AGY CLI `--print` takes a string prompt value,
+    // so placing it before `--disable-slash-commands` consumes the next flag as the prompt and exits 2.
     const args = [
-      '--print',
       '--disable-slash-commands',
       '--mode',
       'plan',

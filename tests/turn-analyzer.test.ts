@@ -260,6 +260,39 @@ describe('turn-analyzer', () => {
         detectQuestioningBack('已完成初步评估。\n\n你更倾向方案 A 还是方案 B？请确认后我再动手。')
       ).toBe(true)
     })
+
+    it('detects trailing human-confirmation decision sections even when followed by a closing verification note', () => {
+      const reportWithConfirmationAndClosingNote = [
+        '### 一、已完成改动',
+        '',
+        '已完成本地 Traefik 配置与校验脚本编写，所有单测已通过。',
+        '',
+        '### 四、需人工确认的关键决策（线上切换与实机验收前置）',
+        '',
+        '当前处于本地离线隔离 Worktree，无法访问公网 DNS 或目标生产服务器；请确认以下 5 项后再进行线上部署与实机验收：',
+        '',
+        '1. 域名用途是否冲突：`example.com` 是否专用于当前应用？',
+        '2. DNS 托管商与 API 凭据：权威 DNS 托管商是哪家？是否具备 TXT 记录权限？',
+        '3. DNS A 记录与端口：是否已放行 TCP 80 / 443？',
+        '4. ACME 邮箱与 Staging 演练：请确认 ACME_EMAIL 及演练顺序。',
+        '5. 生产密钥：请替换默认密钥并更新 OIDC 回调地址。',
+        '',
+        '上线后可在服务器或本机执行 `./scripts/verify-https.sh --domain example.com` 自动完成主域、Studio、Preview 三类 HTTPS 及 Cookie 属性实机验收并记录结果。'
+      ].join('\n')
+      expect(detectQuestioningBack(reportWithConfirmationAndClosingNote)).toBe(true)
+
+      // Earlier confirmation heading superseded by a later completed conclusion section stays answered
+      const supersededByConclusion = [
+        '### 二、待人工确认项',
+        '',
+        '请确认是否继续。',
+        '',
+        '### 三、最终结论',
+        '',
+        '以上问题均已确认并落地，全部测试已通过，任务已完成。'
+      ].join('\n')
+      expect(detectQuestioningBack(supersededByConclusion)).toBe(false)
+    })
   })
 
   describe('computeActiveMsInWindow', () => {

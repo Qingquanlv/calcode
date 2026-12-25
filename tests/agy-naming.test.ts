@@ -40,6 +40,7 @@ describe('AGY Client / AGY CLI unified naming', () => {
       expect(zhLaunch.fallbackApp).toBe('Antigravity')
     }
     expect(agyChatError(1, false)).toContain('AGY CLI')
+    expect(agyChatError(2, false, 'Error: bad flag')).toBe('AGY CLI 回复已中断（exit 2）：Error: bad flag')
 
     setLanguagePreference('en')
     const enLaunch = buildLaunchAction({
@@ -53,5 +54,6 @@ describe('AGY Client / AGY CLI unified naming', () => {
       expect(enLaunch.toastMessage).not.toContain('Antigravity')
     }
     expect(agyChatError(1, false)).toContain('AGY CLI')
+    expect(agyChatError(2, false, 'Error: bad flag')).toBe('AGY CLI reply interrupted (exit 2): Error: bad flag')
   })
 })
