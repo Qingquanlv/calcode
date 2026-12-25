@@ -519,7 +519,7 @@ export class SessionChatService {
       }
       let error: string | undefined
       if (input.tool === 'agy') {
-        error = agyChatError(code, agyResultFailed)
+        error = agyChatError(code, agyResultFailed, agyResultError || stderrText)
         if (error && /conversation .* not found/i.test(agyResultError || stderrText)) {
           error = t('未在 AGY CLI 中找到该会话（可能由 AGY Client 创建），请打开原客户端继续对话')
         }
@@ -697,7 +697,7 @@ export class SessionChatService {
       }
       let error: string | undefined
       if (tool === 'agy') {
-        error = agyChatError(finalMeta.exitCode, agyResultFailed)
+        error = agyChatError(finalMeta.exitCode, agyResultFailed, agyResultError || stderrText)
         if (error && /conversation .* not found/i.test(agyResultError || stderrText)) {
           error = t('未在 AGY CLI 中找到该会话（可能由 AGY Client 创建），请打开原客户端继续对话')
         }

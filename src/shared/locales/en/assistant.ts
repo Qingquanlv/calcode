@@ -106,6 +106,8 @@ export default {
   '回复已中断': 'Reply interrupted',
   'AGY CLI 回复已中断，请重试': 'AGY CLI reply interrupted. Please try again.',
   'AGY CLI 回复已中断（exit {0}），请重试': 'AGY CLI reply interrupted (exit {0}). Please try again.',
+  'AGY CLI 回复已中断：{0}': 'AGY CLI reply interrupted: {0}',
+  'AGY CLI 回复已中断（exit {0}）：{1}': 'AGY CLI reply interrupted (exit {0}): {1}',
   'AGY CLI 输出过长，回复已中断，请缩小请求范围后重试': 'AGY CLI reply interrupted because the output was too long. Try a narrower request.',
   '{0} 输出过长，回复已中断，请缩小请求范围后重试': '{0} reply interrupted because the output was too long. Try a narrower request.',
   '{0} 执行失败，请检查原客户端登录状态': '{0} failed. Check your sign-in status in the native app.',

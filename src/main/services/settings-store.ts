@@ -170,6 +170,7 @@ function parseAgentModes(raw: string | null): Record<ToolType, AgentInteractionM
 }
 
 function loadElectronSafeStorage(): SafeStorageAdapter | null {
+  if (!process.versions?.electron) return null
   try {
     if (typeof require === 'function') {
       const mod = require('electron') as { safeStorage?: SafeStorageAdapter } | string

@@ -85,6 +85,7 @@ function resolveCategory(
     if (auto.status === 'interrupted') return 'interrupted'
     if (auto.status === 'missed') return 'missed'
     if (fallbackStatus === 'error') return 'error'
+    if (fallbackStatus === 'questioning') return 'questioning'
     if (auto.runState === 'ready' || auto.runState === 'in_review') return 'ready_review'
   }
   return fallbackStatus
@@ -160,6 +161,33 @@ function truncateText(text: string, maxChars: number): string {
   return `${clean.slice(0, maxChars).trimEnd()}…`
 }
 
+const TRAILING_SECTION_HEADING_RE =
+  /^(?:#{1,6}\s+|[一二三四五六七八九十]+[、.．]\s*|\*\*[^*\n]{2,48}\*\*\s*$)/
+
+function extractTrailingSnippet(text: string, maxChars: number): string {
+  const clean = text.replace(/\r\n/g, '\n').trim()
+  if (clean.length <= maxChars) return clean
+  const lines = clean.split('\n')
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (TRAILING_SECTION_HEADING_RE.test(lines[i].trim())) {
+      const section = lines.slice(i).join('\n').trim()
+      if (section.length > 0 && section.length <= maxChars * 4) {
+        return truncateText(section, maxChars)
+      }
+      break
+    }
+  }
+  return `…${clean.slice(-(maxChars - 1)).trimStart()}`
+}
+
+function truncatePreservingTail(text: string, maxChars: number): string {
+  const clean = text.replace(/\r\n/g, '\n').trim()
+  if (clean.length <= maxChars) return clean
+  const headChars = Math.max(200, Math.floor(maxChars * 0.28))
+  const tailChars = Math.max(400, maxChars - headChars - 5)
+  return `${clean.slice(0, headChars).trimEnd()}\n…\n${clean.slice(-tailChars).trimStart()}`
+}
+
 function extractLastMessageTs(row: GanttRow): number {
   let latest = 0
   for (const turn of row.turns) {
@@ -186,7 +214,10 @@ function extractLatestSnippet(row: GanttRow): string {
     return truncateText(redactSecrets(lastTurn.waitingPrompt), 360)
   }
   if (lastTurn?.assistantText?.trim()) {
-    return truncateText(redactSecrets(lastTurn.assistantText), 360)
+    const redacted = redactSecrets(lastTurn.assistantText)
+    return row.status === 'questioning'
+      ? extractTrailingSnippet(redacted, 360)
+      : truncateText(redacted, 360)
   }
   if (lastTurn?.assistantPreview?.trim()) {
     return truncateText(redactSecrets(lastTurn.assistantPreview), 360)
@@ -887,9 +918,9 @@ export class TriageQueueService {
       const turnText = recentTurns
         .map((t, idx) => {
           const u = truncateText(redactSecrets(t.userText || t.userPreview || ''), 450)
-          const a = truncateText(
+          const a = truncatePreservingTail(
             redactSecrets(t.assistantText || t.assistantPreview || ''),
-            1100
+            1600
           )
           return `【第 ${Math.max(1, turns.length - recentTurns.length + idx + 1)} 轮】\n用户: ${u}\n智能体: ${a}`
         })

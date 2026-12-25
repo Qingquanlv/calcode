@@ -281,9 +281,35 @@ function extractCliLineStreamDelta(
   return registry.require(tool).extractStreamDelta?.(rawLine) ?? ''
 }
 
+const MAX_AGY_ERROR_DETAIL_CHARS = 180
+
+function extractAgyErrorDetail(raw?: string): string {
+  if (!raw) return ''
+  const stripped = raw.replace(/\x1b\[[0-9;]*[A-Za-z]/g, '')
+  const candidates = stripped
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !/^warning:/i.test(line))
+  if (candidates.length === 0) return ''
+  const picked = candidates.find((line) => /^error:/i.test(line)) ?? candidates[0]
+  const clean = redactSecrets(picked).replace(/\s+/g, ' ').trim()
+  if (clean.length <= MAX_AGY_ERROR_DETAIL_CHARS) return clean
+  return `${clean.slice(0, MAX_AGY_ERROR_DETAIL_CHARS - 1).trimEnd()}…`
+}
+
 /** AGY CLI deltas are provisional. Both the final result and the process exit can signal failure. */
-export function agyChatError(exitCode: number | null, resultFailed: boolean): string | undefined {
+export function agyChatError(
+  exitCode: number | null,
+  resultFailed: boolean,
+  detail?: string
+): string | undefined {
   if (exitCode === 0 && !resultFailed) return
+  const cleanDetail = extractAgyErrorDetail(detail)
+  if (cleanDetail) {
+    return exitCode
+      ? t('AGY CLI 回复已中断（exit {0}）：{1}', exitCode, cleanDetail)
+      : t('AGY CLI 回复已中断：{0}', cleanDetail)
+  }
   return exitCode
     ? t('AGY CLI 回复已中断（exit {0}），请重试', exitCode)
     : t('AGY CLI 回复已中断，请重试')
@@ -480,8 +506,15 @@ export async function callCliChatCompletion(params: {
 
   const parsed = parseCliStdout(tool, stdout, { claudeStreamJson: isClaudeStreamJson })
   if (tool === 'agy') {
-    const error = agyChatError(exitCode, Boolean(parsed.errorText))
-    if (error) throw new Error(error)
+    const rawReason = parsed.errorText || stderr
+    const error = agyChatError(exitCode, Boolean(parsed.errorText), rawReason)
+    if (error) {
+      const diag = extractAgyErrorDetail(rawReason)
+      console.warn(
+        `[calcode] AGY CLI chat failed (exit=${exitCode ?? 'null'}${diag ? `): ${diag}` : ')'}`
+      )
+      throw new Error(error)
+    }
   } else if (exitCode !== 0 || parsed.errorText) {
     const rawReason = parsed.errorText || stderr
     if (

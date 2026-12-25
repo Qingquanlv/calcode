@@ -43,6 +43,11 @@ const EN_PROMPT_REGEX =
   /\b(?:which option|would you like me to proceed|please confirm|please choose|please provide|please let me know|could you clarify|should i proceed)\b/i
 const BLOCKING_CLARIFICATION_REGEX =
   /请提供|请告诉我|请说明|请先确认|请确认|请选择|你更?倾向|哪一种|哪个方案|方案\s*[A1]|\b(?:which option|please provide|please confirm|please choose|could you clarify)\b/i
+const EXPLICIT_CONFIRMATION_SECTION_REGEX =
+  /(?:需(?:要)?(?:人工|你|您)?确认|待(?:人工|你|您)?确认|请(?:先)?确认(?:以下|下列)?|请(?:先)?(?:提供|告知|回复|拍板|决策)|以下\s*\d*\s*(?:项|点|个问题)[^。\n]{0,16}确认|确认(?:以下|下列)[^。\n]{0,20}(?:后再|再进行|再继续)|\b(?:decisions?\s+needed|pending\s+confirmation|needs?\s+(?:human\s+|your\s+)?confirmation|please\s+confirm\s+(?:the\s+following|before)|open\s+questions?\s*(?:for\s+confirmation)?|before\s+(?:proceeding|deploying|deploy),?\s+please\s+(?:confirm|provide|clarify))\b)/i
+const SECTION_HEADING_LINE_REGEX =
+  /^(?:#{1,6}\s+|[一二三四五六七八九十]+[、.．]\s*|\*\*[^*\n]{2,48}\*\*\s*$)/
+const MAX_TRAILING_SECTION_CHARS = 2400
 const POLITE_FOLLOWUP_OFFER_REGEX =
   /(?:如果你希望|如果需要|如需要|如有需要|需要我(?:立即|现在|直接|帮|继续|进一步|顺便|再)?|是否需要(?:我|直接|立即|在当前|继续|开始|帮)?|要不要(?:我|直接|先|顺便)?|随时告诉我|欢迎告诉我|我可以(?:直接|继续|帮你|进一步|先)|\b(?:if you(?:'d| would)? like|let me know if you(?:'d| would)? like|feel free to|happy to help)\b)/i
 
@@ -62,9 +67,27 @@ function makePreview(text: string): string {
   return `${collapsed.slice(0, PREVIEW_MAX_LENGTH - 1)}…`
 }
 
+function extractTrailingSection(stripped: string, paragraphs: string[]): string {
+  const lines = stripped.split(/\r?\n/)
+  let lastHeadingLineIdx = -1
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (SECTION_HEADING_LINE_REGEX.test(lines[i].trim())) {
+      lastHeadingLineIdx = i
+      break
+    }
+  }
+  if (lastHeadingLineIdx >= 0) {
+    const sectionText = lines.slice(lastHeadingLineIdx).join('\n').trim()
+    if (sectionText.length > 0 && sectionText.length <= MAX_TRAILING_SECTION_CHARS) {
+      return sectionText
+    }
+  }
+  return paragraphs.slice(-3).join('\n\n')
+}
+
 /**
  * Detects whether an assistant reply ends by asking the user for input or confirmation.
- * Strips Markdown fenced code blocks and inline code before inspecting the last two paragraphs.
+ * Strips Markdown fenced code blocks and inline code before inspecting the trailing paragraphs/section.
  */
 export function detectQuestioningBack(assistantText: string): boolean {
   if (!assistantText.trim()) {
@@ -91,16 +114,23 @@ export function detectQuestioningBack(assistantText: string): boolean {
     paragraphs.length >= 2 && lastParagraph.length < 40
       ? paragraphs.slice(-2).join('\n')
       : lastParagraph
+  const trailingSection = extractTrailingSection(stripped, paragraphs)
+  const hasExplicitConfirmationSection = EXPLICIT_CONFIRMATION_SECTION_REGEX.test(trailingSection)
 
   // Ignore polite optional next-step offers tacked onto the end of an already-completed answer
   // (e.g. "需要我立即执行 git merge 吗？", "是否需要直接开始修复？", "如果你希望，我可以...").
   const isSubstantiveAnswer = paragraphs.length >= 2 || stripped.trim().length >= 120
   if (
     isSubstantiveAnswer &&
+    !hasExplicitConfirmationSection &&
     POLITE_FOLLOWUP_OFFER_REGEX.test(tail) &&
     !BLOCKING_CLARIFICATION_REGEX.test(tail)
   ) {
     return false
+  }
+
+  if (hasExplicitConfirmationSection) {
+    return true
   }
 
   return /[?？]/.test(tail) || ZH_PROMPT_REGEX.test(tail) || EN_PROMPT_REGEX.test(tail)

@@ -53,7 +53,10 @@ describe('CLI Chat Transport (BYOS Local Agents in Main Chat)', () => {
     ])
 
     const agy = buildCliChatCommand('agy', 'gemini-4-neon-high', 'hello')
-    expect(agy.args).toContain('--print')
+    expect(agy.args).not.toContain('--print')
+    expect(agy.args).not.toContain('-p')
+    expect(agy.args).toContain('--disable-slash-commands')
+    expect(agy.args).toContain('--input-format')
     expect(agy.args).toContain('--mode')
     expect(agy.args).toContain('plan')
     expect(agy.args).toContain('gemini-4-neon-high')
@@ -400,7 +403,6 @@ describe('CLI Chat Transport (BYOS Local Agents in Main Chat)', () => {
     ]
     const agy = buildCliChatCommand('agy', 'gemini-4-neon-high', 'hello', images)
     expect(agy.args).toEqual([
-      '--print',
       '--disable-slash-commands',
       '--mode',
       'plan',
@@ -770,6 +772,60 @@ describe('CLI Chat Transport (BYOS Local Agents in Main Chat)', () => {
         windowEnd: 1000
       })
       expect(cliChatCompletionFn.mock.calls[2][0].effort).toBeUndefined()
+    } finally {
+      cache.close()
+    }
+  })
+
+  it('surfaces sanitized AGY stderr diagnostics on non-zero exit while ignoring benign warning lines', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'calcode-cli-agy-stderr-'))
+    tempDirs.push(dir)
+    const cache = new AppCacheDb(join(dir, 'cache.sqlite'))
+    try {
+      const settingsStore = new SettingsStore(cache, mockSafeStorage)
+      settingsStore.saveSettings({
+        agentCommands: { agy: process.execPath }
+      })
+
+      const fakeToken = 'sk-' + '0'.repeat(24)
+      spawnMock.mockImplementationOnce(() => {
+        const stdin = new PassThrough()
+        const stdout = Readable.from([], { objectMode: false })
+        const stderr = Readable.from(
+          [
+            Buffer.from(
+              'warning: --mode plan has no effect while slash command expansion is disabled.\n' +
+              `Error: unknown flag --bad-flag (token=${fakeToken})\n`
+            )
+          ],
+          { objectMode: false }
+        )
+        const child = Object.assign(new EventEmitter(), { stdin, stdout, stderr })
+        void Promise.all([finished(stdout), finished(stderr)]).then(() => child.emit('close', 2, null))
+        return child
+      })
+
+      let thrown: unknown
+      try {
+        await callCliChatCompletion({
+          tool: 'agy',
+          model: 'gemini-4-neon',
+          settingsStore,
+          messages: [{ role: 'user', content: 'hi' }],
+          tools: [],
+          toolChoice: 'none',
+          round: 0,
+          signal: new AbortController().signal
+        })
+      } catch (err) {
+        thrown = err
+      }
+      expect(thrown).toBeInstanceOf(Error)
+      const msg = (thrown as Error).message
+      expect(msg).toContain('AGY CLI 回复已中断（exit 2）')
+      expect(msg).toContain('Error: unknown flag --bad-flag')
+      expect(msg).not.toContain('warning: --mode plan')
+      expect(msg).not.toContain(fakeToken)
     } finally {
       cache.close()
     }

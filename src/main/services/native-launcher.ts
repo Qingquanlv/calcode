@@ -212,6 +212,7 @@ interface ElectronLauncherApis {
 }
 
 async function loadElectronLauncherApis(): Promise<ElectronLauncherApis | null> {
+  if (!process.versions?.electron) return null
   try {
     const imported = (await import('electron')) as
       | (ElectronLauncherApis & { default?: ElectronLauncherApis })

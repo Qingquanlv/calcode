@@ -13,6 +13,7 @@ import { computeTriageScore, TriageQueueService } from '../src/main/services/tri
 import { analyzeSessionTurns } from '../src/main/services/turn-analyzer'
 import { WorkTaskService } from '../src/main/services/work-task-service'
 import { setLanguagePreference } from '../src/shared/i18n'
+import { buildTriageHandoffOptions } from '../src/shared/triage-handoff-options'
 import type { ElectronAPI, GanttRow, SessionRuntimeState, TaskPriority, ToolType, TriageQueueItem } from '../src/shared/types'
 
 vi.mock('react', async importOriginal => {
@@ -1970,5 +1971,117 @@ describe('TriageQueueService (Phase 1 Agent Inbox)', () => {
     expect(enReadyHtml).not.toContain('Shared folder')
     expect(enReadyHtml).not.toMatch(/\p{Script=Han}/u)
     setLanguagePreference('zh-CN')
+  })
+
+  it('keeps questioning category over ready runState and preserves trailing confirmation questions for snippet and AI pre-analysis', async () => {
+    const now = 1_770_000_000_000
+    const longPrefix = `### 一、已完成改动\n\n${'已完成本地离线配置与单测验证。'.repeat(90)}`
+    const trailingDecisions = [
+      '### 四、需人工确认的关键决策',
+      '请确认以下 2 项后再进行线上部署：',
+      '1. 域名是否专用于当前服务？',
+      '2. DNS 托管商是哪家？',
+      '上线后可执行 `./scripts/verify.sh` 复核。'
+    ].join('\n\n')
+    const fullReply = `${longPrefix}\n\n${trailingDecisions}`
+
+    let capturedUserPrompt = ''
+    const fetchFn = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        messages?: Array<{ role: string; content: string }>
+      }
+      capturedUserPrompt = body.messages?.find((m) => m.role === 'user')?.content ?? ''
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  blockerSummary: '需确认域名归属与 DNS 托管商后再继续部署',
+                  riskLevel: 'medium',
+                  riskReason: '涉及生产域名与 DNS 配置决策',
+                  recommendedReply: '域名专用于当前服务，DNS 托管商为 Cloudflare，请先输出部署步骤。',
+                  quickOptions: [
+                    {
+                      label: '确认专用域名 + CF',
+                      description: '按现有域名与 Cloudflare DNS 继续准备部署',
+                      reply: '域名专用于当前服务，DNS 托管商为 Cloudflare，请先输出部署步骤。',
+                      recommended: true
+                    },
+                    {
+                      label: '改用独立子域',
+                      description: '避免与现有服务冲突，切换至独立子域配置',
+                      reply: '请改用独立子域并更新对应配置与验证脚本。'
+                    }
+                  ]
+                })
+              }
+            }
+          ]
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }
+      )
+    }) as unknown as typeof fetch
+
+    const row = makeRow({
+      rowId: 'r-q-ready',
+      sessionId: 's-q-ready',
+      tool: 'agy',
+      priority: 'P1',
+      status: 'questioning',
+      turns: [
+        {
+          turnIndex: 0,
+          userSentAt: now - 10 * 60_000,
+          assistantReplyAt: now - 2 * 60_000,
+          blueEndAt: now - 2 * 60_000,
+          userPreview: '配置正式域名与 HTTPS',
+          userText: '配置正式域名与 HTTPS',
+          assistantPreview: longPrefix.slice(0, 120),
+          assistantText: fullReply,
+          isQuestioningBack: true
+        }
+      ]
+    })
+
+    const { cache, service } = createHarness({
+      rows: [row],
+      nowMs: now,
+      withApiKey: true,
+      fetchFn
+    })
+    const ev = cache.createLocalCalendarEvent({
+      title: '正式域名与通配符 HTTPS',
+      startAt: now - 30 * 60_000,
+      endAt: now + 30 * 60_000,
+      calendarName: 'Work',
+      allDay: false
+    })
+    cache.upsertCalendarAutomation(ev.eventId, {
+      projectId: null,
+      agentTool: 'agy',
+      autoCreateSession: true,
+      createWorktree: true,
+      deliveryMode: 'local_only'
+    })
+    cache.updateCalendarAutomationRuntime(ev.eventId, {
+      status: 'created',
+      createdSessionId: 's-q-ready',
+      runState: 'ready',
+      worktreeBranch: 'calcode/https-demo'
+    })
+
+    const [item] = service.listQueue()
+    expect(item.category).toBe('questioning')
+    expect(item.status).toBe('questioning')
+    expect(item.latestPromptSnippet).toContain('需人工确认的关键决策')
+
+    const initialOptions = buildTriageHandoffOptions(item)
+    expect(initialOptions.some((o) => o.action === 'complete' || o.action === 'create_pr')).toBe(false)
+
+    const res = await service.analyzeItem({ tool: 'agy', sessionId: 's-q-ready' })
+    expect(res.ok).toBe(true)
+    expect(capturedUserPrompt).toContain('需人工确认的关键决策')
+    expect(capturedUserPrompt).toContain('DNS 托管商是哪家？')
   })
 })
