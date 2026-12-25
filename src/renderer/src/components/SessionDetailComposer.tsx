@@ -97,13 +97,23 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
   draftKeyRef.current = draftKey
   const draftsRef = useRef(drafts)
   draftsRef.current = drafts
+  const onErrorRef = useRef(onError)
+  onErrorRef.current = onError
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   const [voiceState, setVoiceState] = useState<'idle' | 'starting' | 'listening'>('idle')
   const voiceBaseTextRef = useRef<string | null>(null)
   const voiceActiveRef = useRef(false)
+  const voiceStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [isDraggingOver, setIsDraggingOver] = useState(false)
   const dragDepthRef = useRef(0)
+
+  const clearVoiceStopTimer = useCallback(() => {
+    if (voiceStopTimerRef.current) {
+      clearTimeout(voiceStopTimerRef.current)
+      voiceStopTimerRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     const stored = drafts.get(draftKey) ?? ''
@@ -138,13 +148,16 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
   }, [syncDraft])
 
   const stopVoiceDictation = useCallback((clearBase = false) => {
-    if (clearBase) voiceBaseTextRef.current = null
+    if (clearBase) {
+      clearVoiceStopTimer()
+      voiceBaseTextRef.current = null
+    }
     if (voiceActiveRef.current) {
       voiceActiveRef.current = false
       setVoiceState('idle')
       void window.api.stopVoiceInput?.()
     }
-  }, [])
+  }, [clearVoiceStopTimer])
 
   useEffect(() => {
     if (!visible) {
@@ -171,6 +184,7 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
           syncDraft(`${base}${sep}${spoken}`)
         }
         if (ev.type === 'final') {
+          clearVoiceStopTimer()
           voiceActiveRef.current = false
           voiceBaseTextRef.current = null
           setVoiceState('idle')
@@ -179,13 +193,15 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
         return
       }
       if (ev.type === 'error') {
+        clearVoiceStopTimer()
         voiceActiveRef.current = false
         voiceBaseTextRef.current = null
         setVoiceState('idle')
-        if (ev.error) onError(ev.error)
+        if (ev.error) onErrorRef.current(ev.error)
         return
       }
       if (ev.type === 'stopped') {
+        clearVoiceStopTimer()
         voiceActiveRef.current = false
         voiceBaseTextRef.current = null
         setVoiceState('idle')
@@ -193,31 +209,40 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
     })
     return () => {
       unsubVoice?.()
+      clearVoiceStopTimer()
       if (voiceActiveRef.current) {
         voiceActiveRef.current = false
         voiceBaseTextRef.current = null
         void window.api.stopVoiceInput?.()
       }
     }
-  }, [onError, syncDraft])
+  }, [clearVoiceStopTimer, syncDraft])
 
   const handleToggleVoiceInput = async () => {
     if (voiceActiveRef.current || voiceState !== 'idle') {
       voiceActiveRef.current = false
-      voiceBaseTextRef.current = null
       setVoiceState('idle')
+      clearVoiceStopTimer()
+      // Keep voiceBaseTextRef alive briefly so the flushed final transcript after stopVoiceInput() is applied.
+      voiceStopTimerRef.current = setTimeout(() => {
+        voiceStopTimerRef.current = null
+        if (!voiceActiveRef.current) {
+          voiceBaseTextRef.current = null
+        }
+      }, 2_500)
       await window.api.stopVoiceInput?.()
       textareaRef.current?.focus({ preventScroll: true })
       return
     }
     onError(null)
+    clearVoiceStopTimer()
     voiceBaseTextRef.current = inputRef.current.trimEnd()
     voiceActiveRef.current = true
     setVoiceState('starting')
     const speechLocale = getLocale().startsWith('en') ? 'en-US' : 'zh-CN'
     try {
       const res = await window.api.startVoiceInput?.(speechLocale)
-      if (voiceBaseTextRef.current === null) {
+      if (voiceBaseTextRef.current === null || !voiceActiveRef.current) {
         if (res?.ok) void window.api.stopVoiceInput?.()
         return
       }

@@ -23,6 +23,8 @@ function mapSpeechError(code: unknown): string {
       return t('当前系统语音识别暂不可用，请检查网络连接或系统听写设置')
     case 'AUDIO_FAILED':
       return t('无法打开麦克风录音，请检查音频输入设备')
+    case 'NO_SPEECH':
+      return t('未检测到语音输入，请靠近麦克风重试')
     default:
       return t('语音识别异常中断，请重试')
   }
@@ -32,6 +34,7 @@ export class SpeechService {
   private readonly deps: SpeechServiceDeps
   private activeChild: ChildProcess | null = null
   private stopping = false
+  private startSeq = 0
   private autoStopTimer: ReturnType<typeof setTimeout> | null = null
   private killTimer: ReturnType<typeof setTimeout> | null = null
 
@@ -44,8 +47,9 @@ export class SpeechService {
   }
 
   async start(locale?: string): Promise<{ ok: boolean; error?: string }> {
+    const seq = ++this.startSeq
     if (this.activeChild) {
-      this.stopAll()
+      this.stopAll(true)
     }
 
     if (!existsSync(this.deps.helperPath)) {
@@ -55,12 +59,22 @@ export class SpeechService {
     if (this.deps.requestMicrophoneAccess) {
       try {
         const granted = await this.deps.requestMicrophoneAccess()
+        if (seq !== this.startSeq) {
+          return { ok: false }
+        }
         if (!granted) {
           return { ok: false, error: mapSpeechError('MIC_DENIED') }
         }
       } catch {
+        if (seq !== this.startSeq) {
+          return { ok: false }
+        }
         return { ok: false, error: mapSpeechError('MIC_DENIED') }
       }
+    }
+
+    if (seq !== this.startSeq) {
+      return { ok: false }
     }
 
     const cleanLocale =
@@ -162,7 +176,7 @@ export class SpeechService {
       }
     })
 
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       if (this.activeChild !== child) return
       clearTimers()
       this.activeChild = null
@@ -173,7 +187,7 @@ export class SpeechService {
       const wasStopping = this.stopping
       this.stopping = false
       if (!receivedTerminal) {
-        if (!wasStopping && code && code !== 0) {
+        if (!wasStopping && ((code !== null && code !== 0) || signal !== null)) {
           this.deps.onEvent({ type: 'error', error: mapSpeechError('RECOGNITION_FAILED') })
         } else {
           this.deps.onEvent({ type: 'stopped' })
@@ -185,6 +199,7 @@ export class SpeechService {
   }
 
   stop(): { ok: boolean } {
+    this.startSeq++
     const child = this.activeChild
     if (!child) return { ok: true }
     if (this.stopping) return { ok: true }
@@ -219,7 +234,8 @@ export class SpeechService {
     return { ok: true }
   }
 
-  stopAll(): void {
+  stopAll(notifyStopped = false): void {
+    this.startSeq++
     if (this.autoStopTimer) {
       clearTimeout(this.autoStopTimer)
       this.autoStopTimer = null
@@ -232,6 +248,9 @@ export class SpeechService {
     this.activeChild = null
     this.stopping = false
     if (!child) return
+    if (notifyStopped) {
+      this.deps.onEvent({ type: 'stopped' })
+    }
     try {
       child.kill('SIGTERM')
       const hardKill = setTimeout(() => {

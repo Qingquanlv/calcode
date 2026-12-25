@@ -41,7 +41,6 @@ const ANTIGRAVITY_NO_EFFORT: AgentEffortLevel[] = ['default']
 
 const STARTUP_SESSION_ID_TIMEOUT_MS = 30_000
 const DEFAULT_BACKGROUND_IDLE_TIMEOUT_MS = 10 * 60_000
-const DEFAULT_BACKGROUND_MAX_TURN_TIMEOUT_MS = 45 * 60_000
 const MAX_SESSION_TITLE = 80
 
 let opencodeModelsCache: { executablePath: string; fetchedAt: number; models: string[] } | null = null
@@ -869,7 +868,7 @@ export class AgentLauncherService {
     }
 
     const idleTimeoutMs = this.deps.idleTimeoutMs ?? DEFAULT_BACKGROUND_IDLE_TIMEOUT_MS
-    const maxTurnTimeoutMs = this.deps.maxTurnTimeoutMs ?? DEFAULT_BACKGROUND_MAX_TURN_TIMEOUT_MS
+    const maxTurnTimeoutMs = this.deps.maxTurnTimeoutMs
     let idleTimer: NodeJS.Timeout | null = null
     let maxTurnTimer: NodeJS.Timeout | null = null
     const clearTurnTimers = () => {
@@ -894,15 +893,17 @@ export class AgentLauncherService {
     }
     if (runner.isAlive(handle.meta)) {
       armIdleTimer()
-      const elapsed = Math.max(0, Date.now() - handle.meta.startedAt)
-      const remaining = Math.max(1_000, maxTurnTimeoutMs - elapsed)
-      maxTurnTimer = setTimeout(() => {
-        if (!timeoutReason) {
-          timeoutReason = 'max_duration'
-          handle.stop()
-        }
-      }, remaining)
-      maxTurnTimer.unref?.()
+      if (typeof maxTurnTimeoutMs === 'number' && Number.isFinite(maxTurnTimeoutMs) && maxTurnTimeoutMs > 0) {
+        const elapsed = Math.max(0, Date.now() - handle.meta.startedAt)
+        const remaining = Math.max(1_000, maxTurnTimeoutMs - elapsed)
+        maxTurnTimer = setTimeout(() => {
+          if (!timeoutReason) {
+            timeoutReason = 'max_duration'
+            handle.stop()
+          }
+        }, remaining)
+        maxTurnTimer.unref?.()
+      }
     }
 
     const onDisconnect = () => {
@@ -1043,7 +1044,7 @@ export class AgentLauncherService {
     let registeredKey: string | null = null
 
     const idleTimeoutMs = this.deps.idleTimeoutMs ?? DEFAULT_BACKGROUND_IDLE_TIMEOUT_MS
-    const maxTurnTimeoutMs = this.deps.maxTurnTimeoutMs ?? DEFAULT_BACKGROUND_MAX_TURN_TIMEOUT_MS
+    const maxTurnTimeoutMs = this.deps.maxTurnTimeoutMs
     let idleTimer: NodeJS.Timeout | null = null
     let maxTurnTimer: NodeJS.Timeout | null = null
     const armIdleTimer = () => {
@@ -1058,7 +1059,7 @@ export class AgentLauncherService {
     }
     const armTurnTimers = () => {
       armIdleTimer()
-      if (!maxTurnTimer) {
+      if (!maxTurnTimer && typeof maxTurnTimeoutMs === 'number' && Number.isFinite(maxTurnTimeoutMs) && maxTurnTimeoutMs > 0) {
         maxTurnTimer = setTimeout(() => {
           if (!timeoutReason) {
             timeoutReason = 'max_duration'
@@ -1244,7 +1245,7 @@ export class AgentLauncherService {
     }
 
     const idleTimeoutMs = this.deps.idleTimeoutMs ?? DEFAULT_BACKGROUND_IDLE_TIMEOUT_MS
-    const maxTurnTimeoutMs = this.deps.maxTurnTimeoutMs ?? DEFAULT_BACKGROUND_MAX_TURN_TIMEOUT_MS
+    const maxTurnTimeoutMs = this.deps.maxTurnTimeoutMs
     let idleTimer: NodeJS.Timeout | null = null
     let maxTurnTimer: NodeJS.Timeout | null = null
     const clearTurnTimers = () => {
@@ -1269,7 +1270,7 @@ export class AgentLauncherService {
     }
     const armTurnTimers = () => {
       armIdleTimer()
-      if (!maxTurnTimer) {
+      if (!maxTurnTimer && typeof maxTurnTimeoutMs === 'number' && Number.isFinite(maxTurnTimeoutMs) && maxTurnTimeoutMs > 0) {
         maxTurnTimer = setTimeout(() => {
           if (!timeoutReason) {
             timeoutReason = 'max_duration'

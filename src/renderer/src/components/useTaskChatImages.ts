@@ -3,7 +3,6 @@ import { t } from '../../../shared/i18n'
 import type { TaskChatImageAttachment, TaskChatImageBatchResult } from '../../../shared/types'
 import {
   collectQueuedStorageNames,
-  getThreadQueueKey,
   MAIN_QUEUE_KEY,
   type ChatQueuesMap
 } from '../utils/chat-queue'
@@ -22,7 +21,6 @@ export async function fileToBase64(file: File): Promise<string> {
 }
 
 interface UseTaskChatImagesOptions {
-  activeThreadIdRef: RefObject<string | null>
   currentQueueKey: string
   queuesRef: RefObject<ChatQueuesMap>
   onToast?: (message: string, type?: 'info' | 'success' | 'error') => void
@@ -30,7 +28,6 @@ interface UseTaskChatImagesOptions {
 }
 
 export function useTaskChatImages({
-  activeThreadIdRef,
   currentQueueKey,
   queuesRef,
   onToast,
@@ -108,10 +105,6 @@ export function useTaskChatImages({
     extraErrors: string[] = []
   ) => {
     const allErrors = [...result.errors, ...extraErrors]
-    if (targetKey !== MAIN_QUEUE_KEY && activeThreadIdRef.current !== targetKey) {
-      cleanupUnreferencedDraftImages(result.images)
-      return
-    }
     const existing = stagedImagesByThreadRef.current[targetKey] ?? []
     const existingNames = new Set(existing.map((img) => img.storageName))
     const remaining = Math.max(0, MAX_STAGED_IMAGES - existing.length)
@@ -136,10 +129,10 @@ export function useTaskChatImages({
     for (const msg of Array.from(new Set(allErrors))) {
       notifyImageError(msg)
     }
-  }, [activeThreadIdRef, cleanupUnreferencedDraftImages, notifyImageError, setStagedImagesForThread])
+  }, [cleanupUnreferencedDraftImages, notifyImageError, setStagedImagesForThread])
 
   const handlePickImages = useCallback(async () => {
-    const targetKey = getThreadQueueKey(activeThreadIdRef.current)
+    const targetKey = MAIN_QUEUE_KEY
     const existingCount = stagedImagesByThreadRef.current[targetKey]?.length ?? 0
     if (existingCount >= MAX_STAGED_IMAGES) {
       notifyImageError(t('单条消息最多附带 {0} 张图片', MAX_STAGED_IMAGES))
@@ -151,7 +144,7 @@ export function useTaskChatImages({
     } catch (err) {
       notifyImageError(err instanceof Error ? err.message : String(err))
     }
-  }, [activeThreadIdRef, appendStagedImages, notifyImageError])
+  }, [appendStagedImages, notifyImageError])
 
   const ingestImageFiles = useCallback(async (
     files: File[],
@@ -212,14 +205,14 @@ export function useTaskChatImages({
   }, [appendStagedImages, notifyImageError])
 
   const handleRemoveStagedImage = useCallback((storageName: string) => {
-    const key = getThreadQueueKey(activeThreadIdRef.current)
+    const key = MAIN_QUEUE_KEY
     const existing = stagedImagesByThreadRef.current[key] ?? []
     const removed = existing.find((img) => img.storageName === storageName)
     if (!removed) return
     const nextImages = existing.filter((img) => img.storageName !== storageName)
     const nextStagedMap = setStagedImagesForThread(key, nextImages)
     cleanupUnreferencedDraftImages([removed], queuesRef.current, nextStagedMap)
-  }, [activeThreadIdRef, cleanupUnreferencedDraftImages, queuesRef, setStagedImagesForThread])
+  }, [cleanupUnreferencedDraftImages, queuesRef, setStagedImagesForThread])
 
   const handleReadClipboardImages = useCallback(async (
     targetKey: string,

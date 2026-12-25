@@ -1096,10 +1096,26 @@ if (mode === 'active') {
       idleTimeoutMs: 280,
       maxTurnTimeoutMs: 950
     })
+    const launcherIdleOnly = new AgentLauncherService({
+      settingsStore,
+      idleTimeoutMs: 280
+    })
 
     const prevMode = process.env.WATCHDOG_MODE
     try {
-      // 1. Active worker prints every 90ms for ~450ms (> 280ms idleTimeoutMs, < 950ms max) -> succeeds cleanly!
+      // 1. Default idle-only launcher (no maxTurnTimeoutMs cap) keeps active workers alive past idleTimeoutMs
+      process.env.WATCHDOG_MODE = 'active'
+      const idleOnlyActive = await launcherIdleOnly.launchSession({
+        tool: 'codex',
+        title: 'idle-only active test',
+        prompt: 'work',
+        cwd: dir
+      })
+      const idleOnlyOutcome = await idleOnlyActive.firstTurnOutcome!
+      expect(idleOnlyOutcome.exitCode).toBe(0)
+      expect(idleOnlyOutcome.timeoutReason).toBeNull()
+
+      // 2. Active worker prints every 90ms for ~450ms (> 280ms idleTimeoutMs, < 950ms max) -> succeeds cleanly!
       process.env.WATCHDOG_MODE = 'active'
       const activeLaunch = await launcher.launchSession({
         tool: 'codex',
@@ -1111,7 +1127,7 @@ if (mode === 'active') {
       expect(activeOutcome.exitCode).toBe(0)
       expect(activeOutcome.timeoutReason).toBeNull()
 
-      // 2. Silent hung worker -> terminated by idle watchdog
+      // 3. Silent hung worker -> terminated by idle watchdog
       process.env.WATCHDOG_MODE = 'idle'
       const idleLaunch = await launcher.launchSession({
         tool: 'codex',
@@ -1123,7 +1139,7 @@ if (mode === 'active') {
       expect(idleOutcome.timeoutReason).toBe('idle')
       expect(idleOutcome.isTransientError).toBe(false)
 
-      // 3. Endlessly chatty worker -> terminated by max_duration cap
+      // 4. Endlessly chatty worker -> terminated when opt-in maxTurnTimeoutMs is set
       process.env.WATCHDOG_MODE = 'max'
       const maxLaunch = await launcher.launchSession({
         tool: 'codex',
@@ -1137,6 +1153,7 @@ if (mode === 'active') {
     } finally {
       if (prevMode === undefined) delete process.env.WATCHDOG_MODE
       else process.env.WATCHDOG_MODE = prevMode
+      launcherIdleOnly.stopAll()
       launcher.stopAll()
       db.close()
     }

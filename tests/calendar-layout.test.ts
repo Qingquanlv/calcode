@@ -51,7 +51,7 @@ it('keeps compact titles discoverable and timed actions keyboard accessible', as
     sidebar: null, nowMs: DAY_START, anchorMs: DAY_START, range: computeCalendarRange(DAY_START, mode),
     calendarPullDecision: 'skipped', onCalendarPullDecision: vi.fn(), shortcutsDisabled: false,
     onBoardChanged: vi.fn(), onNavigate: vi.fn(), onSync: vi.fn(), onToast: vi.fn(),
-    onAttachEventToChat: vi.fn(), onJumpToGantt: vi.fn()
+    onAttachEventToChat: vi.fn(), onOpenSubsession: vi.fn(), onJumpToGantt: vi.fn()
   }))
   const week = render('week')
   expect(week).toContain('aria-label="新建日程"')
@@ -61,7 +61,7 @@ it('keeps compact titles discoverable and timed actions keyboard accessible', as
     expect(html).toContain('aria-label="Planning"')
   }
   const actions = week.match(/data-calendar-card-actions[^>]*>(.*?)<\/div>/s)?.[1] ?? ''
-  for (const label of ['引入到主会话', '在甘特图中查看', '编辑日程 Review']) {
+  for (const label of ['引入到主会话', '打开子会话', '在甘特图中查看', '编辑日程 Review']) {
     const button = actions.match(/<button\b[^>]*>/g)?.find((item) => item.includes(`aria-label="${label}"`))
     expect(button).toContain('group-focus-within:opacity-100')
     expect(button).not.toMatch(/tabindex="-1"|\bhidden\b/i)

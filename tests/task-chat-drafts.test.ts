@@ -190,6 +190,14 @@ async function mountChatHarness(options: {
         else if (ref) ref.current = value
       },
       useSyncExternalStore: (_sub: unknown, getSnap: () => unknown) => getSnap(),
+      useLayoutEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
+        const fiber = activeFiber!
+        const index = fiber.effectCursor++
+        const prev = fiber.effectSlots[index]
+        if (!prev || !sameDeps(prev.deps, deps)) {
+          fiber.pendingEffects.push({ index, fn, deps })
+        }
+      },
       useEffect: (fn: () => void | (() => void), deps?: unknown[]) => {
         const fiber = activeFiber!
         const index = fiber.effectCursor++
@@ -366,50 +374,61 @@ async function mountChatHarness(options: {
   }
 }
 
-async function editChat(steps: Array<{ type: string } | { click: string }>) {
-  const harness = await mountChatHarness({
-    windowMock: { api: { discardTaskChatThread: vi.fn() } },
-    skipEffects: true
-  })
-  try {
-    const drafts: string[] = []
-    let fields = harness.mount()
-    for (let i = 0; i <= steps.length; i += 1) {
-      const input = fields.find(el => el.type === 'textarea')!
-      drafts.push(input.props.value!)
-      const step = steps[i]
-      if (!step) break
-      if ('type' in step) {
-        input.props.onChange!({ target: { value: step.type } })
-      } else {
-        const button = fields.find(el => el.type === 'button' && (
-          el.props.children === step.click ||
-          controls(el.props.children).some(child => child.props.children === step.click)
-        ))!
-        button.props.onClick!()
-      }
-      fields = harness.flush()
-    }
-    return drafts
-  } finally {
-    harness.unmount()
-  }
-}
-
 describe('main chat drafts (#100)', () => {
-  it('opens a blank branch and restores the exact main draft when the branch ends', async () => {
-    const main = '  只给主会话的未发送草稿\n'
-    const notes = '只限临时支线的排查笔记'
-    expect(await editChat([
-      { type: main }, { click: '支线' }, { type: notes }, { click: '结束支线' }
-    ])).toEqual(['', main, '', notes, main])
-  })
+  it('removes side-thread controls from main chat and appends injected drafts directly into the main composer', async () => {
+    const baseProps = {
+      visible: true,
+      rows: [],
+      windowStart: 0,
+      windowEnd: 1,
+      onSelectRowById: vi.fn(),
+      onOpenSettings: vi.fn()
+    }
+    const harness = await mountChatHarness({
+      initialProps: baseProps,
+      windowMock: {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        api: {
+          getSettings: vi.fn(async () => ({
+            activeLlmProviderId: 'agent:codex',
+            activeLlmModel: 'gpt-5.4',
+            llmProviders: [],
+            enabledAgents: { codex: true }
+          })),
+          getAgentLaunchOptions: vi.fn(async () => []),
+          getTaskChatHistory: vi.fn(async () => []),
+          getTaskChatMemoryStatus: vi.fn(async () => null),
+          onTaskChatProgress: vi.fn(() => () => {}),
+          onTaskChatUpdated: vi.fn(() => () => {}),
+          onVoiceInputEvent: vi.fn(() => () => {})
+        }
+      }
+    })
+    try {
+      let fields = harness.mount()
+      const hasBranchButton = fields.some(el => el.type === 'button' && (
+        el.props.children === '支线' ||
+        el.props.children === '结束支线' ||
+        controls(el.props.children).some(child => child.props.children === '支线' || child.props.children === '结束支线')
+      ))
+      expect(hasBranchButton).toBe(false)
 
-  it('also isolates consecutive branches closed with the toolbar toggle when main is empty', async () => {
-    expect(await editChat([
-      { click: '支线' }, { type: '第一条笔记' }, { click: '支线' },
-      { click: '支线' }, { type: '第二条笔记' }, { click: '支线' }
-    ])).toEqual(['', '', '第一条笔记', '', '', '第二条笔记', ''])
+      const input = fields.find(el => el.type === 'textarea')!
+      input.props.onChange!({ target: { value: '主会话原稿' } })
+      fields = harness.flush()
+      expect(fields.find(el => el.type === 'textarea')!.props.value).toBe('主会话原稿')
+
+      // Even a legacy ephemeral: true draft injection appends directly to the main draft
+      harness.updateProps({
+        ...baseProps,
+        draftInjection: { text: '来自看板的补充问题', nonce: 1, ephemeral: true }
+      })
+      fields = harness.flush()
+      expect(fields.find(el => el.type === 'textarea')!.props.value).toBe('主会话原稿\n\n来自看板的补充问题')
+    } finally {
+      harness.unmount()
+    }
   })
 
   it('starts each dashboard thread with only its own prompt, even when replacing another thread', () => {
@@ -444,40 +463,58 @@ describe('main chat drafts (#100)', () => {
     expect(chatDraftReducer(updated, { type: 'end' }).main).toBe('原稿\n\n补充')
   })
 
-  it('exits a plain-text ephemeral branch without prompting window.confirm', async () => {
-    const confirmSpy = vi.fn(() => false)
-    const discardTaskChatThread = vi.fn()
+  it('stops consuming voice events after final/stopped so main chat does not steal sub-session dictation', async () => {
+    const voiceListeners: Array<(ev: { type: string; text?: string; error?: string }) => void> = []
+    const emitVoice = (ev: { type: string; text?: string; error?: string }) => {
+      for (const listener of voiceListeners) listener(ev)
+    }
+    const startVoiceInput = vi.fn(async () => ({ ok: true }))
+    const stopVoiceInput = vi.fn(async () => ({ ok: true }))
     const harness = await mountChatHarness({
-      windowMock: { api: { discardTaskChatThread }, confirm: confirmSpy },
-      skipEffects: true
+      windowMock: {
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        api: {
+          getSettings: vi.fn(async () => ({
+            activeLlmProviderId: 'agent:codex',
+            activeLlmModel: 'gpt-5.4',
+            llmProviders: [],
+            enabledAgents: { codex: true }
+          })),
+          getAgentLaunchOptions: vi.fn(async () => []),
+          getTaskChatHistory: vi.fn(async () => []),
+          getTaskChatMemoryStatus: vi.fn(async () => null),
+          onTaskChatProgress: vi.fn(() => () => {}),
+          onTaskChatUpdated: vi.fn(() => () => {}),
+          onVoiceInputEvent: vi.fn((cb: (ev: { type: string; text?: string; error?: string }) => void) => {
+            voiceListeners.push(cb)
+            return () => {
+              const idx = voiceListeners.indexOf(cb)
+              if (idx >= 0) voiceListeners.splice(idx, 1)
+            }
+          }),
+          startVoiceInput,
+          stopVoiceInput
+        }
+      }
     })
     try {
-      const steps: Array<{ type: string } | { click: string }> = [
-        { click: '支线' },
-        { type: '纯文本支线草稿' },
-        { click: '结束支线' }
-      ]
-      const drafts: string[] = []
       let fields = harness.mount()
-      for (let i = 0; i <= steps.length; i += 1) {
-        const input = fields.find(el => el.type === 'textarea')!
-        drafts.push(input.props.value!)
-        const step = steps[i]
-        if (!step) break
-        if ('type' in step) {
-          input.props.onChange!({ target: { value: step.type } })
-        } else {
-          const button = fields.find(el => el.type === 'button' && (
-            el.props.children === step.click ||
-            controls(el.props.children).some(child => child.props.children === step.click)
-          ))!
-          button.props.onClick!()
-        }
-        fields = harness.flush()
-      }
-      expect(drafts).toEqual(['', '', '纯文本支线草稿', ''])
-      expect(confirmSpy).not.toHaveBeenCalled()
-      expect(discardTaskChatThread).toHaveBeenCalledTimes(1)
+      const micBtn = fields.find(el => el.type === 'button' && el.props['aria-label'] === '语音输入')!
+      await micBtn.props.onClick!()
+      fields = harness.flush()
+
+      emitVoice({ type: 'ready' })
+      emitVoice({ type: 'partial', text: '主会话语音' })
+      emitVoice({ type: 'final', text: '主会话语音完成' })
+      fields = harness.flush()
+      expect(fields.find(el => el.type === 'textarea')!.props.value).toBe('主会话语音完成')
+
+      // Subsequent voice events (e.g., started from a sub-session composer) must be ignored by main chat
+      emitVoice({ type: 'partial', text: '子会话语音内容' })
+      emitVoice({ type: 'final', text: '子会话语音内容' })
+      fields = harness.flush()
+      expect(fields.find(el => el.type === 'textarea')!.props.value).toBe('主会话语音完成')
     } finally {
       harness.unmount()
     }
@@ -619,12 +656,7 @@ describe('main chat images and follow-up queue UI', () => {
     const mod = await vi.importActual<{
       TaskChatQueueStrip: { type: (props: Record<string, unknown>) => ReactNode }
       TaskChatMessageItem: { type: (props: Record<string, unknown>) => ReactNode }
-      shouldConfirmExitEphemeralThread: (queueCount: number, stagedImageCount: number) => boolean
     }>('../src/renderer/src/components/TaskChatPanel')
-
-    expect(mod.shouldConfirmExitEphemeralThread(0, 0)).toBe(false)
-    expect(mod.shouldConfirmExitEphemeralThread(1, 0)).toBe(true)
-    expect(mod.shouldConfirmExitEphemeralThread(0, 1)).toBe(true)
 
     const img = {
       id: 'img-1',

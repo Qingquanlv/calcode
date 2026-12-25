@@ -95,6 +95,7 @@ export interface CalendarViewProps {
   ) => void
   focusTarget?: { eventId: string | null; startAt: number; nonce: number } | null
   onFocusTargetHandled?: () => void
+  onOpenSubsession?: (event: CalendarEventItem, automation?: CalendarEventAutomation | null) => void
   onJumpToGantt?: (event?: CalendarEventItem) => void
   onOpenAutomationNewProject?: () => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
@@ -134,6 +135,7 @@ export const CalendarView = memo(function CalendarView({
   onAttachEventToChat,
   focusTarget,
   onFocusTargetHandled,
+  onOpenSubsession,
   onJumpToGantt,
   onOpenAutomationNewProject,
   onToast
@@ -1892,6 +1894,7 @@ export const CalendarView = memo(function CalendarView({
             onApplyRangeSelection={applyRangeSelection}
             onSyncChatAttachmentForEventClick={syncChatAttachmentForEventClick}
             onAttachEventToChat={onAttachEventToChat}
+            onOpenSubsession={onOpenSubsession}
             onJumpToGantt={onJumpToGantt}
             onCreateEvent={handleCreate}
             onCreateBatch={handleCreateBatch}
@@ -1916,6 +1919,7 @@ export const CalendarView = memo(function CalendarView({
       <CalendarContextMenu
         contextMenu={contextMenu}
         rangeEndAt={range.endAt}
+        automationsMap={automationsMap}
         selectedEventIdsCount={selectedEventIds.length}
         selectedEventIdSet={selectedEventIdSet}
         attachedEventIds={attachedEventIds}
@@ -1926,6 +1930,7 @@ export const CalendarView = memo(function CalendarView({
         onCreateEventAtSlot={({ startAt, endAt, allDay }) =>
           setModalState({ isOpen: true, mode: 'create', startAt, endAt, allDay })
         }
+        onOpenSubsession={onOpenSubsession}
         onJumpToGantt={onJumpToGantt}
         onAttachEventToChat={onAttachEventToChat}
         onCopyEvents={handleCopyEvents}

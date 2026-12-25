@@ -1,6 +1,6 @@
 import { getLocale, t } from '../../../shared/i18n'
 import { TOOL_LABELS } from '../../../shared/agents'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Bot,
@@ -144,6 +144,14 @@ function shortenPath(fullPath: string): string {
   return fullPath.replace(/^\/Users\/[^/]+/, '~')
 }
 
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 export function CalendarEventModal({
   isOpen,
   mode,
@@ -239,56 +247,62 @@ export function CalendarEventModal({
   const titleRef = useRef<HTMLInputElement | null>(null)
 
   const writableCalendars = useMemo(
-    () => writableCalendarTargets(calendars),
-    [calendars]
+    () => (isOpen ? writableCalendarTargets(calendars) : []),
+    [isOpen, calendars]
   )
 
   const selectedProject = useMemo(
-    () => (selectedProjectId ? projects.find((p) => p.id === selectedProjectId) ?? null : null),
-    [projects, selectedProjectId]
+    () => (isOpen && selectedProjectId ? projects.find((p) => p.id === selectedProjectId) ?? null : null),
+    [isOpen, projects, selectedProjectId]
   )
 
   const selectedTag = useMemo(
-    () => (selectedTagId ? tags.find((tag) => tag.id === selectedTagId) ?? null : null),
-    [tags, selectedTagId]
+    () => (isOpen && selectedTagId ? tags.find((tag) => tag.id === selectedTagId) ?? null : null),
+    [isOpen, tags, selectedTagId]
   )
 
   const deleteTargetTag = useMemo(
-    () => (deleteTargetTagId ? tags.find((tag) => tag.id === deleteTargetTagId) ?? null : null),
-    [tags, deleteTargetTagId]
+    () => (isOpen && deleteTargetTagId ? tags.find((tag) => tag.id === deleteTargetTagId) ?? null : null),
+    [isOpen, tags, deleteTargetTagId]
   )
 
   const projectNamesById = useMemo(
-    () => new Map(projects.map((p) => [p.id, p.name])),
-    [projects]
+    () => (isOpen ? new Map(projects.map((p) => [p.id, p.name])) : new Map<string, string>()),
+    [isOpen, projects]
   )
 
   const tagGroups = useMemo(
-    () => filterTagOptions(tags, tagSearch, selectedProjectId, projectNamesById),
-    [tags, tagSearch, selectedProjectId, projectNamesById]
+    () =>
+      isOpen && tagMenuOpen
+        ? filterTagOptions(tags, tagSearch, selectedProjectId, projectNamesById)
+        : { currentProject: [], other: [], exactMatch: null, canCreateNew: false, trimmedQuery: '' },
+    [isOpen, tagMenuOpen, tags, tagSearch, selectedProjectId, projectNamesById]
   )
 
   const eventsById = useMemo(
-    () => new Map(allEvents.map((ev) => [ev.eventId, ev])),
-    [allEvents]
+    () => (isOpen && dependsOnEventIds.length > 0 ? new Map(allEvents.map((ev) => [ev.eventId, ev])) : new Map<string, CalendarEventItem>()),
+    [isOpen, dependsOnEventIds.length, allEvents]
   )
   const completedManualSet = useMemo(
-    () => new Set(completedManualEventIds),
-    [completedManualEventIds]
+    () => (isOpen ? new Set(completedManualEventIds) : new Set<string>()),
+    [isOpen, completedManualEventIds]
   )
 
   const prerequisiteCandidates = useMemo(
     () =>
-      filterPrerequisiteCandidates({
-        currentEventId: initialEvent?.eventId ?? null,
-        selectedDepIds: dependsOnEventIds,
-        selectedTagId,
-        selectedProjectId,
-        events: allEvents,
-        automationsByEventId,
-        completedManualEventIds: completedManualSet
-      }),
+      isOpen
+        ? filterPrerequisiteCandidates({
+            currentEventId: initialEvent?.eventId ?? null,
+            selectedDepIds: dependsOnEventIds,
+            selectedTagId,
+            selectedProjectId,
+            events: allEvents,
+            automationsByEventId,
+            completedManualEventIds: completedManualSet
+          })
+        : [],
     [
+      isOpen,
       initialEvent?.eventId,
       dependsOnEventIds,
       selectedTagId,
@@ -297,6 +311,65 @@ export function CalendarEventModal({
       automationsByEventId,
       completedManualSet
     ]
+  )
+
+  const savedNotesTrimmed = useMemo(
+    () => (savedEvent?.notes ?? '').trim(),
+    [savedEvent?.notes]
+  )
+
+  const prerequisiteOptionNodes = useMemo(
+    () =>
+      prerequisiteCandidates.map((cand) => (
+        <option key={cand.eventId} value={cand.eventId}>
+          {cand.completed ? `✓ ${cand.title}` : cand.title}
+        </option>
+      )),
+    [prerequisiteCandidates]
+  )
+
+  const calendarOptionNodes = useMemo(
+    () =>
+      writableCalendars.map((cal) => (
+        <option key={cal.name} value={cal.name}>
+          {cal.name}
+          {cal.isDefault ? t('（默认）') : ''}
+        </option>
+      )),
+    [writableCalendars]
+  )
+
+  const branchOptionNodes = useMemo(() => {
+    const branches = gitBranchesState.result?.branches ?? []
+    const defaultBranch = gitBranchesState.result?.defaultBranch
+    return branches.map((branch) => (
+      <option key={branch} value={branch}>
+        {branch}
+        {branch === defaultBranch ? t('（默认）') : ''}
+      </option>
+    ))
+  }, [gitBranchesState.result])
+
+  const handleAgentChange = useCallback((next: AgentLauncherSelection) => {
+    setAgentSelection(next)
+    if (!next.agentTool) {
+      setAutoCreateSession(false)
+    }
+  }, [])
+
+  const isReadOnly = mode === 'edit' && Boolean(initialEvent?.isReadOnly)
+  const agentPickerDisabled = isReadOnly || hasLaunchedAgent(initialAutomation)
+
+  const agentLauncherPickerElement = useMemo(
+    () => (
+      <AgentLauncherPicker
+        options={agentLaunchOptions}
+        value={agentSelection}
+        disabled={agentPickerDisabled}
+        onChange={handleAgentChange}
+      />
+    ),
+    [agentLaunchOptions, agentSelection, agentPickerDisabled, handleAgentChange]
   )
 
   const effectiveProjectName = selectedProject?.name ?? unlinkedProjectName ?? ''
@@ -420,7 +493,6 @@ export function CalendarEventModal({
 
   if (!isOpen) return null
 
-  const isReadOnly = mode === 'edit' && Boolean(initialEvent?.isReadOnly)
   const isRecurring = mode === 'edit' && Boolean(initialEvent?.isRecurring)
   const isSelectedProjectGit =
     gitBranchesState.projectId === selectedProjectId && gitBranchesState.result
@@ -514,13 +586,6 @@ export function CalendarEventModal({
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setPickingFolder(false)
-    }
-  }
-
-  const handleAgentChange = (next: AgentLauncherSelection) => {
-    setAgentSelection(next)
-    if (!next.agentTool) {
-      setAutoCreateSession(false)
     }
   }
 
@@ -696,13 +761,13 @@ export function CalendarEventModal({
     selectedTagId !== (savedAutomation?.tagId ?? null) ||
     priority !== savedPriority ||
     title.trim() !== (savedEvent?.title ?? '').trim() ||
-    notes.trim() !== (savedEvent?.notes ?? '').trim() ||
+    notes.trim() !== savedNotesTrimmed ||
     agentSelection.agentTool !== savedAgent.agentTool ||
     agentSelection.agentModel !== savedAgent.agentModel ||
     (agentSelection.agentEffort ?? 'default') !== (savedAgent.agentEffort ?? 'default') ||
     autoCreateSession !== Boolean(savedAutomation?.autoCreateSession) ||
     (canAutoCreate && autoCreateSession ? allowEarlyStart : false) !== Boolean(savedAutomation?.allowEarlyStart) ||
-    JSON.stringify(dependsOnEventIds) !== JSON.stringify(savedAutomation?.dependsOnEventIds ?? []) ||
+    !sameStringArray(dependsOnEventIds, savedAutomation?.dependsOnEventIds ?? []) ||
     effectiveCreateWorktree !== Boolean(savedAutomation?.createWorktree) ||
     (effectiveCreateWorktree && baseBranch.trim() !== (savedAutomation?.baseBranch ?? '').trim())
   const canStartManually = savedAutomation?.agentTool &&
@@ -739,7 +804,7 @@ export function CalendarEventModal({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div
         onClick={submitting ? undefined : onClose}
-        className="fixed inset-0 bg-[#1F2329]/25 backdrop-blur-[1px]"
+        className="fixed inset-0 bg-[#1F2329]/25"
       />
 
       <form
@@ -1361,12 +1426,7 @@ export function CalendarEventModal({
                 <Bot className="w-3.5 h-3.5 text-[#8F959E]" />
                 <span>{hasLaunchedAgent(initialAutomation) ? t('启动会话的智能体') : t('智能体（可选）')}</span>
               </label>
-              <AgentLauncherPicker
-                options={agentLaunchOptions}
-                value={agentSelection}
-                disabled={isReadOnly || hasLaunchedAgent(initialAutomation)}
-                onChange={handleAgentChange}
-              />
+              {agentLauncherPickerElement}
             </div>
 
             {/* Two checkboxes (Screenshot 4) */}
@@ -1491,11 +1551,7 @@ export function CalendarEventModal({
                     className="w-full h-[30px] px-2 bg-white border border-[#DEE0E3] rounded-lg text-[11.5px] text-[#1F2329] outline-none focus:border-[#3370FF]"
                   >
                     <option value="">{t('+ 添加前置任务...')}</option>
-                    {prerequisiteCandidates.map((cand) => (
-                      <option key={cand.eventId} value={cand.eventId}>
-                        {cand.completed ? `✓ ${cand.title}` : cand.title}
-                      </option>
-                    ))}
+                    {prerequisiteOptionNodes}
                   </select>
                 )}
               </div>
@@ -1553,12 +1609,7 @@ export function CalendarEventModal({
                     ) : (gitBranchesState.result?.branches.length ?? 0) === 0 ? (
                       <option value="">{t('未检测到可用分支')}</option>
                     ) : (
-                      gitBranchesState.result!.branches.map((branch) => (
-                        <option key={branch} value={branch}>
-                          {branch}
-                          {branch === gitBranchesState.result?.defaultBranch ? t('（默认）') : ''}
-                        </option>
-                      ))
+                      branchOptionNodes
                     )}
                   </select>
                 </div>
@@ -1671,12 +1722,7 @@ export function CalendarEventModal({
                   {calendars.length && !isReadOnly ? t('{0}（请核对目标日历）', calendarName) : calendarName}
                 </option>
               )}
-              {writableCalendars.map((cal) => (
-                <option key={cal.name} value={cal.name}>
-                  {cal.name}
-                  {cal.isDefault ? t('（默认）') : ''}
-                </option>
-              ))}
+              {calendarOptionNodes}
             </select>
           </div>
 
@@ -1686,6 +1732,9 @@ export function CalendarEventModal({
             <textarea
               rows={3}
               disabled={isReadOnly}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder={t('可选备注信息（自动创建会话时将一并作为任务说明传入）...')}

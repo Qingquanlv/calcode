@@ -1,4 +1,3 @@
-import { wouldCreateDependencyCycle } from '../../../shared/task-dependencies'
 import type { CalendarEventAutomation, CalendarEventItem } from '../../../shared/types'
 
 export interface PrerequisiteCandidate {
@@ -8,6 +7,49 @@ export interface PrerequisiteCandidate {
   tagId: string | null
   projectId: string | null
   completed: boolean
+}
+
+const titleCollator = new Intl.Collator()
+
+/**
+ * Collect every node that already depends on `selfId` (directly or transitively).
+ * Adding any such node as a prerequisite of `selfId` would introduce a cycle.
+ */
+function collectCycleCreatingCandidates(
+  selfId: string,
+  automationsByEventId: Record<string, CalendarEventAutomation>
+): Set<string> {
+  const blocked = new Set<string>([selfId])
+  if (!selfId) return blocked
+
+  const dependentsByDep = new Map<string, string[]>()
+  for (const [eventId, auto] of Object.entries(automationsByEventId)) {
+    const deps = auto.dependsOnEventIds
+    if (!deps || deps.length === 0) continue
+    for (const rawDep of deps) {
+      const depId = rawDep?.trim()
+      if (!depId) continue
+      let list = dependentsByDep.get(depId)
+      if (!list) {
+        list = []
+        dependentsByDep.set(depId, list)
+      }
+      list.push(eventId)
+    }
+  }
+
+  const stack = [selfId]
+  while (stack.length > 0) {
+    const current = stack.pop()!
+    const dependents = dependentsByDep.get(current)
+    if (!dependents) continue
+    for (const nextId of dependents) {
+      if (blocked.has(nextId)) continue
+      blocked.add(nextId)
+      stack.push(nextId)
+    }
+  }
+  return blocked
 }
 
 export function filterPrerequisiteCandidates(input: {
@@ -21,20 +63,17 @@ export function filterPrerequisiteCandidates(input: {
 }): PrerequisiteCandidate[] {
   const selfId = input.currentEventId?.trim() || ''
   const selectedSet = new Set(input.selectedDepIds)
-  const depsGraph = new Map<string, readonly string[]>()
-  for (const [id, auto] of Object.entries(input.automationsByEventId)) {
-    depsGraph.set(id, auto.dependsOnEventIds ?? [])
-  }
+  const blockedByCycle = selfId
+    ? collectCycleCreatingCandidates(selfId, input.automationsByEventId)
+    : null
 
   const candidates: PrerequisiteCandidate[] = []
   for (const ev of input.events) {
     if (!ev.eventId || ev.eventId === selfId) continue
     if (selectedSet.has(ev.eventId)) continue
+    if (blockedByCycle?.has(ev.eventId)) continue
     const auto = input.automationsByEventId[ev.eventId]
     if (ev.allDay && !auto) continue
-    if (selfId && wouldCreateDependencyCycle(selfId, [...input.selectedDepIds, ev.eventId], depsGraph)) {
-      continue
-    }
     candidates.push({
       eventId: ev.eventId,
       title: ev.title,
@@ -52,6 +91,8 @@ export function filterPrerequisiteCandidates(input: {
     return 2
   }
 
-  candidates.sort((a, b) => rankOf(a) - rankOf(b) || b.startAt - a.startAt || a.title.localeCompare(b.title))
+  candidates.sort(
+    (a, b) => rankOf(a) - rankOf(b) || b.startAt - a.startAt || titleCollator.compare(a.title, b.title)
+  )
   return candidates
 }

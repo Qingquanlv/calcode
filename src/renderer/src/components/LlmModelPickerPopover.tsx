@@ -1,5 +1,6 @@
 import { getLocale, subscribeLanguage, t } from '../../../shared/i18n'
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Check,
   ChevronDown,
@@ -84,6 +85,62 @@ function agentModelsList(agent: AgentLaunchOption): string[] {
   return agent.models.length > 0 ? agent.models : [AGENT_DEFAULT_MODEL_ID]
 }
 
+interface PopoverGeometry {
+  left: number
+  bottom: number
+  width: number
+  maxHeight: number
+}
+
+function computeModelPopoverGeometry(trigger: HTMLElement | null): PopoverGeometry {
+  const vw = window.innerWidth || 1024
+  const vh = window.innerHeight || 768
+  const margin = 12
+  const width = Math.min(390, Math.max(240, vw - margin * 2))
+  if (!trigger) {
+    return { left: margin, bottom: margin, width, maxHeight: Math.max(240, vh - margin * 2) }
+  }
+  const rect = trigger.getBoundingClientRect()
+  const left = Math.max(margin, Math.min(rect.left, vw - width - margin))
+  const bottom = Math.max(margin, vh - rect.top + 8)
+  const availableAbove = rect.top > 0 ? rect.top - margin - 8 : vh - margin * 2
+  const maxHeight = Math.max(220, Math.min(440, availableAbove))
+  return { left, bottom, width, maxHeight }
+}
+
+/**
+ * Scroll `child` within `container` only, avoiding `Element.scrollIntoView()` which
+ * propagates up ancestor `overflow: hidden` containers in Chromium and shifts the page.
+ */
+function scrollChildInContainer(
+  container: HTMLElement | null,
+  child: HTMLElement | null,
+  mode: 'start' | 'nearest',
+  behavior: ScrollBehavior = 'auto'
+): void {
+  if (!container || !child) return
+  const cRect = container.getBoundingClientRect()
+  const elRect = child.getBoundingClientRect()
+  const relTop = elRect.top - cRect.top + container.scrollTop
+  if (mode === 'start') {
+    const targetTop = Math.max(0, relTop - 4)
+    if (typeof container.scrollTo === 'function') {
+      container.scrollTo({ top: targetTop, behavior })
+    } else {
+      container.scrollTop = targetTop
+    }
+    return
+  }
+  const relBottom = relTop + elRect.height
+  const viewTop = container.scrollTop
+  const viewBottom = viewTop + container.clientHeight
+  if (relTop < viewTop) {
+    container.scrollTop = Math.max(0, relTop)
+  } else if (relBottom > viewBottom) {
+    container.scrollTop = Math.max(0, relBottom - container.clientHeight)
+  }
+}
+
 export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
   providers,
   agentOptions = [],
@@ -101,8 +158,13 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
 
   const rootRef = useRef<HTMLDivElement | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
   const sectionNodesRef = useRef<Record<string, HTMLDivElement | null>>({})
+  const [popoverGeom, setPopoverGeom] = useState<PopoverGeometry>(() =>
+    computeModelPopoverGeometry(null)
+  )
 
   const configuredProviders = useMemo(
     () => providers.filter((p) => p.enabled && p.models.length > 0),
@@ -148,22 +210,49 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
     [configuredProviders]
   )
 
+  useLayoutEffect(() => {
+    if (!open) return
+    const updatePosition = () => {
+      setPopoverGeom(computeModelPopoverGeometry(triggerRef.current))
+    }
+    updatePosition()
+    window.addEventListener('resize', updatePosition)
+    window.addEventListener('scroll', updatePosition, true)
+    return () => {
+      window.removeEventListener('resize', updatePosition)
+      window.removeEventListener('scroll', updatePosition, true)
+    }
+  }, [open])
+
   useEffect(() => {
     if (!open) return
     const onOutsideClick = (e: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
-        setOpen(false)
+      const target = e.target as Node
+      if (rootRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return
       }
+      setOpen(false)
+    }
+    const onDocKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.isComposing || e.defaultPrevented) return
+      e.preventDefault()
+      e.stopPropagation()
+      setOpen(false)
+      triggerRef.current?.focus({ preventScroll: true })
     }
     document.addEventListener('mousedown', onOutsideClick)
-    return () => document.removeEventListener('mousedown', onOutsideClick)
+    document.addEventListener('keydown', onDocKeyDown, true)
+    return () => {
+      document.removeEventListener('mousedown', onOutsideClick)
+      document.removeEventListener('keydown', onDocKeyDown, true)
+    }
   }, [open])
 
   useEffect(() => {
     if (!open) return
     setQuery('')
     setCursorIndex(0)
-    const raf = requestAnimationFrame(() => inputRef.current?.focus())
+    const raf = requestAnimationFrame(() => inputRef.current?.focus({ preventScroll: true }))
     return () => cancelAnimationFrame(raf)
   }, [open])
 
@@ -292,7 +381,7 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
             model.toLowerCase().includes(keyword) ||
             displayModel.toLowerCase().includes(keyword) ||
             agent.label.toLowerCase().includes(keyword) ||
-            toolMeta.shortLabel.toLowerCase().includes(keyword) ||
+            (toolMeta?.shortLabel.toLowerCase().includes(keyword) ?? false) ||
             agent.tool.toLowerCase().includes(keyword) ||
             'cli'.includes(keyword)
           )
@@ -370,7 +459,7 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
   const jumpToSection = (sectionId: string) => {
     setActiveSectionId(sectionId)
     const node = sectionNodesRef.current[sectionId]
-    node?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    scrollChildInContainer(listRef.current, node, 'start', 'smooth')
   }
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -386,7 +475,8 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
       e.preventDefault()
       const next = (cursorIndex + (e.key === 'ArrowDown' ? 1 : -1) + flatRows.length) % flatRows.length
       setCursorIndex(next)
-      rootRef.current?.querySelector(`[data-model-index="${next}"]`)?.scrollIntoView({ block: 'nearest' })
+      const targetRow = popoverRef.current?.querySelector<HTMLElement>(`[data-model-index="${next}"]`) ?? null
+      scrollChildInContainer(listRef.current, targetRow, 'nearest')
     } else if (e.key === 'Enter') {
       e.preventDefault()
       const row = flatRows[cursorIndex]
@@ -452,13 +542,24 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
         />
       </button>
 
-      {open && (
-        <div
-          onKeyDown={handleKeyDown}
-          className="absolute left-0 bottom-[calc(100%+8px)] w-[390px] max-w-[100cqw] rounded-xl bg-white border border-[#DEE0E3] shadow-[0_14px_38px_-10px_rgba(31,35,41,0.2)] overflow-hidden z-50"
-        >
-          {/* Top Search Bar + Add New Provider */}
-          <div className="h-[42px] px-3 border-b border-[#EBEDF0] flex items-center gap-2 bg-[#FAFBFD]">
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={popoverRef}
+            data-model-picker-popover=""
+            onKeyDown={handleKeyDown}
+            style={{
+              position: 'fixed',
+              left: popoverGeom.left,
+              bottom: popoverGeom.bottom,
+              width: popoverGeom.width,
+              maxHeight: popoverGeom.maxHeight
+            }}
+            className="flex flex-col rounded-xl bg-white border border-[#DEE0E3] shadow-[0_14px_38px_-10px_rgba(31,35,41,0.2)] overflow-hidden z-[80]"
+          >
+            {/* Top Search Bar + Add New Provider */}
+            <div className="h-[42px] px-3 border-b border-[#EBEDF0] flex items-center gap-2 bg-[#FAFBFD] shrink-0">
             <Search className="w-3.5 h-3.5 text-[#8F959E] shrink-0" />
             <input
               ref={inputRef}
@@ -504,8 +605,8 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
           )}
 
           {/* Two-column Body: Left Provider & Local Agent Rail + Right Model List */}
-          <div className="flex h-[320px] max-h-[39vh]">
-            <div className="w-[56px] shrink-0 border-r border-[#EBEDF0] bg-[#F5F6F7] py-2 px-1 flex flex-col items-center gap-1 overflow-y-auto">
+          <div className="flex flex-1 min-h-0 h-[320px] max-h-[39vh]">
+            <div className="w-[56px] shrink-0 border-r border-[#EBEDF0] bg-[#F5F6F7] py-2 px-1 flex flex-col items-center gap-1 overflow-y-auto overscroll-contain">
               {railSections.map((sec, idx) => {
                 const isActive = activeSectionId === sec.id
                 const prev = idx > 0 ? railSections[idx - 1] : null
@@ -555,7 +656,7 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
               })}
             </div>
 
-            <div className="flex-1 overflow-y-auto py-1.5 px-1.5 bg-white">
+            <div ref={listRef} className="flex-1 overflow-y-auto overscroll-contain py-1.5 px-1.5 bg-white">
               {groupedSections.length === 0 ? (
                 <div className="h-full flex flex-col items-center justify-center text-[11.5px] text-[#8F959E] gap-2">
                   <span>{t('未找到匹配的模型')}</span>
@@ -679,13 +780,14 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
           </div>
 
           {/* Bottom Shortcut Hint Bar (OpenChamber style) */}
-          <div className="h-[30px] px-3 border-t border-[#EBEDF0] bg-[#FAFBFD] flex items-center gap-4 text-[10.5px] text-[#8F959E] select-none">
+          <div className="h-[30px] px-3 border-t border-[#EBEDF0] bg-[#FAFBFD] flex items-center gap-4 text-[10.5px] text-[#8F959E] select-none shrink-0">
             <span>{t('↑↓ 导航')}</span>
             <span>{t('Enter 选择')}</span>
             <span>{t('Esc 关闭')}</span>
           </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   )
 })

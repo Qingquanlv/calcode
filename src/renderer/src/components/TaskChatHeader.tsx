@@ -1,62 +1,9 @@
-import { CheckCircle2, GitBranch, Loader2, Sparkles, XCircle } from 'lucide-react'
+import { CheckCircle2, Loader2, Sparkles, XCircle } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import { CHAT_SKILLS, displaySlash } from '../../../shared/chat-commands'
-import type { TaskChatMessage } from '../../../shared/types'
 import { isLlmConfigError } from '../utils/ui-tokens'
 import { MarkdownContent, STREAMDOWN_CLASS_NAME } from './MarkdownRenderer'
 import { STARTER_PROMPTS } from './TaskChatMessageList'
-
-interface TaskChatHeaderProps {
-  activeThreadId: string | null
-  latestEphemeralAssistant: TaskChatMessage | undefined
-  sending: boolean
-  onExitEphemeralThread: (takeaway?: string) => void
-}
-
-/**
- * Pure render function (no hooks) so lightweight element-tree tests can traverse
- * directly into the ephemeral branch banner buttons without mounting a separate fiber.
- */
-export function TaskChatHeader({
-  activeThreadId,
-  latestEphemeralAssistant,
-  sending,
-  onExitEphemeralThread
-}: TaskChatHeaderProps) {
-  if (!activeThreadId) return null
-
-  return (
-    <div className="px-3 py-1.5 bg-[#F0F4FF] border-b border-[#D4E4FF] flex items-center justify-between gap-2 text-[12px] shrink-0">
-      <div className="inline-flex items-center gap-1.5 text-[#245BDB] font-medium min-w-0">
-        <GitBranch className="w-3.5 h-3.5 shrink-0" />
-        <span className="truncate">{t('临时支线 · 独立上下文（不污染主会话）')}</span>
-      </div>
-      <div className="flex items-center gap-1.5 shrink-0">
-        {latestEphemeralAssistant && !sending && (
-          <button
-            type="button"
-            onClick={() =>
-              onExitEphemeralThread(
-                t('基于刚才临时支线的分析结论，请帮我推进落地：\n\n{0}', latestEphemeralAssistant.content.slice(0, 1200))
-              )
-            }
-            className="px-2 py-0.5 rounded bg-[#245BDB] hover:bg-[#1D4ED8] text-white font-medium cursor-pointer transition-colors"
-          >
-            {t('带结论回主线')}
-          </button>
-        )}
-        <button
-          type="button"
-          disabled={sending}
-          onClick={() => onExitEphemeralThread()}
-          className="px-2 py-0.5 rounded bg-white hover:bg-[#EAECEF] text-[#4E5969] border border-[#C9DCFF] cursor-pointer disabled:opacity-50 transition-colors"
-        >
-          {t('结束支线')}
-        </button>
-      </div>
-    </div>
-  )
-}
 
 interface TaskChatEmptyStateProps {
   sending: boolean
@@ -101,7 +48,6 @@ export function TaskChatEmptyState({
 }
 
 interface TaskChatHistoryControlsProps {
-  activeThreadId: string | null
   hasOlderInDb: boolean
   hiddenMessageCount: number
   ignoredReceiptCount: number
@@ -113,7 +59,6 @@ interface TaskChatHistoryControlsProps {
 }
 
 export function TaskChatHistoryControls({
-  activeThreadId,
   hasOlderInDb,
   hiddenMessageCount,
   ignoredReceiptCount,
@@ -123,13 +68,13 @@ export function TaskChatHistoryControls({
   onLoadOlder,
   onToggleIgnoredReceipts
 }: TaskChatHistoryControlsProps) {
-  if (!((!activeThreadId && hasOlderInDb) || hiddenMessageCount > 0 || ignoredReceiptCount > 0)) {
+  if (!(hasOlderInDb || hiddenMessageCount > 0 || ignoredReceiptCount > 0)) {
     return null
   }
 
   return (
     <div className="flex flex-wrap items-center justify-center gap-1.5">
-      {(hiddenMessageCount > 0 || (!activeThreadId && hasOlderInDb)) && (
+      {(hiddenMessageCount > 0 || hasOlderInDb) && (
         <button
           type="button"
           disabled={loadingOlder}
