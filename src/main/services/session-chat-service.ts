@@ -19,9 +19,11 @@ import {
 import { agyChatError } from './cli-chat-transport'
 import {
   EXTENDED_PATH,
+  isDesktopAppInstalled,
   resolveExecutable,
   sendSignalToChild
 } from './cli-runtime'
+import { buildAgyClientRunnerInvocation } from './antigravity-client-bridge'
 import type { DetachedCliRunner, DetachedRunHandle } from './detached-cli-runner'
 import { redactSecrets } from './secret-redaction'
 import type { SettingsStore } from './settings-store'
@@ -176,11 +178,17 @@ export class SessionChatService {
     this.agentRegistry = deps.agentRegistry ?? getDefaultAgentRegistry()
   }
 
+  private resolveBoundAutomation(tool: ToolType, sessionId: string) {
+    if (!this.deps.cache) return null
+    return (
+      this.deps.cache
+        .listCalendarAutomations()
+        .find((a) => a.agentTool === tool && a.createdSessionId === sessionId) ?? null
+    )
+  }
+
   private resolveBoundTagSharedDirs(tool: ToolType, sessionId: string): string[] {
-    if (!this.deps.cache) return []
-    const matched = this.deps.cache
-      .listCalendarAutomations()
-      .find((a) => a.agentTool === tool && a.createdSessionId === sessionId && Boolean(a.tagId))
+    const matched = this.resolveBoundAutomation(tool, sessionId)
     const tagId = matched?.tagId
     if (!tagId) return []
     try {
@@ -268,16 +276,29 @@ export class SessionChatService {
     }
 
     const settings = this.deps.settingsStore.getAgentSettings()
-    const cmdName = settings.agentCommands?.[input.tool] || DEFAULT_CLI_BY_TOOL[input.tool]
-    const executable = resolveExecutable(cmdName)
-    if (!executable) {
+    const boundAuto = this.resolveBoundAutomation(input.tool, input.sessionId)
+    const customAgyClientCmd =
+      input.tool === 'antigravity' ? settings.agentCommands?.antigravity?.trim() : undefined
+
+    if (input.tool === 'antigravity' && !boundAuto && !customAgyClientCmd) {
       return {
         ok: false,
-        error: t('未检测到 {0}，请在「设置 → 智能体」检查路径配置', formatCliToolLabel(input.tool))
+        error: t('该会话由 AGY Client 创建，无法通过 CLI 直接续写；请点击顶部「打开桌面端」继续对话')
       }
     }
 
-    const workingDir = input.cwd && existsSync(input.cwd) ? input.cwd : homedir()
+    const boundProject =
+      boundAuto?.projectId && this.deps.cache
+        ? (this.deps.cache.getProjectById(boundAuto.projectId) ?? null)
+        : null
+    const workingDir =
+      input.cwd && existsSync(input.cwd)
+        ? input.cwd
+        : boundAuto?.worktreePath && existsSync(boundAuto.worktreePath)
+          ? boundAuto.worktreePath
+          : boundProject?.rootPath && existsSync(boundProject.rootPath)
+            ? boundProject.rootPath
+            : homedir()
 
     const provider = this.agentRegistry.require(input.tool)
     if (!provider.buildResumeCommand) {
@@ -307,7 +328,47 @@ export class SessionChatService {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : t('发送失败') }
     }
-    const { args, stdinPayload } = commandSpec
+    let executable: string
+    let { args } = commandSpec
+    const { stdinPayload } = commandSpec
+    let extraEnv: NodeJS.ProcessEnv | undefined
+
+    if (input.tool === 'antigravity') {
+      if (boundProject?.name?.trim()) {
+        args = [...args, '--project-name', boundProject.name.trim()]
+      }
+      if (customAgyClientCmd) {
+        const resolved = resolveExecutable(customAgyClientCmd)
+        if (!resolved) {
+          return {
+            ok: false,
+            error: t('未检测到 {0}，请在「设置 → 智能体」检查路径配置', formatCliToolLabel(input.tool))
+          }
+        }
+        executable = resolved
+      } else {
+        if (!isDesktopAppInstalled('antigravity')) {
+          return {
+            ok: false,
+            error: t('未检测到 AGY Client 桌面应用，请先安装 Antigravity.app')
+          }
+        }
+        const inv = buildAgyClientRunnerInvocation(args)
+        executable = inv.executable
+        args = inv.args
+        extraEnv = inv.env
+      }
+    } else {
+      const cmdName = settings.agentCommands?.[input.tool] || DEFAULT_CLI_BY_TOOL[input.tool]
+      const resolved = resolveExecutable(cmdName)
+      if (!resolved) {
+        return {
+          ok: false,
+          error: t('未检测到 {0}，请在「设置 → 智能体」检查路径配置', formatCliToolLabel(input.tool))
+        }
+      }
+      executable = resolved
+    }
 
     if (rawImages.length > 0) {
       this.deps.cache?.recordSessionChatAttachments(
@@ -326,7 +387,7 @@ export class SessionChatService {
         args,
         stdinPayload,
         cwd: workingDir,
-        env: { ...process.env, PATH: EXTENDED_PATH },
+        env: { ...process.env, ...extraEnv, PATH: EXTENDED_PATH },
         sessionId: input.sessionId
       })
       this.wireDetachedHandle({
@@ -343,6 +404,7 @@ export class SessionChatService {
       detached: process.platform !== 'win32',
       env: {
         ...process.env,
+        ...extraEnv,
         PATH: EXTENDED_PATH
       },
       stdio: ['pipe', 'pipe', 'pipe']
@@ -471,7 +533,7 @@ export class SessionChatService {
     child.stdout.on('data', (text: string) => {
       if (!text) return
       armIdleTimer()
-      if (input.tool === 'agy') {
+      if (input.tool === 'agy' || input.tool === 'antigravity') {
         agyLineBuf += text
         let newlineIdx = agyLineBuf.indexOf('\n')
         while (newlineIdx !== -1) {
@@ -509,7 +571,7 @@ export class SessionChatService {
     })
 
     child.on('close', (code, signal) => {
-      if (input.tool === 'agy' && agyLineBuf.trim()) {
+      if ((input.tool === 'agy' || input.tool === 'antigravity') && agyLineBuf.trim()) {
         handleAgyJsonLine(agyLineBuf)
         agyLineBuf = ''
       }
@@ -528,14 +590,23 @@ export class SessionChatService {
       }
       if (
         this.cancelledProcesses.has(child) ||
-        ((signal === 'SIGTERM' || signal === 'SIGKILL') && (input.tool !== 'agy' || child.killed))
+        ((signal === 'SIGTERM' || signal === 'SIGKILL') &&
+          ((input.tool !== 'agy' && input.tool !== 'antigravity') || child.killed))
       ) {
         finish(t('已手动停止本轮发送'))
         this.deps.onTurnCancelled?.(input.tool, input.sessionId)
         return
       }
       let error: string | undefined
-      if (input.tool === 'agy') {
+      if (input.tool === 'antigravity') {
+        if (agyResultFailed || (code !== 0 && stdoutLen === 0)) {
+          error =
+            agyResultError ||
+            stderrText.trim() ||
+            t('{0} 执行失败 (exit {1})，请检查原客户端', TOOL_LABELS[input.tool], code ?? '—')
+          outcome.resultError = error
+        }
+      } else if (input.tool === 'agy') {
         error = agyChatError(code, agyResultFailed, agyResultError || stderrText)
         if (error && /conversation .* not found/i.test(agyResultError || stderrText)) {
           error = t('未在 AGY CLI 中找到该会话（可能由 AGY Client 创建），请打开原客户端继续对话')
@@ -687,7 +758,7 @@ export class SessionChatService {
     handle.onStdoutLine((line) => {
       if (finished) return
       armIdleTimer()
-      if (tool === 'agy') {
+      if (tool === 'agy' || tool === 'antigravity') {
         handleAgyJsonLine(line)
       } else if (tool === 'claude-code') {
         if (!claudeStream.handleLine(line)) {
@@ -720,14 +791,24 @@ export class SessionChatService {
       }
       if (
         wasCancelled ||
-        ((finalMeta.signal === 'SIGTERM' || finalMeta.signal === 'SIGKILL') && tool !== 'agy')
+        ((finalMeta.signal === 'SIGTERM' || finalMeta.signal === 'SIGKILL') &&
+          tool !== 'agy' &&
+          tool !== 'antigravity')
       ) {
         finish(t('已手动停止本轮发送'))
         this.deps.onTurnCancelled?.(tool, sessionId)
         return
       }
       let error: string | undefined
-      if (tool === 'agy') {
+      if (tool === 'antigravity') {
+        if (agyResultFailed || (finalMeta.exitCode !== 0 && stdoutLen === 0)) {
+          error =
+            agyResultError ||
+            stderrText.trim() ||
+            t('{0} 执行失败 (exit {1})，请检查原客户端', TOOL_LABELS[tool], finalMeta.exitCode ?? '—')
+          outcome.resultError = error
+        }
+      } else if (tool === 'agy') {
         error = agyChatError(finalMeta.exitCode, agyResultFailed, agyResultError || stderrText)
         if (error && /conversation .* not found/i.test(agyResultError || stderrText)) {
           error = t('未在 AGY CLI 中找到该会话（可能由 AGY Client 创建），请打开原客户端继续对话')

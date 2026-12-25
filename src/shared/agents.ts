@@ -20,13 +20,36 @@ export const DASHBOARD_TOOLS: readonly ToolType[] = [
   'deepseek-harness'
 ]
 
-export const LAUNCHER_TOOLS = [
+export const CLI_AGENT_TOOLS = [
   'codex', 'claude-code', 'agy', 'opencode', 'deepseek-harness'
+] as const satisfies readonly ToolType[]
+export type CliAgentTool = typeof CLI_AGENT_TOOLS[number]
+
+export function supportsCli(tool: ToolType): tool is CliAgentTool {
+  return CLI_AGENT_TOOLS.some(candidate => candidate === tool)
+}
+
+export const LAUNCHER_TOOLS = [
+  'codex', 'claude-code', 'antigravity', 'agy', 'opencode', 'deepseek-harness'
 ] as const satisfies readonly ToolType[]
 export type AgentLauncherTool = typeof LAUNCHER_TOOLS[number]
 
 export function isAgentLauncherTool(tool: ToolType): tool is AgentLauncherTool {
   return LAUNCHER_TOOLS.some(candidate => candidate === tool)
+}
+
+/**
+ * CLI tools support direct resume on any local session; AGY Client (`antigravity`)
+ * supports official Sidecar `agentapi send-message --as-user` only on conversations
+ * created within CalCode's Sidecar project (`automationSessionMatched === true`).
+ */
+export function canDirectReplyToSession(
+  tool: ToolType | null | undefined,
+  isAutomationLaunchedSession = false
+): boolean {
+  if (!tool) return false
+  if (supportsCli(tool)) return true
+  return tool === 'antigravity' && isAutomationLaunchedSession
 }
 
 /** True when a tool has a native desktop app that can open its sessions. (`agy` / AGY CLI is CLI-only.) */
@@ -37,22 +60,23 @@ export function supportsDesktopApp(tool: ToolType): boolean {
 /** Format a CLI-facing tool display name without duplicating a trailing "CLI" suffix (e.g. `AGY CLI`). */
 export function formatCliToolLabel(tool: ToolType): string {
   const label = TOOL_LABELS[tool]
+  if (tool === 'antigravity') return label
   return /\bCLI$/i.test(label) ? label : `${label} CLI`
 }
 
 const AGENT_PROVIDER_PREFIX = 'agent:'
 export const AGENT_DEFAULT_MODEL_ID = 'default'
 
-export function toAgentProviderId(tool: AgentLauncherTool): string {
+export function toAgentProviderId(tool: CliAgentTool): string {
   return `${AGENT_PROVIDER_PREFIX}${tool}`
 }
 
-export function parseAgentProviderId(providerId?: string | null): AgentLauncherTool | null {
+export function parseAgentProviderId(providerId?: string | null): CliAgentTool | null {
   if (!providerId || !providerId.startsWith(AGENT_PROVIDER_PREFIX)) return null
   const raw = providerId.slice(AGENT_PROVIDER_PREFIX.length)
   // Legacy settings stored `agent:antigravity` before AGY Client and AGY CLI were split.
   const normalized = (raw === 'antigravity' ? 'agy' : raw) as ToolType
-  return isAgentLauncherTool(normalized) ? normalized : null
+  return supportsCli(normalized) ? normalized : null
 }
 
 export const DEFAULT_CLI_BY_TOOL: Record<ToolType, string> = {

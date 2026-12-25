@@ -1,5 +1,5 @@
 import { t } from '../../shared/i18n'
-import { agentDefaults, isAgentLauncherTool, parseAgentProviderId, toAgentProviderId, TOOL_ORDER } from '../../shared/agents'
+import { agentDefaults, parseAgentProviderId, supportsCli, toAgentProviderId, TOOL_ORDER } from '../../shared/agents'
 import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from 'node:crypto'
 import { closeSync, constants, fchmodSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
@@ -146,7 +146,7 @@ function readAgentRecord(raw: string | null): Record<string, unknown> {
 function cleanAgentCommands(record: Record<string, unknown>): Partial<Record<ToolType, string>> {
   const result: Partial<Record<ToolType, string>> = {}
   for (const tool of TOOL_ORDER) {
-    if (!isAgentLauncherTool(tool)) continue
+    if (!supportsCli(tool)) continue
     const value = record[tool]
     if (typeof value === 'string' && value.trim()) result[tool] = value.trim()
   }

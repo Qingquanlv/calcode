@@ -24,6 +24,7 @@ export interface AgentLauncherPickerProps {
 const AGENT_BRANDS: Record<AgentLauncherTool, { presetId: string; color: string }> = {
   codex: { presetId: 'openai', color: 'text-[#1F2329]' },
   'claude-code': { presetId: 'anthropic', color: 'text-[#D97757]' },
+  antigravity: { presetId: 'agy', color: 'text-[#0E7490]' },
   agy: { presetId: 'agy', color: 'text-[#0E7490]' },
   opencode: { presetId: 'opencode', color: 'text-[#245BDB]' },
   'deepseek-harness': { presetId: 'deepseek', color: 'text-[#3B63F6]' }
