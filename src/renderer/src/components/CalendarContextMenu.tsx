@@ -4,6 +4,7 @@ import {
   ClipboardPaste,
   Copy,
   CopyPlus,
+  MessageSquare,
   Pencil,
   Plus,
   Scissors,
@@ -11,7 +12,7 @@ import {
   X
 } from 'lucide-react'
 import { t } from '../../../shared/i18n'
-import type { CalendarEventItem } from '../../../shared/types'
+import type { CalendarEventAutomation, CalendarEventItem } from '../../../shared/types'
 import { endOfDay } from '../utils/calendar-range'
 
 export type CalendarContextMenuState =
@@ -93,6 +94,7 @@ export function CalendarBatchActionBar({
 export interface CalendarContextMenuProps {
   contextMenu: CalendarContextMenuState | null
   rangeEndAt: number
+  automationsMap?: Record<string, CalendarEventAutomation>
   selectedEventIdsCount: number
   selectedEventIdSet: ReadonlySet<string>
   attachedEventIds?: ReadonlySet<string>
@@ -101,6 +103,7 @@ export interface CalendarContextMenuProps {
   onClose: () => void
   onEditEvent: (event: CalendarEventItem) => void
   onCreateEventAtSlot: (slot: { startAt: number; endAt: number; allDay?: boolean }) => void
+  onOpenSubsession?: (event: CalendarEventItem, automation?: CalendarEventAutomation | null) => void
   onJumpToGantt?: (event?: CalendarEventItem) => void
   onAttachEventToChat?: (
     event: CalendarEventItem,
@@ -116,6 +119,7 @@ export interface CalendarContextMenuProps {
 export function CalendarContextMenu({
   contextMenu,
   rangeEndAt,
+  automationsMap,
   selectedEventIdsCount,
   selectedEventIdSet,
   attachedEventIds,
@@ -124,6 +128,7 @@ export function CalendarContextMenu({
   onClose,
   onEditEvent,
   onCreateEventAtSlot,
+  onOpenSubsession,
   onJumpToGantt,
   onAttachEventToChat,
   onCopyEvents,
@@ -159,6 +164,29 @@ export function CalendarContextMenu({
               <span>{t('编辑日程')}</span>
             </span>
           </button>
+
+          {onOpenSubsession && (() => {
+            const ev = contextMenu.event
+            const auto = automationsMap?.[ev.eventId] ?? null
+            if (!(ev.projectName || auto?.agentTool || auto?.createdSessionId || auto?.tagId)) {
+              return null
+            }
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose()
+                  onOpenSubsession(ev, auto)
+                }}
+                className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center justify-between text-[#1F2329] cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <MessageSquare className="w-3.5 h-3.5 text-[#245BDB]" />
+                  <span>{t('打开子会话')}</span>
+                </span>
+              </button>
+            )
+          })()}
 
           {onJumpToGantt && (
             <button

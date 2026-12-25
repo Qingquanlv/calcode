@@ -1,4 +1,4 @@
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -117,5 +117,61 @@ describe('SpeechService', () => {
     expect(events[0]).toEqual({ type: 'partial', text: '--locale zh-CN' })
     expect(events[1].type).toBe('error')
     expect(events[1].error).toContain('语音识别权限')
+  })
+
+  it('reports an error when the helper crashes by signal (e.g. SIGKILL) and maps NO_SPEECH cleanly', async () => {
+    const abortHelper = join(tempDir, 'fake-speech-abort.sh')
+    writeFileSync(abortHelper, '#!/bin/sh\nkill -9 $$\n', 'utf8')
+    chmodSync(abortHelper, 0o755)
+
+    const abortEvents: VoiceInputEvent[] = []
+    await new Promise<void>((resolve) => {
+      const service = new SpeechService({
+        helperPath: abortHelper,
+        onEvent: (ev) => {
+          abortEvents.push(ev)
+          if (ev.type === 'error' || ev.type === 'stopped') resolve()
+        }
+      })
+      void service.start('zh-CN')
+    })
+    expect(abortEvents).toHaveLength(1)
+    expect(abortEvents[0].type).toBe('error')
+    expect(abortEvents[0].error).toContain('语音识别异常中断')
+
+    const noSpeechHelper = join(tempDir, 'fake-no-speech.sh')
+    writeFileSync(
+      noSpeechHelper,
+      '#!/bin/sh\necho "{\\"type\\":\\"error\\",\\"code\\":\\"NO_SPEECH\\"}"\nexit 1\n',
+      'utf8'
+    )
+    chmodSync(noSpeechHelper, 0o755)
+
+    const noSpeechEvents: VoiceInputEvent[] = []
+    await new Promise<void>((resolve) => {
+      const service = new SpeechService({
+        helperPath: noSpeechHelper,
+        onEvent: (ev) => {
+          noSpeechEvents.push(ev)
+          if (ev.type === 'error') resolve()
+        }
+      })
+      void service.start('zh-CN')
+    })
+    expect(noSpeechEvents[0]).toEqual({
+      type: 'error',
+      error: '未检测到语音输入，请靠近麦克风重试'
+    })
+  })
+
+  it('embeds Info.plist privacy usage descriptions into speech-helper during native build', () => {
+    const root = join(import.meta.dirname, '..')
+    const script = readFileSync(join(root, 'scripts/build-calendar-helper.sh'), 'utf8')
+    expect(script).toContain('__info_plist')
+    expect(script).toContain('native/speech-helper/Info.plist')
+
+    const plist = readFileSync(join(root, 'native/speech-helper/Info.plist'), 'utf8')
+    expect(plist).toContain('NSMicrophoneUsageDescription')
+    expect(plist).toContain('NSSpeechRecognitionUsageDescription')
   })
 })

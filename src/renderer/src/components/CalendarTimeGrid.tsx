@@ -11,6 +11,7 @@ import {
   AtSign,
   ChartGantt,
   Check,
+  MessageSquare,
   Pencil,
   Repeat,
   Tag
@@ -132,6 +133,7 @@ export interface CalendarTimeGridProps {
     event: CalendarEventItem,
     options?: { openMainChat?: boolean; toggle?: boolean }
   ) => void
+  onOpenSubsession?: (event: CalendarEventItem, automation?: CalendarEventAutomation | null) => void
   onJumpToGantt?: (event?: CalendarEventItem) => void
   onCreateEvent: (input: CreateCalendarEventInput) => Promise<void>
   onCreateBatch: (inputs: CreateCalendarEventInput[], label: () => string) => Promise<string[]>
@@ -180,6 +182,7 @@ export function CalendarTimeGrid({
   onApplyRangeSelection,
   onSyncChatAttachmentForEventClick,
   onAttachEventToChat,
+  onOpenSubsession,
   onJumpToGantt,
   onCreateEvent,
   onCreateBatch,
@@ -929,6 +932,28 @@ export function CalendarTimeGrid({
                                 </button>
                               )
                             })()}
+                            {onOpenSubsession && (event.projectName || auto?.agentTool || auto?.createdSessionId || auto?.tagId) && (
+                              <button
+                                type="button"
+                                data-open-subsession=""
+                                onMouseDown={(e) => e.stopPropagation()}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  onOpenSubsession(event, auto ?? null)
+                                }}
+                                title={t('打开子会话')}
+                                aria-label={t('打开子会话')}
+                                className={`${cardAction} ${revealCardAction} ${
+                                  isSelected
+                                    ? 'hover:bg-white/20 text-white'
+                                    : auto?.createdSessionId
+                                      ? 'hover:bg-black/10 text-[#245BDB]'
+                                      : 'hover:bg-black/10 text-[#4E5969]'
+                                }`}
+                              >
+                                <MessageSquare className="size-3 @max-[120px]/event:size-2.5" />
+                              </button>
+                            )}
                             {onJumpToGantt && (event.projectName || automationsMap[event.eventId]?.agentTool) && (
                               <button
                                 type="button"

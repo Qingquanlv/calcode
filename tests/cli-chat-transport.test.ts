@@ -830,4 +830,102 @@ describe('CLI Chat Transport (BYOS Local Agents in Main Chat)', () => {
       cache.close()
     }
   })
+
+  it('uses activity-reset idle timeout for main-chat CLI turns so active AGY streams never time out early', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'calcode-cli-idle-'))
+    tempDirs.push(dir)
+    const cache = new AppCacheDb(join(dir, 'cache.sqlite'))
+    try {
+      const settingsStore = new SettingsStore(cache, mockSafeStorage)
+      settingsStore.saveSettings({ agentCommands: { agy: process.execPath } })
+
+      // 1. Active output every 80ms for ~400ms exceeds timeoutMs=200 but succeeds because each chunk resets idle timer
+      spawnMock.mockImplementationOnce(() => {
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        const child = Object.assign(new EventEmitter(), {
+          stdin,
+          stdout,
+          stderr,
+          kill: vi.fn(() => {
+            stdout.end()
+            stderr.end()
+            child.emit('close', null, 'SIGTERM')
+            return true
+          })
+        })
+        let i = 0
+        const iv = setInterval(() => {
+          i++
+          stdout.write(
+            `${JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: `chunk-${i}-ok ` } })}\n`
+          )
+          if (i >= 5) {
+            clearInterval(iv)
+            stdout.write(
+              `${JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'chunk-1-ok chunk-2-ok chunk-3-ok chunk-4-ok chunk-5-ok ' } })}\n`
+            )
+            stdout.end()
+            stderr.end()
+            child.emit('close', 0, null)
+          }
+        }, 80)
+        return child
+      })
+
+      const deltas: string[] = []
+      const res = await callCliChatCompletion({
+        tool: 'agy',
+        model: 'default',
+        settingsStore,
+        messages: [{ role: 'user', content: 'long stream' }],
+        tools: [],
+        toolChoice: 'none',
+        round: 0,
+        signal: new AbortController().signal,
+        timeoutMs: 200,
+        onTextDelta: (d) => {
+          deltas.push(d)
+        }
+      })
+      expect(deltas.join('')).toBe('chunk-1-ok chunk-2-ok chunk-3-ok chunk-4-ok chunk-5-ok ')
+      expect(res.choices?.[0]?.message?.content).toBe('chunk-1-ok chunk-2-ok chunk-3-ok chunk-4-ok chunk-5-ok')
+
+      // 2. Silent hang still times out after timeoutMs
+      spawnMock.mockImplementationOnce(() => {
+        const stdin = new PassThrough()
+        const stdout = new PassThrough()
+        const stderr = new PassThrough()
+        const child = Object.assign(new EventEmitter(), {
+          stdin,
+          stdout,
+          stderr,
+          kill: vi.fn(() => {
+            stdout.end()
+            stderr.end()
+            child.emit('close', null, 'SIGTERM')
+            return true
+          })
+        })
+        return child
+      })
+
+      await expect(
+        callCliChatCompletion({
+          tool: 'agy',
+          model: 'default',
+          settingsStore,
+          messages: [{ role: 'user', content: 'hang' }],
+          tools: [],
+          toolChoice: 'none',
+          round: 0,
+          signal: new AbortController().signal,
+          timeoutMs: 120
+        })
+      ).rejects.toThrow(/响应超时/)
+    } finally {
+      cache.close()
+    }
+  })
 })

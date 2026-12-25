@@ -27,7 +27,7 @@ import { redactSecrets } from './secret-redaction'
 import type { SettingsStore } from './settings-store'
 import { ensureTagSharedDir } from './tag-shared-dir'
 
-const RESUME_TIMEOUT_MS = 10 * 60_000
+const DEFAULT_RESUME_IDLE_TIMEOUT_MS = 10 * 60_000
 const MAX_STDERR_BYTES = 2048
 const IMAGE_ONLY_FALLBACK_PROMPT = '请查看我附上的图片并回复。'
 const CLAUDE_STREAM_EVENT_TYPES = new Set([
@@ -146,6 +146,8 @@ export interface SessionChatServiceDeps {
   detachedRunner?: DetachedCliRunner
   agentRegistry?: AgentProviderRegistry
   tagSharedBaseDir?: string
+  /** Idle watchdog window (reset on any stdout/stderr output). No hard total-duration cap. */
+  idleTimeoutMs?: number
   onStream: (event: SessionChatStreamEvent) => void
   onTurnCompleted?: (
     tool: ToolType,
@@ -419,10 +421,19 @@ export class SessionChatService {
       }
     }
 
+    const idleTimeoutMs = this.deps.idleTimeoutMs ?? DEFAULT_RESUME_IDLE_TIMEOUT_MS
+    let idleTimer: NodeJS.Timeout | null = null
+    const clearIdleTimer = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }
+    }
+
     const finish = (error?: string) => {
       if (finished) return
       finished = true
-      clearTimeout(timer)
+      clearIdleTimer()
       this.activeProcesses.delete(key)
       if (this.activeDonePromises.get(key) === doneEntry) {
         this.activeDonePromises.delete(key)
@@ -446,15 +457,20 @@ export class SessionChatService {
       forceTimer.unref?.()
     }
 
-    const timer = setTimeout(() => {
-      killChild()
-      finish(t('响应超时（10分钟），已自动终止'))
-    }, RESUME_TIMEOUT_MS)
-    timer.unref?.()
+    const armIdleTimer = () => {
+      clearIdleTimer()
+      idleTimer = setTimeout(() => {
+        killChild()
+        finish(t('响应超时（10分钟），已自动终止'))
+      }, idleTimeoutMs)
+      idleTimer.unref?.()
+    }
+    armIdleTimer()
 
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (text: string) => {
       if (!text) return
+      armIdleTimer()
       if (input.tool === 'agy') {
         agyLineBuf += text
         let newlineIdx = agyLineBuf.indexOf('\n')
@@ -484,6 +500,7 @@ export class SessionChatService {
 
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (chunk: string) => {
+      if (chunk) armIdleTimer()
       if (stderrText.length >= MAX_STDERR_BYTES) return
       stderrText += chunk.slice(0, MAX_STDERR_BYTES - stderrText.length)
     })
@@ -616,8 +633,17 @@ export class SessionChatService {
       }
     }
 
+    const idleTimeoutMs = this.deps.idleTimeoutMs ?? DEFAULT_RESUME_IDLE_TIMEOUT_MS
+    let idleTimer: NodeJS.Timeout | null = null
+    const clearIdleTimer = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }
+    }
+
     const cleanupLocal = () => {
-      clearTimeout(timer)
+      clearIdleTimer()
       this.activeDetachedRuns.delete(key)
       if (this.activeDonePromises.get(key) === doneEntry) {
         this.activeDonePromises.delete(key)
@@ -637,14 +663,16 @@ export class SessionChatService {
       })
     }
 
-    const elapsed = Math.max(0, Date.now() - handle.meta.startedAt)
-    const remainingMs = Math.max(1_000, RESUME_TIMEOUT_MS - elapsed)
-    const timer = setTimeout(() => {
-      this.cancelledRunIds.add(handle.runId)
-      handle.stop()
-      finish(t('响应超时（10分钟），已自动终止'))
-    }, remainingMs)
-    timer.unref?.()
+    const armIdleTimer = () => {
+      clearIdleTimer()
+      idleTimer = setTimeout(() => {
+        this.cancelledRunIds.add(handle.runId)
+        handle.stop()
+        finish(t('响应超时（10分钟），已自动终止'))
+      }, idleTimeoutMs)
+      idleTimer.unref?.()
+    }
+    armIdleTimer()
 
     const disconnect = () => {
       if (finished) return
@@ -658,6 +686,7 @@ export class SessionChatService {
 
     handle.onStdoutLine((line) => {
       if (finished) return
+      armIdleTimer()
       if (tool === 'agy') {
         handleAgyJsonLine(line)
       } else if (tool === 'claude-code') {
@@ -669,7 +698,9 @@ export class SessionChatService {
       }
     })
     handle.onStderrChunk((chunk) => {
-      if (finished || stderrText.length >= MAX_STDERR_BYTES) return
+      if (finished) return
+      if (chunk) armIdleTimer()
+      if (stderrText.length >= MAX_STDERR_BYTES) return
       stderrText += chunk.slice(0, MAX_STDERR_BYTES - stderrText.length)
     })
 

@@ -312,4 +312,32 @@ describe('calendar editor manual launch (#20)', () => {
     expect(explicitPushHtml).not.toContain('自动推送并创建 PR/MR')
     expect(explicitPushHtml).toContain('已由执行后补充动作锁定')
   })
+
+  it('disables native spellcheck on notes textarea and avoids full-screen backdrop-blur to prevent editing lag', async () => {
+    const { CalendarEventModal } = await vi.importActual<{
+      CalendarEventModal: (props: Record<string, unknown>) => ReactNode
+    }>('../src/renderer/src/components/CalendarEventModal')
+
+    let notesSpellCheck: unknown
+    function Inspect() {
+      const editor = CalendarEventModal({
+        isOpen: true,
+        mode: 'edit',
+        initialEvent: { eventId: 'ev-notes', title: 'Long Notes', notes: '长备注测试内容'.repeat(200) },
+        initialAutomation: null,
+        calendars: [],
+        projects: [],
+        tags: [],
+        agentLaunchOptions: []
+      })
+      const textarea = controls(editor).find(el => el.type === 'textarea') as
+        | ReactElement<{ spellCheck?: boolean }>
+        | undefined
+      notesSpellCheck = textarea?.props.spellCheck
+      return editor
+    }
+    const html = renderToStaticMarkup(createElement(Inspect))
+    expect(notesSpellCheck).toBe(false)
+    expect(html).not.toContain('backdrop-blur')
+  })
 })

@@ -61,8 +61,9 @@ export function resolveOptionEffortLevels(
 }
 
 export function AgentLogo({ tool, size }: { tool: AgentLauncherTool; size: string }) {
-  const { presetId, color } = AGENT_BRANDS[tool]
-  return <ProviderBrandIcon presetId={presetId} className={`${size} ${color}`} />
+  const brand = AGENT_BRANDS[tool]
+  if (!brand) return <ProviderBrandIcon presetId={tool} className={size} />
+  return <ProviderBrandIcon presetId={brand.presetId} className={`${size} ${brand.color}`} />
 }
 
 export function AgentLauncherPicker({

@@ -390,6 +390,7 @@ export default {
   '无法启动语音识别程序': 'Could not start the speech helper.',
   '语音输入服务未初始化': 'Voice input service is not initialized.',
   '无法启动语音输入': 'Could not start voice input.',
+  '未检测到语音输入，请靠近麦克风重试': 'No speech detected. Move closer to the microphone and try again.',
   '启动语音…': 'Starting mic…',
   '聆听中…': 'Listening…',
   '语音输入': 'Voice input',
@@ -401,21 +402,11 @@ export default {
   '原会话不可直接续聊，已在同一 Worktree 启动新续作会话（{0}），请切换到新会话查看进展。': 'The original session could not be resumed directly. Started a new continuation session ({0}) in the same worktree—switch to it to track progress.',
   '原会话不可直接续聊，已在同一 Worktree 启动新续作会话，请切换到新会话查看进展。': 'The original session could not be resumed directly. Started a new continuation session in the same worktree—switch to it to track progress.',
   '该会话由 AGY Client 创建，请点击顶部「打开桌面端」继续对话': 'This session was created in AGY Client. Click “Open desktop app” above to continue.',
-  '临时支线 · 独立上下文（不污染主会话）': 'Side thread · Isolated context (keeps main chat clean)',
-  '当前支线有未发送的内容。要放弃这些内容并开启新支线吗？': 'This side thread contains unsent text. Discard it and start a new side thread?',
-  '已将内容填入新支线草稿，尚未发送': 'Added to a new side thread draft. Nothing has been sent.',
-  '基于刚才临时支线的分析结论，请帮我推进落地：\n\n{0}': 'Based on the conclusions from our side thread, help me move forward with execution:\n\n{0}',
-  '带结论回主线': 'Bring takeaway to main chat',
-  '将把支线最新回复（最多 1200 字）追加到主线草稿末尾，不会自动发送。支线草稿不会带回。确定结束支线吗？': 'The latest reply (up to 1,200 characters) will be appended to your main chat draft. Your side thread draft will be discarded. Nothing will be sent automatically. End the side thread?',
-  '结束支线': 'End thread',
   '正在加载更早记录…': 'Loading earlier history…',
   '加载更早历史记录': 'Load earlier history',
   '隐藏自动忽略回执 ({0})': 'Hide auto-ignored receipts ({0})',
   '已折叠 {0} 条自动忽略回执': 'Collapsed {0} auto-ignored receipts',
   '新上下文段 · 已同步最新记忆与交接摘要': 'New context segment · Synced latest memory and handover summary',
-  '结束当前临时支线并返回主会话': 'End side thread and return to main chat',
-  '开启独立临时支线（深度诊断或局部讨论不污染主会话上下文）': 'Start an isolated side thread (deep diagnosis or side discussion without polluting main chat)',
-  '支线': 'Thread',
   '图片文件为空，无法添加': 'Image file is empty and cannot be attached',
   '不支持的图片格式，仅支持 PNG、JPEG、WebP 或 GIF': 'Unsupported image format. Only PNG, JPEG, WebP, or GIF images are supported',
   '单张图片超过 {0} MB 上限，无法添加': 'Image exceeds the {0} MB limit and cannot be attached',
@@ -450,7 +441,5 @@ export default {
   '当前会话最多排队 {0} 条消息': 'You can queue up to {0} messages per thread.',
   '（图片消息 · {0} 张）': '(Images · {0})',
   '当前输入框有未发送内容，替换为排队消息？': 'Replace your unsent draft with this queued message?',
-  '确定清空当前 {0} 条排队消息吗？': 'Clear all {0} queued messages?',
-  '当前支线有待发送的图片或排队消息，结束支线将丢弃这些内容。确定结束吗？':
-    'This side thread has staged images or queued messages that will be discarded. End the thread?'
+  '确定清空当前 {0} 条排队消息吗？': 'Clear all {0} queued messages?'
 } as const

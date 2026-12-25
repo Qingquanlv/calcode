@@ -144,20 +144,19 @@ export function WorkspaceTip({ step, target, fallback, title, description, actio
 }
 
 export function useChatGuide({
-  tour, visible, provider, composer, sending, activeThread, onOpenModel
+  tour, visible, provider, composer, sending, onOpenModel
 }: {
   tour?: ChatGuide | null
   visible: boolean
   provider: string
   composer: RefObject<TaskChatComposerHandle | null>
   sending: boolean
-  activeThread: string | null
   onOpenModel: () => void
 }) {
   const example = useRef<ReturnType<typeof exampleSchedule> | null>(null)
   const [filled, setFilled] = useState(false)
   const [noEvent, setNoEvent] = useState(false)
-  const active = visible && !activeThread && tour
+  const active = visible && tour
   const tool = parseAgentProviderId(provider)
   const showing = Boolean(active)
   useEffect(() => {

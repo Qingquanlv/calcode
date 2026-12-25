@@ -7,7 +7,6 @@ import {
   useEffect,
   useImperativeHandle,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type Ref
@@ -19,7 +18,6 @@ import {
   Calendar,
   CalendarClock,
   ClipboardList,
-  GitBranch,
   ImageOff,
   ImagePlus,
   ListTree,
@@ -40,8 +38,8 @@ import type {
   TaskChatMemoryStatus,
   VoiceInputEvent
 } from '../../../shared/types'
-import { chatDraftReducer } from '../utils/chat-draft'
-import { getThreadQueueKey } from '../utils/chat-queue'
+import { appendChatDraft } from '../utils/chat-draft'
+import { MAIN_QUEUE_KEY } from '../utils/chat-queue'
 import { formatDateTimeShort } from '../utils/gantt-math'
 import { STATUS_META, TOOL_META } from '../utils/ui-tokens'
 import { LlmEffortPickerPopover } from './LlmEffortPickerPopover'
@@ -87,12 +85,9 @@ const SLASH_SKILL_ITEMS = [
 
 export interface TaskChatComposerHandle {
   getDraftText: () => string
-  hasUnsentThreadText: () => boolean
   editDraft: (text: string) => void
   appendDraft: (text: string) => void
   clearCurrentDraft: () => void
-  startThread: (threadId: string, text?: string) => void
-  endThread: (takeaway?: string) => void
   stopVoiceDictation: (clearBase?: boolean) => void
   focusEnd: () => void
 }
@@ -102,7 +97,6 @@ export interface TaskChatComposerProps {
   visible: boolean
   tabHidden?: boolean
   sending: boolean
-  activeThreadId: string | null
   rows: GanttRow[]
   attachedRows: GanttRow[]
   attachedEvents: AttachedCalendarEventRef[]
@@ -122,8 +116,6 @@ export interface TaskChatComposerProps {
   onSendComposer: (overrideText?: string) => void
   onEnqueueComposer: () => void
   onCancel: () => void
-  onStartEphemeralThread: () => void
-  onExitEphemeralThread: () => void
   onOpenMemoryModal: () => void
   onPickImages: () => void
   onIngestFiles: (files: File[], targetKey: string, initialHadNonImageFiles?: boolean) => void
@@ -143,7 +135,6 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   visible,
   tabHidden,
   sending,
-  activeThreadId,
   rows,
   attachedRows,
   attachedEvents,
@@ -163,8 +154,6 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   onSendComposer,
   onEnqueueComposer,
   onCancel,
-  onStartEphemeralThread,
-  onExitEphemeralThread,
   onOpenMemoryModal,
   onPickImages,
   onIngestFiles,
@@ -178,10 +167,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   getPreviousUserMessage,
   onError
 }: TaskChatComposerProps) {
-  const [drafts, dispatchDraft] = useReducer(chatDraftReducer, { main: '', thread: null })
-  const inputText = drafts.thread?.text ?? drafts.main
-  const draftsRef = useRef(drafts)
-  draftsRef.current = drafts
+  const [inputText, setInputText] = useState('')
   const inputTextRef = useRef(inputText)
   inputTextRef.current = inputText
 
@@ -192,28 +178,35 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   const [voiceState, setVoiceState] = useState<'idle' | 'starting' | 'listening'>('idle')
   const voiceBaseTextRef = useRef<string | null>(null)
   const voiceActiveRef = useRef(false)
+  const voiceStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [isDraggingOver, setIsDraggingOver] = useState(false)
   const dragDepthRef = useRef(0)
 
   const visibleRef = useRef(visible)
   visibleRef.current = visible
+  const onErrorRef = useRef(onError)
+  onErrorRef.current = onError
   const slashListRef = useRef<HTMLDivElement>(null)
   const pickerRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
-  const applyDraftAction = useCallback((action: Parameters<typeof chatDraftReducer>[1]) => {
-    const next = chatDraftReducer(draftsRef.current, action)
-    draftsRef.current = next
-    inputTextRef.current = next.thread?.text ?? next.main
-    dispatchDraft(action)
-    return next
+  const clearVoiceStopTimer = useCallback(() => {
+    if (voiceStopTimerRef.current) {
+      clearTimeout(voiceStopTimerRef.current)
+      voiceStopTimerRef.current = null
+    }
+  }, [])
+
+  const setDraftText = useCallback((next: string) => {
+    inputTextRef.current = next
+    setInputText(next)
   }, [])
 
   const focusEnd = useCallback(() => {
     if (typeof requestAnimationFrame !== 'function') {
       const el = textareaRef.current
       if (!el) return
-      el.focus()
+      el.focus({ preventScroll: true })
       const end = el.value.length
       el.setSelectionRange(end, end)
       el.scrollTop = el.scrollHeight
@@ -222,7 +215,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     requestAnimationFrame(() => {
       const el = textareaRef.current
       if (!el) return
-      el.focus()
+      el.focus({ preventScroll: true })
       const end = el.value.length
       el.setSelectionRange(end, end)
       el.scrollTop = el.scrollHeight
@@ -230,7 +223,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   }, [])
 
   const editDraft = useCallback((text: string) => {
-    applyDraftAction({ type: 'edit', text })
+    setDraftText(text)
     setSlashDismissed(true)
     const field = textareaRef.current
     if (!field || !visibleRef.current) return
@@ -238,53 +231,40 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     if (typeof requestAnimationFrame === 'function') {
       requestAnimationFrame(() => field.setSelectionRange(text.length, text.length))
     }
-  }, [applyDraftAction])
+  }, [setDraftText])
 
   const appendDraft = useCallback((text: string) => {
-    applyDraftAction({ type: 'append', text })
+    setDraftText(appendChatDraft(inputTextRef.current, text))
     setSlashDismissed(true)
-  }, [applyDraftAction])
+  }, [setDraftText])
 
   const clearCurrentDraft = useCallback(() => {
-    applyDraftAction({ type: 'edit', text: '' })
+    setDraftText('')
     setSlashDismissed(false)
     setPickerOpen(false)
     textareaRef.current?.focus({ preventScroll: true })
-  }, [applyDraftAction])
-
-  const startThread = useCallback((threadId: string, text = '') => {
-    applyDraftAction({ type: 'start', threadId, text })
-    setSlashDismissed(true)
-  }, [applyDraftAction])
-
-  const endThread = useCallback((takeaway?: string) => {
-    applyDraftAction({ type: 'end', takeaway })
-    if (takeaway) {
-      setSlashDismissed(true)
-      focusEnd()
-    }
-  }, [applyDraftAction, focusEnd])
+  }, [setDraftText])
 
   const stopVoiceDictation = useCallback((clearBase = false) => {
-    if (clearBase) voiceBaseTextRef.current = null
+    if (clearBase) {
+      clearVoiceStopTimer()
+      voiceBaseTextRef.current = null
+    }
     if (voiceActiveRef.current) {
       voiceActiveRef.current = false
       setVoiceState('idle')
       void window.api.stopVoiceInput?.()
     }
-  }, [])
+  }, [clearVoiceStopTimer])
 
   useImperativeHandle(ref, () => ({
     getDraftText: () => inputTextRef.current,
-    hasUnsentThreadText: () => Boolean(draftsRef.current.thread?.text),
     editDraft,
     appendDraft,
     clearCurrentDraft,
-    startThread,
-    endThread,
     stopVoiceDictation,
     focusEnd
-  }), [appendDraft, clearCurrentDraft, editDraft, endThread, focusEnd, startThread, stopVoiceDictation])
+  }), [appendDraft, clearCurrentDraft, editDraft, focusEnd, stopVoiceDictation])
 
   useEffect(() => {
     const unsubVoice = window.api.onVoiceInputEvent?.((ev: VoiceInputEvent) => {
@@ -298,63 +278,82 @@ export const TaskChatComposer = memo(function TaskChatComposer({
         if (spoken) {
           const base = voiceBaseTextRef.current
           const sep = base && !/\s$/.test(base) ? ' ' : ''
-          applyDraftAction({ type: 'edit', text: `${base}${sep}${spoken}` })
+          setDraftText(`${base}${sep}${spoken}`)
           setSlashDismissed(true)
         }
         if (ev.type === 'final') {
+          clearVoiceStopTimer()
           voiceActiveRef.current = false
+          voiceBaseTextRef.current = null
           setVoiceState('idle')
           textareaRef.current?.focus({ preventScroll: true })
         }
         return
       }
       if (ev.type === 'error') {
+        clearVoiceStopTimer()
         voiceActiveRef.current = false
+        voiceBaseTextRef.current = null
         setVoiceState('idle')
-        if (ev.error) onError(ev.error)
+        if (ev.error) onErrorRef.current(ev.error)
         return
       }
       if (ev.type === 'stopped') {
+        clearVoiceStopTimer()
         voiceActiveRef.current = false
+        voiceBaseTextRef.current = null
         setVoiceState('idle')
       }
     })
     return () => {
       unsubVoice?.()
+      clearVoiceStopTimer()
       if (voiceActiveRef.current) {
         voiceActiveRef.current = false
+        voiceBaseTextRef.current = null
         void window.api.stopVoiceInput?.()
       }
     }
-  }, [applyDraftAction, onError])
+  }, [clearVoiceStopTimer, setDraftText])
 
   const handleToggleVoiceInput = async () => {
     if (voiceActiveRef.current || voiceState !== 'idle') {
       voiceActiveRef.current = false
       setVoiceState('idle')
+      clearVoiceStopTimer()
+      // Keep voiceBaseTextRef alive briefly so the flushed final transcript after stopVoiceInput() is applied.
+      voiceStopTimerRef.current = setTimeout(() => {
+        voiceStopTimerRef.current = null
+        if (!voiceActiveRef.current) {
+          voiceBaseTextRef.current = null
+        }
+      }, 2_500)
       await window.api.stopVoiceInput?.()
       textareaRef.current?.focus({ preventScroll: true })
       return
     }
     onError(null)
+    clearVoiceStopTimer()
     voiceBaseTextRef.current = inputTextRef.current.trimEnd()
     voiceActiveRef.current = true
     setVoiceState('starting')
     const speechLocale = getLocale().startsWith('en') ? 'en-US' : 'zh-CN'
     try {
       const res = await window.api.startVoiceInput?.(speechLocale)
-      if (voiceBaseTextRef.current === null) {
+      if (voiceBaseTextRef.current === null || !voiceActiveRef.current) {
         if (res?.ok) void window.api.stopVoiceInput?.()
         return
       }
       if (!res?.ok) {
         voiceActiveRef.current = false
+        voiceBaseTextRef.current = null
         setVoiceState('idle')
         onError(res?.error || t('无法启动语音输入'))
       }
     } catch {
       if (voiceBaseTextRef.current === null) return
       voiceActiveRef.current = false
+      voiceBaseTextRef.current = null
       setVoiceState('idle')
       onError(t('无法启动语音输入'))
     }
@@ -376,8 +375,9 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     if (!visible) {
       setPickerOpen(false)
       setSlashDismissed(true)
+      stopVoiceDictation(true)
     }
-  }, [visible])
+  }, [visible, stopVoiceDictation])
 
   // Slash command popup triggers when input starts with "/" and has no whitespace yet
   const slashMatch = useMemo(() => {
@@ -398,8 +398,16 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   }, [inputText, slashDismissed, pickerOpen, visible, locale])
 
   useEffect(() => {
-    const item = slashListRef.current?.children[slashCursor]
-    item?.scrollIntoView({ block: 'nearest' })
+    const container = slashListRef.current
+    const item = container?.children[slashCursor] as HTMLElement | undefined
+    if (!container || !item) return
+    const itemTop = item.offsetTop
+    const itemBottom = itemTop + item.offsetHeight
+    if (itemTop < container.scrollTop) {
+      container.scrollTop = itemTop
+    } else if (itemBottom > container.scrollTop + container.clientHeight) {
+      container.scrollTop = Math.max(0, itemBottom - container.clientHeight)
+    }
   }, [slashCursor, slashMatch])
 
   const applySlashCompletion = (slash: string, immediate?: boolean) => {
@@ -407,13 +415,13 @@ export const TaskChatComposer = memo(function TaskChatComposer({
       onSendComposer(slash)
       return
     }
-    applyDraftAction({ type: 'edit', text: `${slash} ` })
+    setDraftText(`${slash} `)
     setSlashDismissed(false)
     setSlashCursor(0)
     requestAnimationFrame(() => {
       const el = textareaRef.current
       if (el) {
-        el.focus()
+        el.focus({ preventScroll: true })
         const pos = slash.length + 1
         el.setSelectionRange(pos, pos)
       }
@@ -444,8 +452,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   const handleComposerPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const cd = e.clipboardData
     if (!cd) return
-    const targetThreadId = draftsRef.current.thread?.id ?? null
-    const targetKey = getThreadQueueKey(targetThreadId)
+    const targetKey = MAIN_QUEUE_KEY
     const itemImageFiles: File[] = []
     let hadNonImageFiles = false
     for (const item of Array.from(cd.items ?? [])) {
@@ -479,12 +486,12 @@ export const TaskChatComposer = memo(function TaskChatComposer({
       const selEnd = e.currentTarget.selectionEnd ?? inputTextRef.current.length
       e.preventDefault()
       const restorePlainText = () => {
-        if (!plainText || (draftsRef.current.thread?.id ?? null) !== targetThreadId) return
+        if (!plainText) return
         const current = inputTextRef.current
         const start = Math.min(selStart, current.length)
         const end = Math.min(selEnd, current.length)
         const nextText = `${current.slice(0, start)}${plainText}${current.slice(end)}`
-        applyDraftAction({ type: 'edit', text: nextText })
+        setDraftText(nextText)
         setSlashDismissed(false)
         setSlashCursor(0)
         if (typeof requestAnimationFrame === 'function') {
@@ -534,11 +541,11 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     const files = Array.from(e.dataTransfer?.files ?? [])
     if (files.length === 0) return
     e.preventDefault()
-    onIngestFiles(files, getThreadQueueKey(draftsRef.current.thread?.id ?? null))
+    onIngestFiles(files, MAIN_QUEUE_KEY)
   }
 
   return (
-    <div data-guide-composer={visible && !activeThreadId ? '' : undefined} className="rounded-xl">
+    <div data-guide-composer={visible ? '' : undefined} className="rounded-xl">
       {/* Optional @ Task Pin Bar + Long-Term Memory Status Pill */}
       <div
         ref={pickerRef}
@@ -590,23 +597,6 @@ export const TaskChatComposer = memo(function TaskChatComposer({
         </div>
 
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            disabled={sending}
-            aria-pressed={Boolean(activeThreadId)}
-            onClick={() => (activeThreadId ? onExitEphemeralThread() : onStartEphemeralThread())}
-            title={
-              activeThreadId
-                ? t('结束当前临时支线并返回主会话')
-                : t('开启独立临时支线（深度诊断或局部讨论不污染主会话上下文）')
-            }
-            className={`${COMPOSER_ACTION} ${
-              activeThreadId ? 'bg-[#EBF2FF] text-[#245BDB] font-medium' : IDLE_ACTION
-            }`}
-          >
-            <GitBranch className="w-3.5 h-3.5" />
-            <span className="@max-[285px]:sr-only">{t('支线')}</span>
-          </button>
           <button
             type="button"
             onClick={onOpenMemoryModal}
@@ -889,7 +879,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
           onFocus={() => setSlashDismissed(false)}
           value={inputText}
           onChange={(e) => {
-            applyDraftAction({ type: 'edit', text: e.target.value })
+            setDraftText(e.target.value)
             setSlashDismissed(false)
             setSlashCursor(0)
           }}

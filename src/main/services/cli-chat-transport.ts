@@ -374,9 +374,18 @@ export async function callCliChatCompletion(params: {
     let wasAborted = false
 
     let killTimer: ReturnType<typeof setTimeout> | null = null
+    let idleTimer: ReturnType<typeof setTimeout> | null = null
+    const idleTimeoutMs = params.timeoutMs ?? CLI_CHAT_TIMEOUT_MS
+
+    const clearIdleTimer = () => {
+      if (idleTimer) {
+        clearTimeout(idleTimer)
+        idleTimer = null
+      }
+    }
 
     const cleanup = () => {
-      clearTimeout(timer)
+      clearIdleTimer()
       if (killTimer) clearTimeout(killTimer)
       signal.removeEventListener('abort', onAbort)
     }
@@ -398,16 +407,22 @@ export async function callCliChatCompletion(params: {
       }
     }
 
+    const armIdleTimer = () => {
+      clearIdleTimer()
+      idleTimer = setTimeout(() => {
+        wasTimedOut = true
+        killChild()
+      }, idleTimeoutMs)
+      idleTimer.unref?.()
+    }
+
     const onAbort = () => {
       wasAborted = true
       killChild()
     }
     signal.addEventListener('abort', onAbort, { once: true })
 
-    const timer = setTimeout(() => {
-      wasTimedOut = true
-      killChild()
-    }, params.timeoutMs ?? CLI_CHAT_TIMEOUT_MS)
+    armIdleTimer()
 
     const streamGate = createCliStreamGate(params.onTextDelta)
     let lineRemainder = ''
@@ -436,6 +451,7 @@ export async function callCliChatCompletion(params: {
 
     child.stdout.setEncoding('utf8')
     child.stdout.on('data', (chunk: string) => {
+      if (chunk) armIdleTimer()
       if (stdoutBuf.length + chunk.length > MAX_STDOUT_BYTES) stdoutTruncated = true
       if (stdoutBuf.length < MAX_STDOUT_BYTES) {
         stdoutBuf += chunk.slice(0, MAX_STDOUT_BYTES - stdoutBuf.length)
@@ -457,6 +473,7 @@ export async function callCliChatCompletion(params: {
     })
     child.stderr.setEncoding('utf8')
     child.stderr.on('data', (chunk: string) => {
+      if (chunk) armIdleTimer()
       if (stderrBuf.length < MAX_STDERR_BYTES) {
         stderrBuf += chunk.slice(0, MAX_STDERR_BYTES - stderrBuf.length)
       }

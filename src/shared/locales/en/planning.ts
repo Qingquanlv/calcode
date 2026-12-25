@@ -579,6 +579,5 @@ export default {
   '以下是「{0}」本地快照梳理的待处理事项与阻塞点：': 'Here are the open items and blockers from the "{0}" local snapshot:',
   '请把以上提效改进建议落地到我接下来的工作流：先查看接下来日历安排与空档，结合当前并发度（峰值 {0}）与流效率（{1}），按这些方法帮我调整后续日历（例如拆小超长块、控制并行数、插入集中验收窗口、为冲突任务补前置依赖）；其中适合长期复用的协作规矩请单独列出，等我确认后再写入记忆。修改日历前先让我预览方案。':
     'Apply these efficiency improvements to my upcoming workflow: first inspect my upcoming calendar and free slots, then use recent peak concurrency ({0}) and flow efficiency ({1}) to reshape my schedule (e.g. split oversized blocks, cap concurrency, add batch review windows, and add prerequisites for conflicting tasks). List durable collaboration rules separately for my confirmation before saving to memory. Let me preview before modifying the calendar.',
-  '当前支线有未发送的内容。要放弃这些内容并切回主会话填入草稿吗？':
-    'The current side thread has unsent content. Discard it and switch to the main chat with this draft?'
+  '未找到该日程关联的子会话': 'No linked sub-session found for this event.'
 } as const

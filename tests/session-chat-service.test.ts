@@ -688,4 +688,93 @@ echo '{"type":"result","result":"Hello World"}'
       })
     )
   })
+
+  it('resets resume idle timer on streaming AGY CLI output with no total-duration cap, while killing silent hangs', async () => {
+    const fakeAgy = join(tempDir, 'fake-agy-idle.js')
+    writeFileSync(
+      fakeAgy,
+      [
+        '#!/usr/bin/env node',
+        'process.stdin.resume();',
+        'if (process.env.AGY_IDLE_MODE === "hang") {',
+        '  setTimeout(() => process.exit(0), 5000);',
+        '} else {',
+        '  let i = 1;',
+        '  const emit = () => {',
+        '    process.stdout.write(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "p" + i } }) + "\\n");',
+        '    i += 1;',
+        '    if (i <= 6) setTimeout(emit, 250);',
+        '    else {',
+        '      process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "done" } }) + "\\n");',
+        '      process.exit(0);',
+        '    }',
+        '  };',
+        '  emit();',
+        '}'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    chmodSync(fakeAgy, 0o755)
+    settingsStore.saveSettings({ agentCommands: { agy: fakeAgy } })
+
+    const runner = new DetachedCliRunner({
+      runsDir: join(tempDir, 'cli-runs-idle'),
+      nodeExecPath: process.execPath,
+      pollIntervalMs: 25
+    })
+
+    const prevMode = process.env.AGY_IDLE_MODE
+    try {
+      // 1. Active AGY CLI emitting every 250ms for ~1250ms (> 900ms idleTimeoutMs) finishes cleanly
+      process.env.AGY_IDLE_MODE = 'active'
+      const activeEvents: SessionChatStreamEvent[] = []
+      const activeService = new SessionChatService({
+        cache,
+        settingsStore,
+        detachedRunner: runner,
+        idleTimeoutMs: 900,
+        onStream: (ev) => activeEvents.push(ev)
+      })
+      expect(
+        activeService.sendMessage({
+          tool: 'agy',
+          sessionId: 'agy-active-long',
+          text: 'keep working',
+          cwd: tempDir
+        })
+      ).toEqual({ ok: true })
+      await activeService.waitForSendDone('agy', 'agy-active-long', 8_000)
+      expect(activeEvents.filter((e) => e.chunk).map((e) => e.chunk).join('')).toBe('p1p2p3p4p5p6')
+      expect(activeEvents.at(-1)).toEqual({ tool: 'agy', sessionId: 'agy-active-long', done: true })
+
+      // 2. Truly silent hung AGY CLI is terminated by the idle watchdog
+      process.env.AGY_IDLE_MODE = 'hang'
+      const hangEvents: SessionChatStreamEvent[] = []
+      const hangService = new SessionChatService({
+        cache,
+        settingsStore,
+        detachedRunner: runner,
+        idleTimeoutMs: 350,
+        onStream: (ev) => hangEvents.push(ev)
+      })
+      expect(
+        hangService.sendMessage({
+          tool: 'agy',
+          sessionId: 'agy-hang-silent',
+          text: 'stall',
+          cwd: tempDir
+        })
+      ).toEqual({ ok: true })
+      await hangService.waitForSendDone('agy', 'agy-hang-silent', 5_000)
+      expect(hangEvents.at(-1)).toMatchObject({
+        tool: 'agy',
+        sessionId: 'agy-hang-silent',
+        done: true,
+        error: expect.stringContaining('响应超时')
+      })
+    } finally {
+      if (prevMode === undefined) delete process.env.AGY_IDLE_MODE
+      else process.env.AGY_IDLE_MODE = prevMode
+    }
+  })
 })

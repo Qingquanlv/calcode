@@ -6,6 +6,7 @@ struct SpeechOutput: Encodable {
   let type: String
   let text: String?
   let code: String?
+  let detail: String?
 }
 
 func emit(_ payload: SpeechOutput) {
@@ -17,8 +18,8 @@ func emit(_ payload: SpeechOutput) {
   }
 }
 
-func failAndExit(_ code: String) -> Never {
-  emit(SpeechOutput(type: "error", text: nil, code: code))
+func failAndExit(_ code: String, detail: String? = nil) -> Never {
+  emit(SpeechOutput(type: "error", text: nil, code: code, detail: detail))
   exit(1)
 }
 
@@ -41,8 +42,14 @@ final class SpeechSession: @unchecked Sendable {
   private var latestText = ""
   private var stopping = false
   private var finished = false
+  private var readyEmitted = false
+  private var listenersInstalled = false
+  private var usingOnDevice = false
+  private var fellBackToServer = false
+  private var generation = 0
   private var sigTermSource: DispatchSourceSignal?
   private var sigIntSource: DispatchSourceSignal?
+  private var configObserver: NSObjectProtocol?
 
   func start(localeId: String) {
     requestPermissions { [weak self] errorCode in
@@ -102,41 +109,43 @@ final class SpeechSession: @unchecked Sendable {
     }
     self.recognizer = recognizer
 
+    installStopListeners()
+    installAudioConfigObserver()
+    startRecognitionTask(preferOnDevice: recognizer.supportsOnDeviceRecognition)
+  }
+
+  private func startRecognitionTask(preferOnDevice: Bool) {
+    guard let recognizer, !finished else { return }
+    generation += 1
+    let currentGen = generation
+
+    task?.cancel()
+    task = nil
+    request?.endAudio()
+    request = nil
+
     let req = SFSpeechAudioBufferRecognitionRequest()
     req.shouldReportPartialResults = true
     if #available(macOS 13.0, *) {
       req.addsPunctuation = true
     }
-    if recognizer.supportsOnDeviceRecognition {
+    if preferOnDevice && recognizer.supportsOnDeviceRecognition {
       req.requiresOnDeviceRecognition = true
+      usingOnDevice = true
+    } else {
+      req.requiresOnDeviceRecognition = false
+      usingOnDevice = false
     }
     self.request = req
 
-    let inputNode = audioEngine.inputNode
-    let format = inputNode.outputFormat(forBus: 0)
-    guard format.sampleRate > 0 && format.channelCount > 0 else {
+    if !startAudioCapture(for: req) {
       failAndExit("AUDIO_FAILED")
     }
-
-    inputNode.removeTap(onBus: 0)
-    inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak req] buffer, _ in
-      req?.append(buffer)
-    }
-
-    audioEngine.prepare()
-    do {
-      try audioEngine.start()
-    } catch {
-      inputNode.removeTap(onBus: 0)
-      failAndExit("AUDIO_FAILED")
-    }
-
-    installStopListeners()
 
     self.task = recognizer.recognitionTask(with: req) { [weak self] result, error in
       guard let self else { return }
       DispatchQueue.main.async {
-        if self.finished { return }
+        if self.finished || currentGen != self.generation { return }
         if let result {
           let text = result.bestTranscription.formattedString
           if !text.isEmpty {
@@ -147,25 +156,80 @@ final class SpeechSession: @unchecked Sendable {
             return
           }
           if !text.isEmpty {
-            emit(SpeechOutput(type: "partial", text: text, code: nil))
+            emit(SpeechOutput(type: "partial", text: text, code: nil, detail: nil))
           }
         }
-        if error != nil {
+        if let error {
           if self.stopping || !self.latestText.isEmpty {
             self.finishAndExit(finalText: self.latestText)
-          } else {
-            self.cleanupAudio()
-            self.finished = true
-            failAndExit("RECOGNITION_FAILED")
+            return
           }
+          let nsError = error as NSError
+          let isNoSpeech = nsError.domain == "kAFAssistantErrorDomain" && nsError.code == 1110
+          // macOS reports supportsOnDeviceRecognition = true even when offline assets are absent
+          // or fail to start; fall back once to Apple's online recognition before failing.
+          if self.usingOnDevice && !self.fellBackToServer && !isNoSpeech {
+            self.fellBackToServer = true
+            self.cleanupAudio()
+            self.startRecognitionTask(preferOnDevice: false)
+            return
+          }
+          self.cleanupAudio()
+          self.finished = true
+          failAndExit(isNoSpeech ? "NO_SPEECH" : "RECOGNITION_FAILED", detail: nsError.localizedDescription)
         }
       }
     }
 
-    emit(SpeechOutput(type: "ready", text: nil, code: nil))
+    if !readyEmitted {
+      readyEmitted = true
+      emit(SpeechOutput(type: "ready", text: nil, code: nil, detail: nil))
+    }
+  }
+
+  private func startAudioCapture(for req: SFSpeechAudioBufferRecognitionRequest) -> Bool {
+    cleanupAudio()
+    let inputNode = audioEngine.inputNode
+    audioEngine.prepare()
+    let outputFormat = inputNode.outputFormat(forBus: 0)
+    let inputFormat = inputNode.inputFormat(forBus: 0)
+    let validOutput = outputFormat.sampleRate > 0 && outputFormat.channelCount > 0
+    let validInput = inputFormat.sampleRate > 0 && inputFormat.channelCount > 0
+    guard validOutput || validInput else {
+      return false
+    }
+
+    // Passing nil format lets AVAudioEngine match the active hardware format automatically,
+    // avoiding NSException crashes on Bluetooth HFP or multi-channel audio devices.
+    inputNode.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak req] buffer, _ in
+      req?.append(buffer)
+    }
+
+    do {
+      try audioEngine.start()
+      return true
+    } catch {
+      inputNode.removeTap(onBus: 0)
+      return false
+    }
+  }
+
+  private func installAudioConfigObserver() {
+    guard configObserver == nil else { return }
+    configObserver = NotificationCenter.default.addObserver(
+      forName: .AVAudioEngineConfigurationChange,
+      object: audioEngine,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self, !self.stopping, !self.finished, let req = self.request else { return }
+      _ = self.startAudioCapture(for: req)
+    }
   }
 
   private func installStopListeners() {
+    guard !listenersInstalled else { return }
+    listenersInstalled = true
+
     signal(SIGTERM, SIG_IGN)
     signal(SIGINT, SIG_IGN)
 
@@ -217,9 +281,13 @@ final class SpeechSession: @unchecked Sendable {
   private func finishAndExit(finalText: String) {
     if finished { return }
     finished = true
+    if let observer = configObserver {
+      NotificationCenter.default.removeObserver(observer)
+      configObserver = nil
+    }
     cleanupAudio()
     task?.finish()
-    emit(SpeechOutput(type: "final", text: finalText, code: nil))
+    emit(SpeechOutput(type: "final", text: finalText, code: nil, detail: nil))
     exit(0)
   }
 }

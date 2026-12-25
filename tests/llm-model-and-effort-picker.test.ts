@@ -244,4 +244,66 @@ describe('LlmModelPickerPopover & LlmEffortPickerPopover', () => {
     })
     expect(document.querySelector('button[aria-haspopup="listbox"]')).toBeNull()
   })
+
+  it('portals model picker with fixed positioning and scrolls list directly without calling scrollIntoView on ancestors', async () => {
+    const LlmModelPickerPopover = await loadComponent('LlmModelPickerPopover')
+    const scrollIntoViewSpy = vi.fn()
+    const origScrollIntoView = window.HTMLElement.prototype.scrollIntoView
+    window.HTMLElement.prototype.scrollIntoView = scrollIntoViewSpy
+
+    try {
+      const host = document.createElement('div')
+      document.body.appendChild(host)
+      const localRoot = createRoot(host)
+      const onSelect = vi.fn()
+
+      await act(async () => {
+        localRoot.render(
+          createElement(LlmModelPickerPopover, {
+            providers: SAMPLE_PROVIDERS,
+            agentOptions: SAMPLE_AGENTS,
+            selectedProviderId: 'prov-ds',
+            selectedModel: 'deepseek-chat',
+            onSelect,
+            onAddProvider: vi.fn()
+          })
+        )
+      })
+
+      const trigger = host.querySelector('button[aria-expanded]') as HTMLButtonElement
+      await act(async () => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+
+      // Popover must be portaled into document.body (outside host) with position: fixed
+      expect(host.querySelector('[data-model-picker-popover]')).toBeNull()
+      const popover = document.body.querySelector('[data-model-picker-popover]') as HappyHtmlElement | null
+      expect(popover).toBeTruthy()
+      expect(popover?.style.position).toBe('fixed')
+
+      // Clicking a rail section jumps without calling Element.scrollIntoView()
+      const agyRailBtn = popover?.querySelector('button[title="AGY CLI · 本地 CLI"]') as HTMLButtonElement
+      expect(agyRailBtn).toBeTruthy()
+      await act(async () => {
+        agyRailBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      expect(scrollIntoViewSpy).not.toHaveBeenCalled()
+
+      // Selecting a model closes the popover and notifies parent
+      const row = [...(popover?.querySelectorAll('[data-model-index]') ?? [])].find((el) =>
+        el.textContent?.includes('gemini-4-neon')
+      ) as HappyHtmlElement
+      expect(row).toBeTruthy()
+      await act(async () => {
+        row.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      })
+      expect(onSelect).toHaveBeenCalledWith('agent:agy', 'gemini-4-neon')
+      expect(document.body.querySelector('[data-model-picker-popover]')).toBeNull()
+
+      act(() => localRoot.unmount())
+      host.remove()
+    } finally {
+      window.HTMLElement.prototype.scrollIntoView = origScrollIntoView
+    }
+  })
 })

@@ -233,7 +233,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
       ref={panelRef}
       data-assistant
       style={{ width, maxWidth, display: visible ? 'flex' : 'none' }}
-      className="shrink-0 h-full bg-canvas border-t border-l border-[#E2E4E8] flex-col relative select-none overflow-hidden"
+      className="shrink-0 h-full bg-canvas border-t border-l border-[#E2E4E8] flex-col relative select-none overflow-clip"
     >
       <div
         role="separator"
@@ -371,7 +371,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
       )}
 
       {/* Active Tab Content */}
-      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+      <div className="flex-1 min-h-0 flex flex-col overflow-clip">
         {openTaskTabs.map(row => (
           <SessionDetailDrawer
             key={JSON.stringify([row.rowId, row.tool, row.sessionId])}

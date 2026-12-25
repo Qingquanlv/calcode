@@ -6,6 +6,7 @@ import type {
   AttachedCalendarEventRef,
   BoardSnapshot,
   CachedSummary,
+  CalendarEventAutomation,
   CalendarEventItem,
   DashboardSubtaskRow,
   GanttRow,
@@ -66,6 +67,30 @@ interface ToastMessage {
 
 const SECTION_STORAGE_KEY = 'calcode.active-section'
 const SIDEBAR_COLLAPSED_KEY = 'calcode.sidebar-collapsed'
+
+interface CalendarSubsessionTarget extends CalendarJumpTarget {
+  sessionId: string | null
+  tool: string | null
+}
+
+function findCalendarSubsessionRow(
+  rows: readonly GanttRow[],
+  target: CalendarSubsessionTarget
+): GanttRow | null {
+  if (target.sessionId) {
+    const bySession = rows.find(
+      (row) => row.sessionId === target.sessionId && (!target.tool || row.tool === target.tool)
+    )
+    if (bySession) return bySession
+  }
+  const eventRows = rows.filter((row) =>
+    row.plannedBlocks.some((block) => block.eventId === target.eventId)
+  )
+  if (eventRows.length > 0) {
+    return eventRows.find((row) => Boolean(row.sessionId)) ?? eventRows[0]
+  }
+  return findCalendarJumpRow(rows, target) ?? null
+}
 
 // Keep about 880px for a seven-column week after the sidebar and assistant.
 function sidebarRoom(width: number) {
@@ -233,6 +258,7 @@ export function App() {
   const requestSeq = useRef(0)
   const dashboardTarget = useRef<DashboardSubtaskRow | null>(null)
   const calendarJumpTarget = useRef<CalendarJumpTarget | null>(null)
+  const calendarSessionTarget = useRef<CalendarSubsessionTarget | null>(null)
   const calendarFocusTarget = useCalendarStore((s) => s.focusTarget)
   const setCalendarFocusTarget = useCalendarStore((s) => s.setFocusTarget)
   const boardRevision = useBoardStore((s) => s.boardRevision)
@@ -306,6 +332,16 @@ export function App() {
         showToast(t('已切换到当天甘特图，未找到该日程对应的任务行'), 'info')
       }
     }
+    const calSessionTarget = calendarSessionTarget.current
+    if (calSessionTarget) {
+      calendarSessionTarget.current = null
+      const match = findCalendarSubsessionRow(snapshot.rows, calSessionTarget)
+      if (match) {
+        handleSelectRow(match)
+      } else {
+        showToast(t('未找到该日程关联的子会话'), 'info')
+      }
+    }
     const triageTargetRowId = triageJumpTarget.current
     if (triageTargetRowId) {
       triageJumpTarget.current = null
@@ -345,6 +381,7 @@ export function App() {
         if (seq === requestSeq.current) {
           dashboardTarget.current = null
           calendarJumpTarget.current = null
+          calendarSessionTarget.current = null
           triageJumpTarget.current = null
           const action = refresh ? t('刷新会话') : t('加载看板')
           const message = t('{0}失败：{1}', action, err instanceof Error ? err.message : String(err))
@@ -649,11 +686,10 @@ export function App() {
     closeSettings()
   }, [closeSettings])
   const handleSendDraftToMainChat = useCallback(
-    (text: string, options?: { ephemeral?: boolean }) => {
+    (text: string) => {
       const trimmed = text.trim()
       if (!trimmed) return
       storeInjectDraft(trimmed, {
-        ephemeral: options?.ephemeral ?? true,
         openMainChat: true
       })
       setAssistantOpen(true)
@@ -828,6 +864,29 @@ export function App() {
     [calendarAnchor, handleSelectSection, invalidateBoard, setAnchorDate, setPeriod]
   )
 
+  const handleOpenSubsessionFromCalendar = useCallback(
+    (event: CalendarEventItem, automation?: CalendarEventAutomation | null) => {
+      const target: CalendarSubsessionTarget = {
+        eventId: event.eventId,
+        sessionId: automation?.createdSessionId ?? null,
+        tool: automation?.agentTool ?? null,
+        title: event.title,
+        projectName: event.projectName,
+        startAt: event.startAt
+      }
+      const existing = findCalendarSubsessionRow(visibleRows.current, target)
+      if (existing) {
+        handleSelectRow(existing)
+        return
+      }
+      calendarSessionTarget.current = target
+      setPeriod('day')
+      setAnchorDate(event.startAt)
+      invalidateBoard()
+    },
+    [handleSelectRow, invalidateBoard, setAnchorDate, setPeriod]
+  )
+
   const handleJumpToTasksFromAutomation = (targetMs?: number) => {
     if (targetMs !== undefined && Number.isFinite(targetMs)) {
       setAnchorDate(targetMs)
@@ -953,6 +1012,7 @@ export function App() {
                 onAttachEventToChat={handleAttachEventToChat}
                 focusTarget={calendarFocusTarget}
                 onFocusTargetHandled={handleFocusTargetHandled}
+                onOpenSubsession={handleOpenSubsessionFromCalendar}
                 onJumpToGantt={handleJumpToGanttFromCalendar}
                 onOpenAutomationNewProject={handleOpenAutomationNewProject}
                 onBoardChanged={invalidateBoard}

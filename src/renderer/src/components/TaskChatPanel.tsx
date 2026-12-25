@@ -30,7 +30,7 @@ import {
   dequeueNextTurn,
   enqueueTurn,
   getThreadQueue,
-  getThreadQueueKey,
+  MAIN_QUEUE_KEY,
   MAX_QUEUED_TURNS_PER_THREAD,
   moveQueuedTurnUp,
   prependRecoveredTurn,
@@ -47,7 +47,6 @@ import {
 } from './TaskChatComposer'
 import {
   TaskChatEmptyState,
-  TaskChatHeader,
   TaskChatHistoryControls,
   TaskChatLiveStatus
 } from './TaskChatHeader'
@@ -98,11 +97,6 @@ const INITIAL_RENDERED_MESSAGES = 30
 const LOAD_MORE_STEP = 30
 export { STREAMDOWN_LINK_SAFETY, STREAMDOWN_REHYPE_PLUGINS, STREAMDOWN_REMEND_OPTIONS }
 
-/** Prompt before closing a side thread only when queued turns or staged images would be lost. */
-export function shouldConfirmExitEphemeralThread(queueCount: number, stagedImageCount: number): boolean {
-  return queueCount > 0 || stagedImageCount > 0
-}
-
 function isIgnoredOrchestratorReceipt(msg: TaskChatMessage): boolean {
   return Boolean(
     msg.triggerSource && /^\[Orchestrator\s*·\s*(?:ignore|stop)\]/i.test(msg.content.trim())
@@ -144,11 +138,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const [hasOlderInDb, setHasOlderInDb] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [showIgnoredReceipts, setShowIgnoredReceipts] = useState(false)
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(null)
-  const activeThreadIdRef = useRef<string | null>(null)
-  activeThreadIdRef.current = activeThreadId
   const composerRef = useRef<TaskChatComposerHandle | null>(null)
-  const [ephemeralMessages, setEphemeralMessages] = useState<TaskChatMessage[]>([])
   const [streamingText, setStreamingText] = useState('')
   const streamBufferRef = useRef<StreamDeltaBuffer | null>(null)
   const [renderLimit, setRenderLimit] = useState(INITIAL_RENDERED_MESSAGES)
@@ -161,7 +151,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const [sending, setSending] = useState(false)
   const { tip, beginTurn } = useChatGuide({
     tour: chatGuide, visible, provider: selectedProviderId, composer: composerRef, sending,
-    activeThread: activeThreadId, onOpenModel: onOpenSettings
+    onOpenModel: onOpenSettings
   })
   const [liveSkill, setLiveSkill] = useState<keyof typeof CHAT_SKILLS | null>(null)
   const [liveStage, setLiveStage] = useState<'compacting' | 'reading' | null>(null)
@@ -183,7 +173,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const activeSendKeyRef = useRef<string | null>(null)
   const sendingRef = useRef(false)
   sendingRef.current = sending
-  const dispatchQueuedTurnRef = useRef<(turn: QueuedChatTurn, threadKey: string, threadId: string | null) => void>(() => {})
+  const dispatchQueuedTurnRef = useRef<(turn: QueuedChatTurn) => void>(() => {})
   const executeSendTurnRef = useRef<(options: {
     overrideText?: string
     fromComposer?: boolean
@@ -193,8 +183,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       attachedEvents: AttachedCalendarEventRef[]
       attachedImages: TaskChatImageAttachment[]
     }
-    threadKey?: string
-    threadId?: string | null
   }) => Promise<void>>(async () => {})
   const handleEnqueueCurrentDraftRef = useRef<() => void>(() => {})
   const attachedRowsRef = useRef(attachedRows)
@@ -217,7 +205,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   activeSectionRef.current = activeSection
   const lastConsumedDraftNonceRef = useRef<number | null>(null)
 
-  const currentQueueKey = getThreadQueueKey(activeThreadId)
+  const currentQueueKey = MAIN_QUEUE_KEY
   const currentQueue = getThreadQueue(queues, currentQueueKey)
 
   const commitQueues = useCallback((nextMap: ChatQueuesMap) => {
@@ -233,7 +221,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     setLightboxImage,
     handleCloseLightbox,
     setStagedImagesForThread,
-    clearStagedImagesForThread,
     cleanupUnreferencedDraftImages,
     notifyImageError,
     handlePickImages,
@@ -241,7 +228,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     handleRemoveStagedImage,
     handleReadClipboardImages
   } = useTaskChatImages({
-    activeThreadIdRef,
     currentQueueKey,
     queuesRef,
     onToast,
@@ -253,140 +239,28 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   }, [])
 
   const getMainDraftText = useCallback(
-    () => (activeThreadIdRef.current ? '' : (composerRef.current?.getDraftText() ?? '')),
-    []
-  )
-  const getThreadDraftText = useCallback(
-    () => (activeThreadIdRef.current ? (composerRef.current?.getDraftText() ?? '') : ''),
+    () => composerRef.current?.getDraftText() ?? '',
     []
   )
 
-  const mainRecovery = useDraftRecovery(getMainDraftText, editDraft)
-  const threadRecovery = useDraftRecovery(getThreadDraftText, editDraft)
-  const { unsentMessages } = activeThreadId ? threadRecovery : mainRecovery
-  const { clearFailedDrafts: clearThreadFailures } = threadRecovery
-
-  const resetThread = useCallback(() => {
-    const prevId = activeThreadIdRef.current
-    if (prevId) {
-      const prevQueueKey = getThreadQueueKey(prevId)
-      const { map: nextQueues, removed: removedTurns } = clearThreadQueue(queuesRef.current, prevQueueKey)
-      const { removed: removedStaged, nextMap: nextStagedMap } = clearStagedImagesForThread(prevQueueKey)
-      if (removedTurns.length > 0) {
-        commitQueues(nextQueues)
-      }
-      cleanupUnreferencedDraftImages(
-        [...removedTurns.flatMap((item) => item.attachedImages), ...removedStaged],
-        nextQueues,
-        nextStagedMap
-      )
-      void window.api.discardTaskChatThread?.(prevId)
-      clearThreadFailures()
-    }
-    // Stopping dictation can still deliver a final transcript for the old draft.
-    composerRef.current?.stopVoiceDictation(true)
-    setEphemeralMessages([])
-    streamBufferRef.current?.reset()
-    setStreamingText('')
-    setError(null)
-  }, [clearStagedImagesForThread, clearThreadFailures, cleanupUnreferencedDraftImages, commitQueues])
-
-  const startEphemeralThread = useCallback((text = '') => {
-    if (sendingRef.current) return
-    resetThread()
-    const nextId = `ephemeral:${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-    activeThreadIdRef.current = nextId
-    setActiveThreadId(nextId)
-    composerRef.current?.startThread(nextId, text)
-  }, [resetThread])
-
-  const handleStartEphemeralThread = useCallback(() => {
-    startEphemeralThread()
-  }, [startEphemeralThread])
+  const { unsentMessages } = useDraftRecovery(getMainDraftText, editDraft)
 
   const handleDeepDiveInMainChat = useCallback((prefillText: string) => {
     composerRef.current?.appendDraft(prefillText)
     composerRef.current?.focusEnd()
   }, [])
 
-  const exitEphemeralThread = useCallback((takeaway?: string) => {
-    const prevId = activeThreadIdRef.current
-    if (!prevId || sendingRef.current) return
-    const prevQueueKey = getThreadQueueKey(prevId)
-    const pendingQueueCount = getThreadQueue(queuesRef.current, prevQueueKey).items.length
-    const pendingStagedCount = stagedImagesByThreadRef.current[prevQueueKey]?.length ?? 0
-    if (takeaway) {
-      if (!window.confirm(
-        t('将把支线最新回复（最多 1200 字）追加到主线草稿末尾，不会自动发送。支线草稿不会带回。确定结束支线吗？')
-      )) return
-    } else if (shouldConfirmExitEphemeralThread(pendingQueueCount, pendingStagedCount)) {
-      if (!window.confirm(
-        t('当前支线有待发送的图片或排队消息，结束支线将丢弃这些内容。确定结束吗？')
-      )) return
-    }
-    resetThread()
-    activeThreadIdRef.current = null
-    setActiveThreadId(null)
-    composerRef.current?.endThread(takeaway)
-  }, [resetThread])
-
-  const handleExitEphemeralThread = useCallback(() => {
-    exitEphemeralThread()
-  }, [exitEphemeralThread])
-
   useEffect(() => {
-    const needsThreadSwitch = Boolean(
-      draftInjection &&
-        (draftInjection.ephemeral || (draftInjection.ephemeral === false && activeThreadIdRef.current))
-    )
-    if (!draftInjection || !visible || (needsThreadSwitch && sending)) return
+    if (!draftInjection || !visible) return
     if (lastConsumedDraftNonceRef.current === draftInjection.nonce) return
     lastConsumedDraftNonceRef.current = draftInjection.nonce
     onDraftInjectionConsumed?.()
-    if (draftInjection.ephemeral) {
-      const threadId = activeThreadIdRef.current
-      const threadQueueKey = threadId ? getThreadQueueKey(threadId) : null
-      const hasUnsentThreadDraft = Boolean(
-        composerRef.current?.hasUnsentThreadText() ||
-        threadRecovery.unsentMessages.length ||
-        (threadQueueKey && getThreadQueue(queuesRef.current, threadQueueKey).items.length > 0) ||
-        (threadQueueKey && (stagedImagesByThreadRef.current[threadQueueKey]?.length ?? 0) > 0)
-      )
-      if (hasUnsentThreadDraft && !window.confirm(t('当前支线有未发送的内容。要放弃这些内容并开启新支线吗？'))) return
-      startEphemeralThread(draftInjection.text)
-      onToast?.(t('已将内容填入新支线草稿，尚未发送'), 'success')
-    } else if (draftInjection.ephemeral === false && activeThreadIdRef.current) {
-      const threadId = activeThreadIdRef.current
-      const threadQueueKey = getThreadQueueKey(threadId)
-      const hasUnsentThreadDraft = Boolean(
-        composerRef.current?.hasUnsentThreadText() ||
-        threadRecovery.unsentMessages.length ||
-        getThreadQueue(queuesRef.current, threadQueueKey).items.length > 0 ||
-        (stagedImagesByThreadRef.current[threadQueueKey]?.length ?? 0) > 0
-      )
-      if (
-        hasUnsentThreadDraft &&
-        !window.confirm(t('当前支线有未发送的内容。要放弃这些内容并切回主会话填入草稿吗？'))
-      ) {
-        return
-      }
-      resetThread()
-      activeThreadIdRef.current = null
-      setActiveThreadId(null)
-      composerRef.current?.endThread(draftInjection.text)
-      onToast?.(t('已将内容添加到草稿末尾，尚未发送'), 'success')
-    } else {
-      composerRef.current?.appendDraft(draftInjection.text)
-      onToast?.(t('已将内容添加到草稿末尾，尚未发送'), 'success')
-    }
+    composerRef.current?.appendDraft(draftInjection.text)
+    onToast?.(t('已将内容添加到草稿末尾，尚未发送'), 'success')
     composerRef.current?.focusEnd()
   }, [
     draftInjection,
     visible,
-    sending,
-    threadRecovery.unsentMessages.length,
-    startEphemeralThread,
-    resetThread,
     onDraftInjectionConsumed,
     onToast
   ])
@@ -507,17 +381,15 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   }, [])
 
   const handleLoadOlderMessages = useCallback(async () => {
-    const poolLength = activeThreadIdRef.current
-      ? ephemeralMessages.length
-      : showIgnoredReceipts
-        ? messages.length
-        : messages.filter((m) => !isIgnoredOrchestratorReceipt(m)).length
+    const poolLength = showIgnoredReceipts
+      ? messages.length
+      : messages.filter((m) => !isIgnoredOrchestratorReceipt(m)).length
     const currentlyHidden = Math.max(0, poolLength - renderLimit)
     if (currentlyHidden > 0) {
       setRenderLimit((prev) => prev + LOAD_MORE_STEP)
       return
     }
-    if (activeThreadIdRef.current || !hasOlderInDb || loadingOlder || messages.length === 0) return
+    if (!hasOlderInDb || loadingOlder || messages.length === 0) return
     const oldestId = findOldestPersistedMessageId(messages)
     if (!oldestId) return
     const request = historyRequest.current
@@ -544,7 +416,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     } finally {
       setLoadingOlder(false)
     }
-  }, [ephemeralMessages.length, hasOlderInDb, loadingOlder, messages, renderLimit, showIgnoredReceipts])
+  }, [hasOlderInDb, loadingOlder, messages, renderLimit, showIgnoredReceipts])
 
   const settingsRevision = useSettingsStore((s) => s.settingsRevision)
 
@@ -621,7 +493,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     })
     streamBufferRef.current = streamBuffer
     const unsub = window.api.onTaskChatProgress?.((ev: TaskChatProgressEvent) => {
-      if ((ev.threadId ?? null) !== activeThreadIdRef.current) return
+      if (ev.threadId) return
       if (ev.kind === 'skill_selected') {
         setLiveSkill(ev.skill && ev.skill !== 'general' ? ev.skill : null)
       } else if (ev.kind === 'compacting') {
@@ -671,8 +543,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       attachedEvents: AttachedCalendarEventRef[]
       attachedImages: TaskChatImageAttachment[]
     }
-    threadKey?: string
-    threadId?: string | null
   }) => {
     const fromComposer = options.fromComposer ?? (options.snapshot === undefined && options.overrideText === undefined)
     if (fromComposer) {
@@ -684,8 +554,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     const text = rawText.trim()
     const control = parseChatControl(text)
     const isImmediateControl = control === 'new' || control === 'compact' || control === 'context'
-    const currentThreadId = options.threadId !== undefined ? options.threadId : activeThreadIdRef.current
-    const threadKey = options.threadKey ?? getThreadQueueKey(currentThreadId)
+    const threadKey = MAIN_QUEUE_KEY
     const turnRows = options.snapshot
       ? [...options.snapshot.attachedRows]
       : (isImmediateControl ? [] : [...attachedRowsRef.current])
@@ -750,21 +619,16 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       id: optimisticId,
       role: 'user',
       content: text,
-      threadId: currentThreadId ?? undefined,
       model,
       attachedRowIds: currentAttachedIds.length > 0 ? currentAttachedIds : undefined,
       attachedEvents: currentAttachedEvents,
       attachedImages: currentAttachedImages,
       createdAt: Date.now()
     }
-    if (currentThreadId) {
-      setEphemeralMessages((prev) => [...prev, optimisticUser])
-    } else {
-      setMessages((prev) => [...prev, optimisticUser])
-    }
+    setMessages((prev) => [...prev, optimisticUser])
 
     let shouldAutoDispatchNext = false
-    const guideTurn = fromComposer && !currentThreadId ? beginTurn(text) : null
+    const guideTurn = fromComposer ? beginTurn(text) : null
     try {
       const res = await window.api.sendTaskChatMessage({
         text,
@@ -778,24 +642,15 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         attachedRowRefs: currentAttachedRowRefs,
         attachedEvents: currentAttachedEvents,
         attachedImages: ipcAttachedImages,
-        activeSection: activeSectionRef.current,
-        threadId: currentThreadId ?? undefined
+        activeSection: activeSectionRef.current
       })
       const wasManualStop = manualStopRequestedRef.current
-      if (currentThreadId) {
-        setEphemeralMessages((prev) => [
-          ...prev.filter(m => m.id !== optimisticId && m.id !== res.userMessage.id && m.id !== res.assistantMessage.id),
-          res.userMessage,
-          res.assistantMessage
-        ])
-      } else {
-        historyRequest.current++
-        setMessages((prev) => [
-          ...prev.filter(m => m.id !== optimisticId && m.id !== res.userMessage.id && m.id !== res.assistantMessage.id),
-          res.userMessage,
-          res.assistantMessage
-        ])
-      }
+      historyRequest.current++
+      setMessages((prev) => [
+        ...prev.filter(m => m.id !== optimisticId && m.id !== res.userMessage.id && m.id !== res.assistantMessage.id),
+        res.userMessage,
+        res.assistantMessage
+      ])
       const touchedAutomation = Boolean(
         (res.createdCalendarEventIds && res.createdCalendarEventIds.length > 0) ||
           res.assistantMessage.toolTrace?.some(
@@ -821,19 +676,14 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         shouldAutoDispatchNext = true
       }
     } catch (err) {
-      if (currentThreadId) {
-        setEphemeralMessages((prev) => prev.filter((m) => m.id !== optimisticId))
-      } else {
-        setMessages((prev) => prev.filter((m) => m.id !== optimisticId))
-      }
-      const isSameThread = activeThreadIdRef.current === currentThreadId
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId))
       const composerIsEmpty =
         !(composerRef.current?.getDraftText()) &&
         (stagedImagesByThreadRef.current[threadKey]?.length ?? 0) === 0 &&
         attachedRowsRef.current.length === 0 &&
         attachedEventsRef.current.length === 0
       const queueIsEmpty = getThreadQueue(queuesRef.current, threadKey).items.length === 0
-      if (isSameThread && composerIsEmpty && queueIsEmpty) {
+      if (composerIsEmpty && queueIsEmpty) {
         if (text) editDraft(text)
         if (turnImages.length > 0) setStagedImagesForThread(threadKey, turnImages)
         if (turnRows.length > 0 || turnEvents.length > 0) {
@@ -867,7 +717,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       setStreamingText('')
       refreshMemoryStatus()
 
-      if (shouldAutoDispatchNext && getThreadQueueKey(activeThreadIdRef.current) === threadKey) {
+      if (shouldAutoDispatchNext) {
         const latestQueue = getThreadQueue(queuesRef.current, threadKey)
         if (!latestQueue.paused && latestQueue.items.length > 0) {
           if (!selectedProviderIdRef.current) {
@@ -877,7 +727,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
             const { map: nextMap, next } = dequeueNextTurn(queuesRef.current, threadKey)
             if (next) {
               commitQueues(nextMap)
-              dispatchQueuedTurnRef.current(next, threadKey, currentThreadId)
+              dispatchQueuedTurnRef.current(next)
             }
           }
         }
@@ -885,7 +735,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     }
   }
 
-  dispatchQueuedTurnRef.current = (turn, threadKey, threadId) => {
+  dispatchQueuedTurnRef.current = (turn) => {
     void executeSendTurn({
       snapshot: {
         text: turn.text,
@@ -893,9 +743,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         attachedEvents: turn.attachedEvents,
         attachedImages: turn.attachedImages
       },
-      fromComposer: false,
-      threadKey,
-      threadId
+      fromComposer: false
     })
   }
 
@@ -911,7 +759,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
 
   const handleEnqueueCurrentDraft = () => {
     composerRef.current?.stopVoiceDictation(true)
-    const key = getThreadQueueKey(activeThreadIdRef.current)
+    const key = MAIN_QUEUE_KEY
     const text = (composerRef.current?.getDraftText() ?? '').trim()
     const currentImages = stagedImagesByThreadRef.current[key] ?? []
     if (!text && currentImages.length === 0) return
@@ -953,7 +801,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
 
   const handleResumeQueue = useCallback(() => {
     if (sendingRef.current) return
-    const key = getThreadQueueKey(activeThreadIdRef.current)
+    const key = MAIN_QUEUE_KEY
     const queue = getThreadQueue(queuesRef.current, key)
     if (queue.items.length === 0) {
       commitQueues(setThreadQueuePaused(queuesRef.current, key, false))
@@ -966,7 +814,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     const unpaused = setThreadQueuePaused(queuesRef.current, key, false)
     const { map: nextMap, next } = dequeueNextTurn(unpaused, key)
     commitQueues(nextMap)
-    if (next) dispatchQueuedTurnRef.current(next, key, activeThreadIdRef.current)
+    if (next) dispatchQueuedTurnRef.current(next)
   }, [commitQueues, onOpenSettings])
 
   const handleSendQueuedNow = useCallback((id: string) => {
@@ -975,20 +823,19 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       onOpenSettings()
       return
     }
-    const key = getThreadQueueKey(activeThreadIdRef.current)
+    const key = MAIN_QUEUE_KEY
     const { map: nextMap, taken } = takeQueuedTurnById(queuesRef.current, key, id)
     if (!taken) return
     commitQueues(nextMap)
-    dispatchQueuedTurnRef.current(taken, key, activeThreadIdRef.current)
+    dispatchQueuedTurnRef.current(taken)
   }, [commitQueues, onOpenSettings])
 
   const handleMoveQueuedUp = useCallback((id: string) => {
-    const key = getThreadQueueKey(activeThreadIdRef.current)
-    commitQueues(moveQueuedTurnUp(queuesRef.current, key, id))
+    commitQueues(moveQueuedTurnUp(queuesRef.current, MAIN_QUEUE_KEY, id))
   }, [commitQueues])
 
   const handleEditQueued = useCallback((id: string) => {
-    const key = getThreadQueueKey(activeThreadIdRef.current)
+    const key = MAIN_QUEUE_KEY
     const previousStaged = stagedImagesByThreadRef.current[key] ?? []
     const composerHasUnsent = Boolean(
       (composerRef.current?.getDraftText() ?? '').trim() ||
@@ -1009,7 +856,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   }, [cleanupUnreferencedDraftImages, commitQueues, editDraft, onRestoreChatAttachments, setStagedImagesForThread])
 
   const handleRemoveQueued = useCallback((id: string) => {
-    const key = getThreadQueueKey(activeThreadIdRef.current)
+    const key = MAIN_QUEUE_KEY
     const { map: nextMap, removed } = removeQueuedTurn(queuesRef.current, key, id)
     if (!removed) return
     commitQueues(nextMap)
@@ -1017,7 +864,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   }, [cleanupUnreferencedDraftImages, commitQueues])
 
   const handleClearQueue = useCallback(() => {
-    const key = getThreadQueueKey(activeThreadIdRef.current)
+    const key = MAIN_QUEUE_KEY
     const current = getThreadQueue(queuesRef.current, key)
     if (current.items.length === 0) return
     if (current.items.length > 1 && !window.confirm(t('确定清空当前 {0} 条排队消息吗？', current.items.length))) {
@@ -1033,7 +880,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   }, [cleanupUnreferencedDraftImages, commitQueues])
 
   const handleCancel = useCallback(async () => {
-    const targetKey = activeSendKeyRef.current ?? getThreadQueueKey(activeThreadIdRef.current)
+    const targetKey = activeSendKeyRef.current ?? MAIN_QUEUE_KEY
     manualStopRequestedRef.current = true
     if (getThreadQueue(queuesRef.current, targetKey).items.length > 0) {
       commitQueues(setThreadQueuePaused(queuesRef.current, targetKey, true))
@@ -1058,7 +905,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       if (res.message) {
         historyRequest.current++
         setMessages((prev) => prev.map((m) => (m.id === messageId ? res.message! : m)))
-        setEphemeralMessages((prev) => prev.map((m) => (m.id === messageId ? res.message! : m)))
       }
       if (!res.ok && res.error) {
         setError(t('撤销失败：{0}', res.error))
@@ -1082,14 +928,13 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   }, [])
 
   const ignoredReceiptCount = useMemo(
-    () => (activeThreadId ? 0 : messages.filter(isIgnoredOrchestratorReceipt).length),
-    [activeThreadId, messages]
+    () => messages.filter(isIgnoredOrchestratorReceipt).length,
+    [messages]
   )
   const activeMessagePool = useMemo(() => {
-    if (activeThreadId) return ephemeralMessages
     if (showIgnoredReceipts) return messages
     return messages.filter((m) => !isIgnoredOrchestratorReceipt(m))
-  }, [activeThreadId, ephemeralMessages, messages, showIgnoredReceipts])
+  }, [messages, showIgnoredReceipts])
 
   const hiddenMessageCount = Math.max(0, activeMessagePool.length - renderLimit)
   const renderedMessages = useMemo(
@@ -1133,28 +978,15 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const handleToggleIgnoredReceipts = useCallback(() => {
     setShowIgnoredReceipts((prev) => !prev)
   }, [])
-  const latestEphemeralAssistant = useMemo(
-    () =>
-      activeThreadId
-        ? [...ephemeralMessages].reverse().find((m) => m.role === 'assistant' && m.content.trim())
-        : undefined,
-    [activeThreadId, ephemeralMessages]
-  )
   const isSectionHidden = tabHidden ?? !visible
 
   return (
-    <section className={!isSectionHidden ? 'flex-1 min-h-0 w-full bg-white flex flex-col relative select-none overflow-hidden' : 'hidden'}>
-      {TaskChatHeader({
-        activeThreadId,
-        latestEphemeralAssistant,
-        sending,
-        onExitEphemeralThread: exitEphemeralThread
-      })}
+    <section className={!isSectionHidden ? 'flex-1 min-h-0 w-full bg-white flex flex-col relative select-none overflow-clip' : 'hidden'}>
       {/* Chat Messages */}
       <ChatHistory
         active={visible}
         sending={sending}
-        scrollContextKey={activeThreadId ?? 'main'}
+        scrollContextKey="main"
         prependAnchorKey={renderedMessages[0]?.id}
         tailAnchorKey={renderedMessages[renderedMessages.length - 1]?.id}
         className="px-3.5 py-4 space-y-4 text-[14px] leading-[1.6]"
@@ -1164,7 +996,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         ) : (
           <>
             <TaskChatHistoryControls
-              activeThreadId={activeThreadId}
               hasOlderInDb={hasOlderInDb}
               hiddenMessageCount={hiddenMessageCount}
               ignoredReceiptCount={ignoredReceiptCount}
@@ -1176,7 +1007,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
             />
             {renderedMessages.map((msg) => (
               <div key={msg.id} className="space-y-3">
-                {!activeThreadId && segmentBreakMessageIds.has(msg.id) && (
+                {segmentBreakMessageIds.has(msg.id) && (
                   <div className="flex items-center gap-2 py-1 text-[11.5px] text-[#8F959E]">
                     <div className="h-px flex-1 bg-[#EBEDF0]" />
                     <span>{t('新上下文段 · 已同步最新记忆与交接摘要')}</span>
@@ -1251,7 +1082,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           visible={visible}
           tabHidden={tabHidden}
           sending={sending}
-          activeThreadId={activeThreadId}
           rows={rows}
           attachedRows={attachedRows}
           attachedEvents={attachedEvents}
@@ -1271,8 +1101,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           onSendComposer={handleSendComposer}
           onEnqueueComposer={handleEnqueueComposer}
           onCancel={handleCancelComposer}
-          onStartEphemeralThread={handleStartEphemeralThread}
-          onExitEphemeralThread={handleExitEphemeralThread}
           onOpenMemoryModal={openMemoryModal}
           onPickImages={handlePickImages}
           onIngestFiles={ingestImageFiles}
