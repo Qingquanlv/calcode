@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
-  AlertTriangle,
   ChevronRight,
   CirclePause,
   FolderGit2,
@@ -21,13 +20,11 @@ import type {
   GithubTriggerBinding,
   GithubTriggerBindingInput,
   GithubTriggerEvent,
-  ProjectDeliveryMode,
   ProjectRecord,
   SaveProjectWorkflowInput
 } from '../../../shared/types'
 import {
   deliveryModeLabel,
-  deliveryModeRequiresWorktree,
   formatProjectRemoteBadge,
   workflowDisplayName,
   workflowEventBadges,
@@ -43,7 +40,6 @@ import { WorkflowDetails } from './WorkflowDetails'
 import type { AutomationActions, AutomationToast } from './useAutomation'
 
 const MAX_RECENT_TRIGGER_LOGS = 10
-const DELIVERY_MODES: ReadonlyArray<ProjectDeliveryMode> = ['local_only', 'push', 'create_pr']
 const EVENT_FILTER_KEYS: ReadonlyArray<Exclude<WorkflowEventFilter, 'all'>> = [
   'issue',
   'pr_mr',
@@ -266,7 +262,7 @@ function ProjectWorkflows({ project, workflows, bindings, events, executions, no
       : manualExecutionsForProject(project, executions, nowMs).recent.length
     const description = binding
       ? [providerName(binding), name !== repositoryLabel(binding) && repositoryLabel(binding), ...workflowEventBadges(binding)].filter(Boolean).join(' · ')
-      : deliveryModeLabel(project.deliveryMode)
+      : [deliveryModeLabel('local_only'), project.preRunPrompt?.trim() && t('含执行前补充 Prompt')].filter(Boolean).join(' · ')
     return (
       <button
         key={id}
@@ -373,7 +369,6 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
   const [savingNewProject, setSavingNewProject] = useState(false)
 
   const [manualPromptDraft, setManualPromptDraft] = useState('')
-  const [manualDeliveryDraft, setManualDeliveryDraft] = useState<ProjectDeliveryMode>('local_only')
 
   useEffect(() => {
     if (!openNewProjectRequest) return
@@ -474,7 +469,6 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
   useEffect(() => {
     if (view?.kind === 'flow' && view.flowId === 'manual' && view.editing && selectedManualProject) {
       setManualPromptDraft(selectedManualProject.preRunPrompt ?? '')
-      setManualDeliveryDraft(selectedManualProject.deliveryMode ?? 'local_only')
     }
   }, [
     view?.kind,
@@ -592,7 +586,7 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
     const ok = await onSaveProjectWorkflow({
       projectId: project.id,
       preRunPrompt: manualPromptDraft.trim() || null,
-      deliveryMode: manualDeliveryDraft
+      deliveryMode: 'local_only'
     })
     if (ok) {
       setView({ kind: 'flow', projectId: project.id, flowId: 'manual', editing: false })
@@ -887,8 +881,6 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
         if (!project) return null
         const savingManual = pendingActions.has(`save-project:${project.id}`)
         const manualRuns = manualExecutionsForProject(project, executions, nowMs)
-        const requiresWorktree = deliveryModeRequiresWorktree(manualDeliveryDraft)
-        const missingPrTarget = manualDeliveryDraft === 'create_pr' && !project.remoteSource
 
         if (view.editing) {
           return (
@@ -938,41 +930,6 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
                       className="w-full px-3.5 py-2.5 bg-white border border-[#DEE0E3] rounded-xl text-[13px] text-[#1F2329] leading-relaxed outline-none focus:border-[#245BDB] resize-y"
                     />
                   </label>
-
-                  <div className="space-y-2">
-                    <span className="block font-medium text-[#4E5969]">{t('交付')}</span>
-                    <div className="inline-flex flex-wrap items-center gap-1 rounded-xl border border-[#E5E7EB] bg-[#F5F6F7] p-1">
-                      {DELIVERY_MODES.map((mode) => {
-                        const selected = manualDeliveryDraft === mode
-                        return (
-                          <button
-                            key={mode}
-                            type="button"
-                            aria-pressed={selected}
-                            onClick={() => setManualDeliveryDraft(mode)}
-                            className={`h-[30px] px-3.5 rounded-lg text-xs transition-colors cursor-pointer ${
-                              selected
-                                ? 'bg-white text-[#245BDB] font-semibold shadow-2xs'
-                                : 'text-[#646A73] hover:text-[#1F2329]'
-                            }`}
-                          >
-                            {deliveryModeLabel(mode)}
-                          </button>
-                        )
-                      })}
-                    </div>
-                    {requiresWorktree && (
-                      <p className="text-xs text-[#8F959E]">
-                        {t('开启自动推送或创建 PR/MR 后，该来源的新建任务将强制使用独立 Git Worktree，失败时停下等待人工处理。')}
-                      </p>
-                    )}
-                    {missingPrTarget && (
-                      <p className="inline-flex items-center gap-1.5 text-xs text-[#B45309]">
-                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                        <span>{t('未检测到 GitHub/GitLab origin 远端，创建 PR/MR 前请先配置 origin 或绑定外部仓库。')}</span>
-                      </p>
-                    )}
-                  </div>
                 </div>
               </div>
             </div>

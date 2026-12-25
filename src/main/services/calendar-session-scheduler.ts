@@ -415,7 +415,10 @@ export class CalendarSessionScheduler {
     this.stopped = false
     const interval = this.deps.tickIntervalMs ?? DEFAULT_TICK_INTERVAL_MS
     this.timer = setInterval(() => {
-      void this.tick()
+      void this.tick().catch((err) => {
+        if (this.stopped || this.deps.cache.isClosed) return
+        console.error('[calcode] CalendarSessionScheduler.tick failed:', err)
+      })
     }, interval)
     this.timer.unref?.()
     this.requestTick(2_000)
@@ -423,11 +426,14 @@ export class CalendarSessionScheduler {
 
   /** Multiple saves in a burst share one check. A save can advance the startup check. */
   requestTick(delayMs = 300): void {
-    if (this.stopped) return
+    if (this.stopped || this.deps.cache.isClosed) return
     if (this.pendingCheck) clearTimeout(this.pendingCheck)
     this.pendingCheck = setTimeout(() => {
       this.pendingCheck = null
-      void this.tick()
+      void this.tick().catch((err) => {
+        if (this.stopped || this.deps.cache.isClosed) return
+        console.error('[calcode] CalendarSessionScheduler.tick failed:', err)
+      })
     }, delayMs)
     this.pendingCheck.unref?.()
   }
@@ -504,7 +510,7 @@ export class CalendarSessionScheduler {
 
   /** Reserve all available slots synchronously before awaiting any CLI startup. */
   async tick(): Promise<void> {
-    if (this.stopped) return
+    if (this.stopped || this.deps.cache.isClosed) return
     const automations = this.deps.cache.listCalendarAutomations()
     const candidates = automations.filter(
       (a) =>

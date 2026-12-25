@@ -606,8 +606,15 @@ export class AppCacheDb {
     return this.reviewReportRepo.listReviewReports(input)
   }
 
+  private closed = false
+
+  get isClosed(): boolean {
+    return this.closed
+  }
+
   /** Closes the underlying SQLite database connection. */
   close(): void {
+    this.closed = true
     this.db.close()
   }
 }

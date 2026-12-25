@@ -58,6 +58,15 @@ describe('macOS deployment target', () => {
     const target = builder.config.mac?.minimumSystemVersion
     expect(target).toBe('14.0')
     expect(builder.config.afterPack).toBe(hook)
+    const files = Array.isArray(builder.config.files)
+      ? builder.config.files
+      : builder.config.files
+        ? [builder.config.files]
+        : []
+    const filters = files.flatMap(entry =>
+      typeof entry === 'string' ? [entry] : entry.filter ?? []
+    )
+    expect(filters).toContain('!node_modules/**/*')
 
     const script = readFileSync(join(root, 'scripts/build-calendar-helper.sh'), 'utf8')
     const targets = [...script.matchAll(/-target\s+arm64-apple-macosx([\d.]+)/g)]
