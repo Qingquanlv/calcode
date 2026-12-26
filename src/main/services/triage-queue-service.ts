@@ -2,6 +2,7 @@ import { getLocale, t } from '../../shared/i18n'
 import { SESSION_STATUS_LABELS } from '../../shared/session-status'
 import { isSubtaskClosed } from '../../shared/calendar-events'
 import {
+  canDirectReplyToSession,
   isAgentLauncherTool,
   parseAgentProviderId,
   sessionKey,
@@ -570,7 +571,14 @@ export class TriageQueueService {
 
       const itemState = stateByKey.get(key) ?? null
       const lastMessageTs = this.effectiveRowLastMessageTs(row, openAuto, pendingCommentsByEventId)
-      const canDirectReply = isAgentLauncherTool(row.tool)
+      const canDirectReply = canDirectReplyToSession(
+        row.tool,
+        Boolean(
+          matchedAuto &&
+            matchedAuto.agentTool === row.tool &&
+            matchedAuto.createdSessionId === row.sessionId
+        )
+      )
       const errorIsStale =
         Boolean(itemState?.lastReplyError) &&
         lastMessageTs > 0 &&
@@ -688,7 +696,7 @@ export class TriageQueueService {
         auto.updatedAt,
         this.getLatestPendingCommentTs(auto.eventId, pendingCommentsByEventId)
       )
-      const canDirectReply = hasSession ? isAgentLauncherTool(tool as ToolType) : false
+      const canDirectReply = hasSession ? canDirectReplyToSession(tool as ToolType, true) : false
       const errorIsStale =
         Boolean(itemState?.lastReplyError) &&
         lastMessageTs > 0 &&

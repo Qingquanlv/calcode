@@ -2,7 +2,7 @@ import { execFile, type ChildProcess } from 'node:child_process'
 import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { DEFAULT_CLI_BY_TOOL, executableName, isAgentLauncherTool, TOOL_ORDER } from '../../shared/agents'
+import { DEFAULT_CLI_BY_TOOL, executableName, supportsCli, TOOL_ORDER } from '../../shared/agents'
 import type { AgentStatusInfo, ToolType } from '../../shared/types'
 import type { SettingsStore } from './settings-store'
 
@@ -202,7 +202,7 @@ export async function getAgentStatuses(
   const settings = settingsStore.getAgentSettings()
   return Promise.all(
     TOOL_LIST.map(async (tool) => {
-      const hasCli = isAgentLauncherTool(tool)
+      const hasCli = supportsCli(tool)
       const defaultCommand = DEFAULT_CLI_BY_TOOL[tool]
       const savedCommand = hasCli ? (settings.agentCommands?.[tool] ?? '') : ''
       const customCommand = hasCli && typeof commands?.[tool] === 'string' ? commands[tool].trim() : savedCommand

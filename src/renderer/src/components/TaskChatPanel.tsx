@@ -1,5 +1,5 @@
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../../shared/i18n'
-import { AGENT_DEFAULT_MODEL_ID, parseAgentProviderId, toAgentProviderId } from '../../../shared/agents'
+import { AGENT_DEFAULT_MODEL_ID, parseAgentProviderId, supportsCli, toAgentProviderId, type CliAgentTool } from '../../../shared/agents'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { parseChatControl, type CHAT_SKILLS } from '../../../shared/chat-commands'
 import { ChatHistory, useDraftRecovery } from './ChatHistory'
@@ -320,7 +320,10 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         return
       }
 
-      const firstAgent = agents?.find((a) => a.enabled && a.detected)
+      const firstAgent = agents?.find(
+        (a): a is AgentLaunchOption & { tool: CliAgentTool } =>
+          a.enabled && a.detected && supportsCli(a.tool)
+      )
       if (firstAgent) {
         const resolvedModel = firstAgent.defaultModel || firstAgent.models[0] || AGENT_DEFAULT_MODEL_ID
         setSelectedProviderId(toAgentProviderId(firstAgent.tool))

@@ -2,7 +2,7 @@ import { ConnectionTest } from './ConnectionTest'
 import type { Dispatch, SetStateAction } from 'react'
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
 import { t } from '../../../../shared/i18n'
-import { isAgentLauncherTool, supportsDesktopApp } from '../../../../shared/agents'
+import { supportsCli, supportsDesktopApp } from '../../../../shared/agents'
 import type { AgentInteractionMode, AgentStatusInfo, ToolType } from '../../../../shared/types'
 import { TOOL_META } from '../../utils/ui-tokens'
 
@@ -69,7 +69,7 @@ export function AgentsSettingsSection({
         {agentStatuses.map((agent) => {
           const meta = TOOL_META[agent.tool]
           const enabled = enabledAgents[agent.tool] !== false
-          const hasCli = isAgentLauncherTool(agent.tool)
+          const hasCli = supportsCli(agent.tool)
           const hasDesktop = supportsDesktopApp(agent.tool)
           const mode: AgentInteractionMode = !hasCli
             ? 'chat'
@@ -123,7 +123,7 @@ export function AgentsSettingsSection({
                     </div>
                     <div className="text-[11px] text-text-secondary font-mono truncate mt-0.5">
                       {!hasCli
-                        ? t('仅支持扫描与跳转桌面端会话')
+                        ? t('通过官方 Sidecar 桥接在桌面端创建会话（首次需在 Automations 启用）')
                         : `${pendingCheck ? command || agent.defaultCommand : agent.resolvedPath || agent.customCommand || agent.defaultCommand}${!pendingCheck && agent.version ? ` · ${agent.version}` : ''}`}
                     </div>
                   </div>

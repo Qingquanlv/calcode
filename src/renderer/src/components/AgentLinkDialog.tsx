@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, Loader2, RefreshCw, Terminal, X } from 'lucide-react'
 import {
-  isAgentLauncherTool, parseAgentProviderId, TOOL_LABELS
+  parseAgentProviderId, supportsCli, TOOL_LABELS
 } from '../../../shared/agents'
 import { t } from '../../../shared/i18n'
 import type { AgentLogin, LocalAgent } from '../../../shared/onboarding'
@@ -82,7 +82,7 @@ export function AgentLinkDialog({ replay, onContinue, onSkip, onOpenSettings }: 
     setSaving(true)
     try {
       await useSettingsStore.getState().saveSettings(
-        linkPatch(settings, checked, primary && isAgentLauncherTool(primary) ? primary : undefined, agents.map(row => row.tool))
+        linkPatch(settings, checked, primary && supportsCli(primary) ? primary : undefined, agents.map(row => row.tool))
       )
       onContinue()
     } catch {

@@ -1427,6 +1427,11 @@ export function CalendarEventModal({
                 <span>{hasLaunchedAgent(initialAutomation) ? t('启动会话的智能体') : t('智能体（可选）')}</span>
               </label>
               {agentLauncherPickerElement}
+              {agentSelection.agentTool === 'antigravity' && (
+                <p className="text-[11px] text-[#646A73] leading-relaxed pt-0.5">
+                  {t('首次在该项目使用 AGY Client 时，请先在 AGY Client「Automations」中启用一次对应的 CalCode 桥接项。')}
+                </p>
+              )}
             </div>
 
             {/* Two checkboxes (Screenshot 4) */}

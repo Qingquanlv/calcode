@@ -705,12 +705,13 @@ export function initSchema(
       DROP INDEX IF EXISTS idx_calendar_automation_task;
       CREATE INDEX IF NOT EXISTS idx_calendar_automation_pr
         ON calendar_event_automation(pr_repo, pr_number) WHERE pr_number IS NOT NULL;
-
-      -- Smooth migration from unified antigravity CLI launcher records to dedicated agy CLI tool.
-      UPDATE calendar_event_automation SET agent_tool = 'agy' WHERE agent_tool = 'antigravity';
-      UPDATE github_trigger_bindings SET agent_tool = 'agy' WHERE agent_tool = 'antigravity';
     `)
   if (!bindings.some((c) => c.name === 'legacy_antigravity')) {
+    // Smooth one-time migration from unified pre-split antigravity CLI launcher records to dedicated agy CLI tool.
+    db.exec(`
+        UPDATE calendar_event_automation SET agent_tool = 'agy' WHERE agent_tool = 'antigravity';
+        UPDATE github_trigger_bindings SET agent_tool = 'agy' WHERE agent_tool = 'antigravity';
+      `)
     // The merged reader stored no source. Only pre-upgrade links need disambiguation.
     db.exec(`
         ALTER TABLE task_session_bindings ADD COLUMN legacy_antigravity TEXT;

@@ -24,9 +24,11 @@ import {
 } from '../providers/agent-registry'
 import {
   EXTENDED_PATH,
+  isDesktopAppInstalled,
   resolveExecutable,
   sendSignalToChild
 } from './cli-runtime'
+import { buildAgyClientRunnerInvocation } from './antigravity-client-bridge'
 import type { DetachedCliRunner, DetachedRunHandle } from './detached-cli-runner'
 import { redactSecrets } from './secret-redaction'
 import type { SettingsStore } from './settings-store'
@@ -205,12 +207,23 @@ function readAntigravityLocalModels(): {
  * along with each agent's available models and reasoning effort levels.
  */
 export async function getAgentLaunchOptions(
-  settingsStore: SettingsStore
+  settingsStore: SettingsStore,
+  opts?: { isDesktopInstalled?: (tool: ToolType) => boolean }
 ): Promise<AgentLaunchOption[]> {
   const settings = settingsStore.getAgentSettings()
+  const checkDesktop = opts?.isDesktopInstalled ?? isDesktopAppInstalled
   const options: AgentLaunchOption[] = []
   for (const tool of LAUNCHER_TOOLS) {
     if (settings.enabledAgents?.[tool] === false) continue
+    if (tool === 'antigravity') {
+      const customRunner = settings.agentCommands?.antigravity?.trim()
+      const detected = customRunner ? Boolean(resolveExecutable(customRunner)) : checkDesktop('antigravity')
+      if (!detected) continue
+      const base = { tool, label: TOOL_LABELS[tool], enabled: true, detected: true }
+      const config = readAntigravityLocalModels()
+      options.push({ ...base, ...config, supportsEffort: true, effortLevels: ANTIGRAVITY_EFFORTS })
+      continue
+    }
     // Opening the picker only needs presence. Reserve --version calls for settings.
     const path = resolveExecutable(settings.agentCommands?.[tool] || DEFAULT_CLI_BY_TOOL[tool])
     if (!path) continue
@@ -964,21 +977,46 @@ export class AgentLauncherService {
     if (settings.enabledAgents?.[input.tool] === false) {
       throw new Error(t('{0} 已在「应用设置 → 智能体」中停用', TOOL_LABELS[input.tool]))
     }
-    const cmdName = settings.agentCommands?.[input.tool] || DEFAULT_CLI_BY_TOOL[input.tool]
-    const executable = resolveExecutable(cmdName)
-    if (!executable) {
-      throw new Error(t('未检测到 {0}，请在「应用设置 → 任务执行智能体」检查路径', formatCliToolLabel(input.tool)))
-    }
 
     if (input.cwd && !existsSync(input.cwd)) {
       throw new Error(t('项目目录不存在，无法启动会话，请核对项目路径'))
     }
     const workingDir = input.cwd || homedir()
     const predefinedUuid = input.tool === 'claude-code' ? randomUUID() : undefined
-    const spec = buildLaunchCommandSpec(
+    const rawSpec = buildLaunchCommandSpec(
       { ...input, cwd: workingDir, predefinedUuid },
       this.agentRegistry
     )
+
+    let executable: string
+    let spec: LaunchCommandSpec = rawSpec
+    let extraEnv: NodeJS.ProcessEnv | undefined
+    if (input.tool === 'antigravity') {
+      const customCmd = settings.agentCommands?.antigravity?.trim()
+      if (customCmd) {
+        const resolved = resolveExecutable(customCmd)
+        if (!resolved) {
+          throw new Error(t('未检测到 {0}，请在「应用设置 → 任务执行智能体」检查路径', formatCliToolLabel(input.tool)))
+        }
+        executable = resolved
+      } else {
+        if (!isDesktopAppInstalled('antigravity')) {
+          throw new Error(t('未检测到 AGY Client 桌面应用，请先安装 Antigravity.app'))
+        }
+        const inv = buildAgyClientRunnerInvocation(rawSpec.args)
+        executable = inv.executable
+        spec = { args: inv.args, stdinPayload: rawSpec.stdinPayload }
+        extraEnv = inv.env
+      }
+    } else {
+      const cmdName = settings.agentCommands?.[input.tool] || DEFAULT_CLI_BY_TOOL[input.tool]
+      const resolved = resolveExecutable(cmdName)
+      if (!resolved) {
+        throw new Error(t('未检测到 {0}，请在「应用设置 → 任务执行智能体」检查路径', formatCliToolLabel(input.tool)))
+      }
+      executable = resolved
+    }
+
     const receipt = (line: string) => {
       const id = parseSessionIdFromJsonLine(input.tool, line, this.agentRegistry)
       return predefinedUuid && id !== predefinedUuid ? null : id
@@ -1000,7 +1038,8 @@ export class AgentLauncherService {
         workingDir,
         spec,
         receipt,
-        launchKey
+        launchKey,
+        extraEnv
       })
     }
 
@@ -1009,6 +1048,7 @@ export class AgentLauncherService {
       detached: process.platform !== 'win32',
       env: {
         ...process.env,
+        ...extraEnv,
         PATH: EXTENDED_PATH
       },
       stdio: ['pipe', 'pipe', 'pipe']
@@ -1214,8 +1254,9 @@ export class AgentLauncherService {
     spec: LaunchCommandSpec
     receipt: (line: string) => string | null
     launchKey?: string
+    extraEnv?: NodeJS.ProcessEnv
   }): Promise<LaunchAgentSessionResult> {
-    const { input, executable, workingDir, spec, receipt, launchKey } = params
+    const { input, executable, workingDir, spec, receipt, launchKey, extraEnv } = params
     const runner = this.deps.detachedRunner!
     const handle = runner.startRun({
       runId: input.runId,
@@ -1225,7 +1266,7 @@ export class AgentLauncherService {
       args: spec.args,
       stdinPayload: spec.stdinPayload,
       cwd: workingDir,
-      env: { ...process.env, PATH: EXTENDED_PATH },
+      env: { ...process.env, ...extraEnv, PATH: EXTENDED_PATH },
       eventId: input.eventId ?? null
     })
 

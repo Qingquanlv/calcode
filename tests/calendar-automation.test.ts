@@ -368,12 +368,20 @@ exit 1
       writeFileSync(join(dir, '.claude', 'settings.json'), '{"model":"fixture-claude"}')
       mkdirSync(join(dir, '.gemini', 'antigravity-cli'), { recursive: true })
       writeFileSync(join(dir, '.gemini', 'antigravity-cli', 'settings.json'), '{"model":"fixture-agy"}')
-      const options = await getAgentLaunchOptions(settings)
+      const options = await getAgentLaunchOptions(settings, { isDesktopInstalled: () => false })
       expect(options.map(option => option.tool)).toEqual(['codex', 'claude-code', 'agy', 'deepseek-harness'])
       expect(options.slice(0, 3).map(option => option.defaultModel)).toEqual([
         'fixture-codex',
         'fixture-claude',
         'fixture-agy'
+      ])
+      const withDesktop = await getAgentLaunchOptions(settings, { isDesktopInstalled: (t) => t === 'antigravity' })
+      expect(withDesktop.map(option => option.tool)).toEqual([
+        'codex',
+        'claude-code',
+        'antigravity',
+        'agy',
+        'deepseek-harness'
       ])
       const agyOption = options.find(option => option.tool === 'agy')
       expect(agyOption?.models).toContain('gemini-4-neon')

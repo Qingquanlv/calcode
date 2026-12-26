@@ -365,6 +365,20 @@ describe('Gantt completion controls', () => {
       expect(html).not.toContain('aria-label="继续当前任务会话"')
     }
 
+    const agySidecarLaunched: GanttRow = {
+      ...row,
+      tool: 'antigravity',
+      sessionMode: 'chat',
+      desktopAppInstalled: true,
+      automationSessionMatched: true
+    }
+    const sidecarHtml = await renderDrawer(agySidecarLaunched)
+    expect(sidecarHtml).toContain('AGY Client')
+    expect(sidecarHtml).toContain('可续聊')
+    expect(sidecarHtml).toContain('aria-label="发送消息"')
+    expect(sidecarHtml).toContain('aria-label="继续当前任务会话"')
+    expect(sidecarHtml).not.toContain('该会话由 AGY Client 创建')
+
     const cliHtml = await renderDrawer(agyCli)
     expect(cliHtml).toContain('aria-label="发送消息"')
     expect(cliHtml).toContain('可续聊')

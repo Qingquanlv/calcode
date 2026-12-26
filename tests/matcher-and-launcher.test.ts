@@ -8,7 +8,7 @@ import { buildCalendarSession } from '../src/main/services/agent-launcher-servic
 import { isDesktopAppInstalled } from '../src/main/services/cli-runtime'
 import { buildLaunchAction, openInNativeApp } from '../src/main/services/native-launcher'
 import { buildSessionCommand } from '../src/shared/session-command'
-import { LAUNCHER_TOOLS } from '../src/shared/agents'
+import { CLI_AGENT_TOOLS } from '../src/shared/agents'
 import { matchTasksToSessions } from '../src/main/services/session-matcher'
 import { SessionWatcher } from '../src/main/services/session-watcher'
 import {
@@ -181,7 +181,7 @@ describe('matchTasksToSessions', () => {
 })
 
 describe('buildLaunchAction & openInNativeApp', () => {
-  it.each(LAUNCHER_TOOLS)('uses the same escaped command when copying or launching %s', tool => {
+  it.each(CLI_AGENT_TOOLS)('uses the same escaped command when copying or launching %s', tool => {
     const cwd = "/tmp/a'b;echo"
     const sessionId = 'id;$(echo)'
     const customCommand = '~/Local Tools/cli'
@@ -194,6 +194,7 @@ describe('buildLaunchAction & openInNativeApp', () => {
   })
 
   it('keeps Antigravity desktop-only and AGY CLI-only regardless of mode override', () => {
+    expect(buildSessionCommand('antigravity', 'desk-1', '/tmp/repo')).toBe('')
     expect(
       buildLaunchAction({ tool: 'antigravity', sessionId: 'desk-1', sessionTitle: 'Desk', mode: 'terminal' })
     ).toMatchObject({ kind: 'url', url: 'antigravity://conversation/desk-1' })

@@ -1,7 +1,7 @@
 import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
 import { memo, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronDown, ExternalLink, Terminal } from 'lucide-react'
-import { isAgentLauncherTool, supportsDesktopApp } from '../../../shared/agents'
+import { supportsCli, supportsDesktopApp } from '../../../shared/agents'
 import type { GanttRow } from '../../../shared/types'
 import { TOOL_META } from '../utils/ui-tokens'
 
@@ -22,7 +22,7 @@ function resolveExternalOpenState(
   row: Pick<GanttRow, 'tool' | 'sessionMode' | 'desktopAppInstalled'>,
   toolLabel: string
 ) {
-  const isDesktopOnly = Boolean(row.tool && !isAgentLauncherTool(row.tool))
+  const isDesktopOnly = Boolean(row.tool && !supportsCli(row.tool))
   const isCliOnly = Boolean(row.tool && !supportsDesktopApp(row.tool))
   const isAgyCli = isCliOnly || (row.tool === 'antigravity' && row.sessionMode === 'cli')
   const desktopMissing = row.desktopAppInstalled === false

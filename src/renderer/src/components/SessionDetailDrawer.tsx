@@ -1,5 +1,5 @@
 import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
-import { formatCliToolLabel, isAgentLauncherTool } from '../../../shared/agents'
+import { canDirectReplyToSession, formatCliToolLabel } from '../../../shared/agents'
 import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useLiveNowMs } from '../utils/use-live-now'
 import { createStreamDeltaBuffer, type StreamDeltaBuffer } from '../utils/stream-delta-buffer'
@@ -84,8 +84,10 @@ export interface SessionDetailDrawerProps {
   onToast?: (message: string, type?: 'info' | 'success' | 'error') => void
 }
 
-function isAntigravityDesktopSession(row: Pick<GanttRow, 'tool' | 'sessionMode'>): boolean {
-  return row.tool === 'antigravity'
+function isAntigravityDesktopSession(
+  row: Pick<GanttRow, 'tool' | 'sessionMode' | 'automationSessionMatched'>
+): boolean {
+  return row.tool === 'antigravity' && !row.automationSessionMatched
 }
 
 export async function dispatchSessionChatFollowup(input: {
@@ -950,7 +952,9 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
   const canContinueRef = useRef(canContinue)
   canContinueRef.current = canContinue
   const agyDesktopSession = isAntigravityDesktopSession(row)
-  const supportsDirectChat = Boolean(canContinue && row.tool && isAgentLauncherTool(row.tool))
+  const supportsDirectChat = Boolean(
+    canContinue && canDirectReplyToSession(row.tool, Boolean(row.automationSessionMatched))
+  )
   const supportsDirectChatRef = useRef(supportsDirectChat)
   supportsDirectChatRef.current = supportsDirectChat
 

@@ -13,6 +13,8 @@ import {
   type MenuItemConstructorOptions
 } from 'electron'
 import { createAgyAdapter, createAntigravityAdapter } from './adapters/antigravity-adapter'
+import { provisionProjectAntigravitySidecars } from './services/antigravity-client-bridge'
+import { isDesktopAppInstalled } from './services/cli-runtime'
 import { createClaudeCodeAdapter } from './adapters/claude-code-adapter'
 import { createCodexAdapter } from './adapters/codex-adapter'
 import { createDeepSeekHarnessAdapter } from './adapters/deepseek-harness-adapter'
@@ -703,6 +705,9 @@ app.whenReady().then(async () => {
         : undefined
   })
 
+  if (isDesktopAppInstalled('antigravity')) {
+    provisionProjectAntigravitySidecars(cache.listProjects())
+  }
   const unregisterIpc = registerIpcHandlers({
     systemLanguage,
     isTrustedSender: ({ sender, senderFrame }) =>

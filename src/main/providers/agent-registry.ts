@@ -341,11 +341,64 @@ const CODEX_PROVIDER: AgentProvider = {
   }
 }
 
+const parseAgyFamilySessionIdFromLine = (rawLine: string): string | null => {
+  const obj = parseJsonLineObject(rawLine)
+  if (!obj || obj.type === 'error' || obj.is_error === true || obj.error) return null
+  return obj.event === 'init' ? pickNonEmptyString(obj.conversation_id) : null
+}
+
+const parseAgyFamilyStdout = (stdout: string): AgentStdoutParseResult => {
+  const texts: string[] = []
+  let errorText = ''
+  for (const rawLine of stdout.split('\n')) {
+    const obj = parseJsonLineObject(rawLine)
+    if (!obj) continue
+    const stepUpdate = obj.step_update as Record<string, unknown> | undefined
+    if (
+      obj.event === 'step_update' &&
+      stepUpdate?.step_type === 'agent_response' &&
+      typeof stepUpdate.text_delta === 'string'
+    ) {
+      texts.push(stepUpdate.text_delta)
+      continue
+    }
+    const result = obj.result as Record<string, unknown> | undefined
+    if (obj.event === 'result' && result) {
+      const error = typeof result.error === 'string' ? result.error.trim() : ''
+      if (result.status === 'ERROR' || error) {
+        errorText = error || 'AGY error'
+      } else if (texts.length === 0 && typeof result.response === 'string' && result.response.trim()) {
+        texts.push(result.response)
+      }
+    }
+  }
+  const combined = texts.join('').trim()
+  return {
+    text: combined || nonJsonFallback(stdout),
+    promptTokens: undefined,
+    errorText: errorText || undefined
+  }
+}
+
+const extractAgyFamilyStreamDelta = (rawLine: string): string => {
+  const obj = parseJsonLineObject(rawLine)
+  const stepUpdate = obj?.step_update as Record<string, unknown> | undefined
+  if (
+    obj?.event === 'step_update' &&
+    stepUpdate?.step_type === 'agent_response' &&
+    typeof stepUpdate.text_delta === 'string'
+  ) {
+    return stepUpdate.text_delta
+  }
+  return ''
+}
+
 const ANTIGRAVITY_PROVIDER: AgentProvider = {
   tool: 'antigravity',
   label: TOOL_LABELS.antigravity,
   defaultCliCommand: DEFAULT_CLI_BY_TOOL.antigravity,
   supportsCliLaunch: false,
+  supportsTaskLaunch: true,
   supportsDesktopApp: true,
   desktopAppSpec: {
     appNames: ['Antigravity'],
@@ -353,6 +406,37 @@ const ANTIGRAVITY_PROVIDER: AgentProvider = {
     urlSchemes: ['antigravity']
   },
   createAdapter: () => createAntigravityAdapter(),
+  buildLaunchCommand: (input) => {
+    const cleanModel = (input.model ?? '').trim()
+    const cleanEffort = input.effort && input.effort !== 'default' ? input.effort : null
+    const args = ['launch']
+    if (input.title.trim()) args.push('--title', compactLabel(input.title, MAX_SESSION_TITLE))
+    const worktreeMainRepo = resolveGitWorktreeMainRepo(input.cwd)
+    for (const dir of uniqueDirs(worktreeMainRepo, input.extraWritableDirs)) {
+      args.push('--add-dir', dir)
+    }
+    const resolvedAgy = resolveAgyModelAndEffort(cleanModel, cleanEffort)
+    if (resolvedAgy.model) args.push('--model', resolvedAgy.model)
+    if (resolvedAgy.effort) args.push('--effort', resolvedAgy.effort)
+    return {
+      args,
+      stdinPayload: `${JSON.stringify({ event: 'user', message: { content: input.prompt } })}\n`
+    }
+  },
+  buildResumeCommand: ({ sessionId, text, cwd, extraWritableDirs, images }) => {
+    const args = ['resume', '--conversation', sessionId]
+    const worktreeMainRepo = resolveGitWorktreeMainRepo(cwd)
+    for (const dir of uniqueDirs(worktreeMainRepo, extraWritableDirs)) {
+      args.push('--add-dir', dir)
+    }
+    return {
+      args,
+      stdinPayload: `${JSON.stringify({ event: 'user', message: { content: appendPathAnnotatedImages(text, images) } })}\n`
+    }
+  },
+  parseSessionIdFromLine: parseAgyFamilySessionIdFromLine,
+  parseStdout: parseAgyFamilyStdout,
+  extractStreamDelta: extractAgyFamilyStreamDelta,
   buildNativeLaunchPlan: (req) => {
     const id = encodeURIComponent(stripControlChars(req.sessionId))
     return {
@@ -909,7 +993,7 @@ export class AgentProviderRegistry {
   }
 
   listLauncherProviders(): AgentProvider[] {
-    return this.list().filter((provider) => provider.supportsCliLaunch)
+    return this.list().filter((provider) => provider.supportsTaskLaunch ?? provider.supportsCliLaunch)
   }
 
   createAdapterMap(): Partial<Record<ToolType, AgentAdapter>> {
