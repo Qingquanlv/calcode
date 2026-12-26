@@ -355,8 +355,13 @@ export class AppCacheDb {
 
   // ==================== Calendar Event Automation & Local Calendar Cache ====================
 
-  listCalendarAutomations(): CalendarEventAutomation[] {
-    return this.calendarCacheRepo.listCalendarAutomations()
+  listCalendarAutomations(
+    scope?: Parameters<CalendarCacheRepository['listCalendarAutomations']>[0]
+  ): CalendarEventAutomation[] {
+    return this.calendarCacheRepo.listCalendarAutomations(scope)
+  }
+  listCalendarAutomationsForSession(tool: ToolType, sessionId: string): CalendarEventAutomation[] {
+    return this.calendarCacheRepo.listCalendarAutomationsForSession(tool, sessionId)
   }
   listCalendarAutomationsForTag(tagId: string): CalendarEventAutomation[] {
     return this.calendarCacheRepo.listCalendarAutomationsForTag(tagId)
@@ -432,8 +437,11 @@ export class AppCacheDb {
   updateCalendarAutomationPriority(eventId: string, priority: TaskPriority | null): void {
     this.calendarCacheRepo.updateCalendarAutomationPriority(eventId, priority)
   }
-  getEffectiveCalendarEvents(): CalendarEventItem[] {
-    return this.calendarCacheRepo.getEffectiveCalendarEvents()
+  getEffectiveCalendarEvent(eventId: string): CalendarEventItem | undefined {
+    return this.getEffectiveCalendarEvents(new Set([eventId]))[0]
+  }
+  getEffectiveCalendarEvents(eventIds?: ReadonlySet<string>): CalendarEventItem[] {
+    return this.calendarCacheRepo.getEffectiveCalendarEvents(eventIds)
   }
   listEffectiveCalendarEventsInWindow(startAt: number, endAt: number): CalendarEventItem[] {
     return this.calendarCacheRepo.listEffectiveCalendarEventsInWindow(startAt, endAt)
@@ -453,6 +461,17 @@ export class AppCacheDb {
   ): void {
     this.calendarCacheRepo.restoreDeletedLocalCalendarEvent(eventId, fallbackInput)
   }
+  // Both values are connection-local. total_changes covers our own writes
+  // (including triggers), data_version covers commits from other connections.
+  // Unrelated writes can cause a cache miss, never a stale calendar hit.
+  getCalendarRevision(): string {
+    const row = this.db.prepare(
+      'SELECT total_changes() AS writes, data_version AS external FROM pragma_data_version'
+    ).get()!
+    // All-day drafts are decoded at local midnight.
+    return `${row.writes}/${row.external}/${Intl.DateTimeFormat().resolvedOptions().timeZone}`
+  }
+
   getLocalCalendarCache(): LocalCalendarCache {
     return this.calendarCacheRepo.getLocalCalendarCache()
   }

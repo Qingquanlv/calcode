@@ -1,6 +1,6 @@
 import { getLocale, t } from '../../../shared/i18n'
 import { TOOL_LABELS } from '../../../shared/agents'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Bot,
@@ -55,7 +55,7 @@ import {
   type EventTimeFields
 } from '../utils/calendar-event-time'
 import { getProjectPillStyle } from '../utils/gantt-math'
-import { filterPrerequisiteCandidates } from '../utils/prerequisite-candidates'
+import { filterPrerequisiteCandidates, type PrerequisiteCandidate } from '../utils/prerequisite-candidates'
 import { filterTagOptions } from '../utils/task-filters'
 import { AgentLauncherPicker, type AgentLauncherSelection } from './AgentLauncherPicker'
 import { TagDeleteConfirmDialog } from './TagDeleteConfirmDialog'
@@ -152,6 +152,8 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   return true
 }
 
+const NO_DEPENDENCIES: string[] = []
+
 export function CalendarEventModal({
   isOpen,
   mode,
@@ -224,7 +226,7 @@ export function CalendarEventModal({
   const [autoCreateSession, setAutoCreateSession] = useState(Boolean(savedAutomation?.autoCreateSession))
   const [allowEarlyStart, setAllowEarlyStart] = useState(Boolean(savedAutomation?.allowEarlyStart))
   const [dependsOnEventIds, setDependsOnEventIds] = useState<string[]>(
-    savedAutomation?.dependsOnEventIds ?? []
+    savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES
   )
   const [createWorktree, setCreateWorktree] = useState(Boolean(savedAutomation?.createWorktree))
   const [preRunPromptSnapshot, setPreRunPromptSnapshot] = useState<string>(
@@ -318,16 +320,6 @@ export function CalendarEventModal({
     [savedEvent?.notes]
   )
 
-  const prerequisiteOptionNodes = useMemo(
-    () =>
-      prerequisiteCandidates.map((cand) => (
-        <option key={cand.eventId} value={cand.eventId}>
-          {cand.completed ? `✓ ${cand.title}` : cand.title}
-        </option>
-      )),
-    [prerequisiteCandidates]
-  )
-
   const calendarOptionNodes = useMemo(
     () =>
       writableCalendars.map((cal) => (
@@ -399,7 +391,7 @@ export function CalendarEventModal({
     setAgentSelection(savedAgent)
     setAutoCreateSession(Boolean(savedAutomation?.autoCreateSession))
     setAllowEarlyStart(Boolean(savedAutomation?.allowEarlyStart))
-    setDependsOnEventIds(savedAutomation?.dependsOnEventIds ?? [])
+    setDependsOnEventIds(savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES)
     setCreateWorktree(Boolean(savedAutomation?.createWorktree))
     const initialProj = savedProjectId ? projects.find((p) => p.id === savedProjectId) ?? null : null
     const hasSavedSnapshot = Boolean(savedAutomation?.deliveryMode)
@@ -497,7 +489,7 @@ export function CalendarEventModal({
   const isSelectedProjectGit =
     gitBranchesState.projectId === selectedProjectId && gitBranchesState.result
       ? gitBranchesState.result.isGitRepo
-      : Boolean(selectedProject?.isGitRepo)
+      : selectedProject?.isGitRepo ?? Boolean(selectedProjectId === savedProjectId && savedAutomation?.createWorktree)
 
   const canAutoCreate = Boolean(agentSelection.agentTool) && !allDay
   const canUseWorktree = Boolean(selectedProjectId) && isSelectedProjectGit
@@ -767,7 +759,7 @@ export function CalendarEventModal({
     (agentSelection.agentEffort ?? 'default') !== (savedAgent.agentEffort ?? 'default') ||
     autoCreateSession !== Boolean(savedAutomation?.autoCreateSession) ||
     (canAutoCreate && autoCreateSession ? allowEarlyStart : false) !== Boolean(savedAutomation?.allowEarlyStart) ||
-    !sameStringArray(dependsOnEventIds, savedAutomation?.dependsOnEventIds ?? []) ||
+    !sameStringArray(dependsOnEventIds, savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES) ||
     effectiveCreateWorktree !== Boolean(savedAutomation?.createWorktree) ||
     (effectiveCreateWorktree && baseBranch.trim() !== (savedAutomation?.baseBranch ?? '').trim())
   const canStartManually = savedAutomation?.agentTool &&
@@ -1538,21 +1530,11 @@ export function CalendarEventModal({
                 )}
 
                 {!isReadOnly && prerequisiteCandidates.length > 0 && (
-                  <select
-                    aria-label={t('添加前置依赖')}
-                    value=""
-                    onChange={(e) => {
-                      const nextId = e.target.value
-                      if (!nextId) return
-                      setDependsOnEventIds((prev) =>
-                        prev.includes(nextId) ? prev : [...prev, nextId]
-                      )
-                    }}
-                    className="w-full h-[30px] px-2 bg-white border border-[#DEE0E3] rounded-lg text-[11.5px] text-[#1F2329] outline-none focus:border-[#3370FF]"
-                  >
-                    <option value="">{t('+ 添加前置任务...')}</option>
-                    {prerequisiteOptionNodes}
-                  </select>
+                  <PrerequisitePicker
+                    candidates={prerequisiteCandidates}
+                    onChange={setDependsOnEventIds}
+                    locale={getLocale()}
+                  />
                 )}
               </div>
 
@@ -1811,3 +1793,37 @@ export function CalendarEventModal({
     </div>
   )
 }
+
+
+// Keep the native select and its keyboard behavior. Large option trees are only
+// needed when the picker itself receives focus or a pointer press.
+const PrerequisitePicker = memo(function PrerequisitePicker({
+  candidates, onChange
+}: {
+  candidates: PrerequisiteCandidate[]
+  onChange: React.Dispatch<React.SetStateAction<string[]>>
+  locale: string
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const prepare = () => setExpanded(true)
+  return (
+    <select
+      aria-label={t('添加前置依赖')}
+      value=""
+      onPointerDown={prepare}
+      onFocus={prepare}
+      onChange={(e) => {
+        const nextId = e.target.value
+        if (nextId) onChange(prev => prev.includes(nextId) ? prev : [...prev, nextId])
+      }}
+      className="w-full h-[30px] px-2 bg-white border border-[#DEE0E3] rounded-lg text-[11.5px] text-[#1F2329] outline-none focus:border-[#3370FF]"
+    >
+      <option value="">{t('+ 添加前置任务...')}</option>
+      {(expanded || candidates.length <= 100) && candidates.map(cand => (
+        <option key={cand.eventId} value={cand.eventId}>
+          {cand.completed ? `✓ ${cand.title}` : cand.title}
+        </option>
+      ))}
+    </select>
+  )
+})

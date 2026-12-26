@@ -1,3 +1,4 @@
+import { readCalendarCache, readCalendarAutomations } from '../utils/calendar-snapshot'
 import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AlertTriangle, AtSign, Check, X } from 'lucide-react'
@@ -278,7 +279,7 @@ export const CalendarView = memo(function CalendarView({
   // its event list back from the renderer when the user only changed one draft.
   const reloadCache = useCallback(async () => {
     const request = ++cacheRequest.current
-    const cached = await window.api.getCalendarCache()
+    const cached = await readCalendarCache(window.api)
     if (request !== cacheRequest.current) return
     if (JSON.stringify(cached.pendingOps) !== JSON.stringify(pendingOpsRef.current)) {
       undoStackRef.current = []
@@ -314,7 +315,7 @@ export const CalendarView = memo(function CalendarView({
   // A calendar or GitHub update does not require re-scanning local Git projects.
   useEffect(() => {
     let cancelled = false
-    void Promise.all([window.api.listCalendarAutomations(), window.api.listTags()])
+    void Promise.all([readCalendarAutomations(window.api), window.api.listTags()])
       .then(([items, tagList]) => {
         if (cancelled) return
         applyAutomationsMap(() => Object.fromEntries(items.map(item => [item.eventId, item])))
@@ -335,7 +336,7 @@ export const CalendarView = memo(function CalendarView({
   // Resolve local projects and available agents separately from calendar refreshes.
   useEffect(() => {
     let cancelled = false
-    void Promise.all([window.api.listProjects(), window.api.getAgentLaunchOptions()])
+    void Promise.all([window.api.listProjects({ metadataOnly: true }), window.api.getAgentLaunchOptions()])
       .then(([projList, agentOpts]) => {
         if (cancelled) return
         setProjects(projList)
@@ -348,6 +349,24 @@ export const CalendarView = memo(function CalendarView({
       cancelled = true
     }
   }, [settingsRevision, onToast])
+
+  // Browsing dates needs no Git processes. The editor already checks branches
+  // of the selected project separately. Only enrich the project menu on demand.
+  const needsGit = modalState.isOpen && projects.some(project => project.isGitRepo === undefined)
+  useEffect(() => {
+    if (!needsGit) return
+    let cancelled = false
+    void window.api.listProjects({ includeRemote: false }).then(items => {
+      if (cancelled) return
+      const byPath = new Map(items.map(item => [item.rootPath, item.isGitRepo]))
+      setProjects(prev => prev.map(project => project.isGitRepo === undefined && byPath.has(project.rootPath)
+        ? { ...project, isGitRepo: byPath.get(project.rootPath) }
+        : project))
+    }).catch(() => {
+      if (!cancelled) onToast(t('无法读取本地项目或智能体'), 'error')
+    })
+    return () => { cancelled = true }
+  }, [needsGit, settingsRevision, onToast])
 
   const handleCreateTag = useCallback(
     async (input: {
@@ -539,12 +558,13 @@ export const CalendarView = memo(function CalendarView({
   const searchMatchingEvents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return effectiveAllEvents
-    return effectiveAllEvents.filter(
+    const results = effectiveAllEvents.filter(
       (ev) =>
         ev.title.toLowerCase().includes(q) ||
         (ev.projectName && ev.projectName.toLowerCase().includes(q)) ||
         ev.notes.toLowerCase().includes(q)
     )
+    return results.length === effectiveAllEvents.length ? effectiveAllEvents : results
   }, [effectiveAllEvents, searchQuery])
 
   const matchingEvents = useMemo(
@@ -558,9 +578,15 @@ export const CalendarView = memo(function CalendarView({
     [searchMatchingEvents, automationsMap, completedManualSet, activeStatusFilters]
   )
 
+  const rangeEvents = useMemo(
+    () => filterEventsInRange(effectiveAllEvents, range.startAt, range.endAt),
+    [effectiveAllEvents, range.startAt, range.endAt]
+  )
   const rangeSearchEvents = useMemo(
-    () => filterEventsInRange(searchMatchingEvents, range.startAt, range.endAt),
-    [searchMatchingEvents, range.startAt, range.endAt]
+    () => searchMatchingEvents === effectiveAllEvents
+      ? rangeEvents
+      : filterEventsInRange(searchMatchingEvents, range.startAt, range.endAt),
+    [searchMatchingEvents, effectiveAllEvents, rangeEvents, range.startAt, range.endAt]
   )
 
   const statusCounts = useMemo(
@@ -568,15 +594,15 @@ export const CalendarView = memo(function CalendarView({
     [rangeSearchEvents, automationsMap, completedManualSet]
   )
 
+  const unsearchedEvents = useMemo(
+    () => filterCalendarEventsByStatus(rangeEvents, automationsMap, completedManualSet, activeStatusFilters),
+    [rangeEvents, automationsMap, completedManualSet, activeStatusFilters]
+  )
   const filteredEvents = useMemo(
-    () =>
-      filterCalendarEventsByStatus(
-        rangeSearchEvents,
-        automationsMap,
-        completedManualSet,
-        activeStatusFilters
-      ),
-    [rangeSearchEvents, automationsMap, completedManualSet, activeStatusFilters]
+    () => rangeSearchEvents.length === rangeEvents.length
+      ? unsearchedEvents
+      : filterCalendarEventsByStatus(rangeSearchEvents, automationsMap, completedManualSet, activeStatusFilters),
+    [rangeSearchEvents, rangeEvents, unsearchedEvents, automationsMap, completedManualSet, activeStatusFilters]
   )
 
   useEffect(() => {
@@ -1634,13 +1660,17 @@ export const CalendarView = memo(function CalendarView({
     )
   }
 
-  function eventHandlers(event: CalendarEventItem) {
+  const openEditEvent = useCallback((event: CalendarEventItem) => {
+    setModalState({ isOpen: true, mode: 'edit', event })
+  }, [])
+
+  const eventHandlers = useCallback((event: CalendarEventItem) => {
     return {
       'data-calendar-event': event.eventId,
       'aria-label': event.title,
       onDoubleClick(e: React.MouseEvent) {
         e.stopPropagation()
-        setModalState({ isOpen: true, mode: 'edit', event })
+        openEditEvent(event)
       },
       onContextMenu(e: React.MouseEvent) {
         e.preventDefault()
@@ -1651,7 +1681,7 @@ export const CalendarView = memo(function CalendarView({
         setContextMenu({ kind: 'event', x: e.clientX, y: e.clientY, event })
       }
     }
-  }
+  }, [openEditEvent, selectEvent, selectedEventIdSet])
 
   const todayDate = useMemo(() => startOfDay(nowMs), [nowMs])
 
@@ -1667,12 +1697,32 @@ export const CalendarView = memo(function CalendarView({
     calendarRef.current?.focus({ preventScroll: true })
   }
 
-  const disabled = modalState.isOpen || syncing || !ready || calendarPullDecision === 'loading' || calendarPullDecision === 'pending'
+  const unavailable = syncing || !ready || calendarPullDecision === 'loading' || calendarPullDecision === 'pending'
+  const disabled = modalState.isOpen || unavailable
+  // The editor already covers the canvas and traps Tab. Toggling inherited
+  // inert on every card forces a full style recalculation on open AND close.
+  const blockCanvas = modalState.isOpen ? (event: React.SyntheticEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+  } : undefined
 
   return (
     <div ref={calendarRef} tabIndex={-1} className="flex-1 flex min-w-0 h-full overflow-hidden bg-[#F5F6F7] outline-none">
       {/* Left macOS-style Calendar Canvas (Orca rounded-tl white card) */}
-      <div inert={disabled}
+      <div
+        inert={unavailable}
+        aria-hidden={modalState.isOpen || undefined}
+        onClickCapture={blockCanvas}
+        onDoubleClickCapture={blockCanvas}
+        onMouseDownCapture={blockCanvas}
+        onContextMenuCapture={blockCanvas}
+        onKeyDownCapture={blockCanvas}
+        onFocusCapture={modalState.isOpen ? (event) => {
+          const editor = calendarRef.current?.querySelector<HTMLElement>('form[aria-labelledby="calendar-editor-title"]')
+          const previous = event.relatedTarget
+          if (previous instanceof HTMLElement && editor?.contains(previous)) previous.focus({ preventScroll: true })
+          else editor?.querySelector<HTMLElement>('button:enabled, input:enabled')?.focus({ preventScroll: true })
+        } : undefined}
         className="@container relative flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-white rounded-tl-xl border-t border-l border-[#E2E4E8]">
         {/* Top Calendar Bar */}
         <CalendarToolbar
@@ -1847,7 +1897,7 @@ export const CalendarView = memo(function CalendarView({
             onOpenDay={openDay}
             onSelectEvent={selectEvent}
             onApplyRangeSelection={applyRangeSelection}
-            onOpenEditEvent={(event) => setModalState({ isOpen: true, mode: 'edit', event })}
+            onOpenEditEvent={openEditEvent}
             onSyncChatAttachmentForEventClick={syncChatAttachmentForEventClick}
           />
         ) : (
@@ -1862,6 +1912,7 @@ export const CalendarView = memo(function CalendarView({
             shortcutsDisabled={shortcutsDisabled}
             syncing={syncing}
             modalIsOpen={modalState.isOpen}
+            unsearchedEvents={unsearchedEvents}
             filteredEvents={filteredEvents}
             automationsMap={automationsMap}
             completedManualEventIds={completedManualSet}
@@ -1888,7 +1939,7 @@ export const CalendarView = memo(function CalendarView({
             onCreateEventAtSlot={({ startAt, endAt, allDay }) =>
               setModalState({ isOpen: true, mode: 'create', startAt, endAt, allDay })
             }
-            onOpenEditEvent={(event) => setModalState({ isOpen: true, mode: 'edit', event })}
+            onOpenEditEvent={openEditEvent}
             onOpenDay={openDay}
             onSelectEvent={selectEvent}
             onApplyRangeSelection={applyRangeSelection}

@@ -18,7 +18,7 @@ import {
   type ThreadQueueState
 } from '../utils/chat-queue'
 import { useSettingsStore } from '../stores/settings-store'
-import { ChatHistory } from './ChatHistory'
+import { ChatHistory, savedFirstTurn } from './ChatHistory'
 import { ExternalOpenSplitButton, type ExternalOpenMode } from './ExternalOpenSplitButton'
 import { SessionDetailComposer, type SessionDetailComposerHandle } from './SessionDetailComposer'
 import { isImageFileCandidate, isSafeDataUrl, MAX_STAGED_IMAGES } from './TaskChatComposer'
@@ -438,6 +438,8 @@ export const SessionBindingSplitButton = memo(function SessionBindingSplitButton
     </div>
   )
 })
+
+const TURN_PAGE_SIZE = 30
 
 export const SessionDetailDrawer = memo(function SessionDetailDrawer({
   row,
@@ -938,6 +940,19 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
     }
   }, [liveUserPrompt, liveStatus, timeline.matchedPersistedTurn])
 
+  // Pin the leading turn after the initial detail read. New replies must
+  // never evict the reader's current turn or change the live-turn numbering.
+  const [historyStart, setHistoryStart] = useState(() => savedFirstTurn(row.rowId))
+  const turnCount = timeline.persistedTurns.length
+  const firstTurn = Math.min(historyStart ?? Infinity, Math.max(0, turnCount - TURN_PAGE_SIZE))
+  useEffect(() => {
+    if (visible && !loadingDetail && turnCount && firstTurn !== historyStart) setHistoryStart(firstTurn)
+  }, [visible, loadingDetail, turnCount, firstTurn, historyStart])
+
+  const showEarlier = firstTurn > 0
+    ? () => setHistoryStart(Math.max(0, firstTurn - TURN_PAGE_SIZE))
+    : undefined
+
   const effectiveStatus = row.status
   const isExternalAnswering = effectiveStatus === 'answering' && !canStopSession
   const shouldTickLive = visible && (canStopSession || isExternalAnswering || row.status === 'answering')
@@ -1397,6 +1412,10 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
         <ChatHistory
           key={activeTab}
           rowId={row.rowId}
+          firstTurn={firstTurn}
+          onReachStart={showEarlier}
+          prependAnchorKey={String(firstTurn)}
+          tailAnchorKey={String(turnCount)}
           active={activeTab === 'conversation' && !loadingDetail}
           sending={activeTab === 'conversation' && liveSending}
           className={compact ? 'p-3 space-y-3' : 'p-4 space-y-4'}
@@ -1609,11 +1628,20 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    {timeline.persistedTurns.map((turn, idx) => (
+                    {showEarlier && (
+                      <button
+                        type="button"
+                        className="w-full py-1.5 text-xs text-primary hover:underline cursor-pointer"
+                        onClick={showEarlier}
+                      >
+                        {t('加载更早历史记录')}
+                      </button>
+                    )}
+                    {timeline.persistedTurns.slice(firstTurn).map((turn, idx) => (
                       <TurnTimelineItem
                         key={turn.turnIndex}
                         turn={turn}
-                        isLast={idx === timeline.persistedTurns.length - 1 && !liveUserPrompt}
+                        isLast={firstTurn + idx === turnCount - 1 && !liveUserPrompt}
                         rowStatus={effectiveStatus}
                         baseNowMs={turn.assistantReplyAt === null ? nowMs : 0}
                         liveTick={shouldTickLive && turn.assistantReplyAt === null}

@@ -1,3 +1,4 @@
+import { ganttWindow, layoutGanttGroups, type GanttWindow } from '../utils/gantt-window'
 import { useId } from 'react'
 import { t } from '../../../shared/i18n'
 import {
@@ -111,6 +112,7 @@ export function ProjectTableHeader({
 
 export interface ProjectGroupTableProps {
   groups: ProjectGroup[]
+  rowWindow?: GanttWindow
   width: number
   isCollapsed: boolean
   collapsedProjects: ReadonlySet<string>
@@ -237,6 +239,7 @@ export function GroupHeader({ group, collapsed, onToggle }: {
 
 export function ProjectGroupTable({
   groups,
+  rowWindow,
   width,
   isCollapsed,
   collapsedProjects,
@@ -258,6 +261,7 @@ export function ProjectGroupTable({
   onJumpToCalendar
 }: ProjectGroupTableProps) {
   const tableId = useId()
+  const visible = rowWindow ?? ganttWindow(layoutGanttGroups(groups, collapsedProjects))
   const rowClick = useTaskRowClick({
     autoAttachOnClick,
     attachedRowIds,
@@ -288,14 +292,15 @@ export function ProjectGroupTable({
 
   return (
     <div style={{ width }} className="shrink-0 pl-3 pr-2 pt-3 pb-6 select-none">
-      {groups.map((group, groupIndex) => {
+      {visible.before > 0 && <div style={{ height: visible.before }} />}
+      {visible.cards.map(({ group, index: groupIndex, first, rows, beforeRows, afterRows }) => {
         const isGroupCollapsed = group.hasHeader && collapsedProjects.has(group.groupKey)
         const rowPadding = group.hasHeader && !compact ? 'pl-8 pr-2.5' : 'px-2.5'
 
         return (
           <div
             key={group.groupKey}
-            style={{ marginBottom: CARD_GAP_PX }}
+            style={{ marginBottom: CARD_GAP_PX, paddingBottom: afterRows }}
             className="bg-muted border border-[#DEE0E3] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(31,35,41,0.03)]"
           >
             {/* Group Header Row */}
@@ -303,10 +308,10 @@ export function ProjectGroupTable({
               <GroupHeader group={group} collapsed={isGroupCollapsed} onToggle={onToggleProject} />
             )}
 
-            {/* Task Rows */}
+            {beforeRows > 0 && <div style={{ height: beforeRows }} />}
             {!isGroupCollapsed &&
-              group.rows.map((row, rowIndex) => {
-                const metadataId = `${tableId}-metadata-${groupIndex}-${rowIndex}`
+              rows.map((row, rowIndex) => {
+                const metadataId = `${tableId}-metadata-${groupIndex}-${first + rowIndex}`
                 const source = resolveTaskSourceKind(row.sourceKind)
                 const priority = isTaskPriority(row.priority) ? row.priority : 'P1'
                 const toolMeta = row.tool ? TOOL_META[row.tool] : null
@@ -572,6 +577,7 @@ export function ProjectGroupTable({
           </div>
         )
       })}
+      {visible.after > 0 && <div style={{ height: visible.after }} />}
     </div>
   )
 }

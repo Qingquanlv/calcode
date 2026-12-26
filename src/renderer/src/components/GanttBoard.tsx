@@ -1,3 +1,4 @@
+import { readGanttPlans } from '../utils/calendar-snapshot'
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../../shared/i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Calendar, ChevronLeft, ChevronRight, ZoomIn, ZoomOut } from 'lucide-react'
@@ -17,9 +18,21 @@ import { TimeRangePicker } from './TimeRangePicker'
 import { moveMenuFocus } from '../utils/menu-keyboard'
 import { GanttTimeline, GanttTimelineHeader } from './GanttTimeline'
 import { ProjectGroupTable, ProjectTableHeader } from './ProjectGroupTable'
+import { ganttRowTop, ganttWindow, layoutGanttGroups, SCROLL_STEP } from '../utils/gantt-window'
+import { TASK_ROW_HEIGHT } from '../utils/ui-tokens'
 import { useLiveNowMs } from '../utils/use-live-now'
 
+// Horizontal positioning only changes the timeline.
+const MemoizedProjectGroupTable = memo(ProjectGroupTable)
+
+export interface GanttViewport {
+  boardWidth: number
+  viewportWidth: number
+  viewportHeight: number
+}
+
 export interface GanttBoardProps {
+  lastViewport?: React.RefObject<GanttViewport | null>
   sidebar: HTMLDivElement | null
   refreshTick: number
   onToast: (message: string) => void
@@ -98,16 +111,50 @@ function savePreference(key: string, value: string | number | boolean) {
   }
 }
 
-function scrollToRow(pane: HTMLElement | null, selector: string) {
-  const row = pane?.querySelector(selector)
-  if (!pane || !row) return
-  const bounds = pane.getBoundingClientRect()
-  const target = row.getBoundingClientRect()
-  if (target.top < bounds.top) pane.scrollTop += target.top - bounds.top
-  else if (target.bottom > bounds.bottom) pane.scrollTop += target.bottom - bounds.bottom
+// A plan snapshot only affects the mini calendar. Its arrival must not
+// reconcile both gantt panes during a section switch.
+function GanttDatePicker({
+  refreshTick, sidebar, anchorDate, today, timeWindow, customRange,
+  onScaleChange, onApplyRange, locatePlan
+}: Pick<GanttBoardProps,
+  'refreshTick' | 'sidebar' | 'anchorDate' | 'timeWindow' | 'customRange' | 'onScaleChange' | 'onApplyRange'
+> & {
+  today: number
+  locatePlan: (day: number, plan: AgendaItem) => void
+}) {
+  const [plans, setPlans] = useState<GanttPlan[] | null>()
+  useEffect(() => {
+    let cancelled = false
+    async function reload() {
+      try {
+        const items = await readGanttPlans(window.api)
+        if (!cancelled) setPlans(items)
+      } catch {
+        if (!cancelled) setPlans(null)
+      }
+    }
+    void reload()
+    return () => { cancelled = true }
+  }, [refreshTick])
+
+  return (
+    <TimeRangePicker
+      preview={{
+        sidebar, anchor: anchorDate, today, plans: true, events: plans ?? [],
+        emptyMessage: plans === undefined ? '' : plans ? t('当天没有任务计划') : t('无法读取任务计划'),
+        onOpenDay: day => onScaleChange('day', focusDay(day)),
+        onLocate: locatePlan
+      }}
+      range={timeWindow}
+      label={timeWindow.label}
+      custom={customRange}
+      onApply={onApplyRange}
+    />
+  )
 }
 
 export const GanttBoard = memo(function GanttBoard({
+  lastViewport,
   sidebar,
   refreshTick,
   onToast,
@@ -143,33 +190,21 @@ export const GanttBoard = memo(function GanttBoard({
   useSyncExternalStore(subscribeLanguage, getLanguagePreference, getLanguagePreference)
   const { rangeStart, rangeEnd } = timeWindow
   const boardRef = useRef<HTMLElement>(null)
-  const [plans, setPlans] = useState<GanttPlan[] | null>()
-  useEffect(() => {
-    let cancelled = false
-    async function reload() {
-      try {
-        const items = await window.api.listGanttPlans()
-        if (!cancelled) setPlans(items)
-      } catch {
-        if (!cancelled) setPlans(null)
-      }
-    }
-    void reload()
-    return () => { cancelled = true }
-  }, [refreshTick])
-
   const [preferredWidth, setPreferredWidth] = useState(() => {
     const width = Number(readPreference('gantt-width'))
     return width >= MIN_LEFT_WIDTH && width <= MAX_LEFT_WIDTH ? width : DEFAULT_LEFT_WIDTH
   })
-  const [boardWidth, setBoardWidth] = useState(0)
+  // Reuse measurements only, never task rows or scroll position. The initial
+  // layout effect corrects any changes while the calendar was visible.
+  const [{ boardWidth, viewportWidth, viewportHeight }, setViewport] = useState<GanttViewport>(
+    () => lastViewport?.current ?? { boardWidth: 0, viewportWidth: 840, viewportHeight: 800 }
+  )
   const maxLeftWidth = boardWidth ? Math.min(MAX_LEFT_WIDTH, Math.round(boardWidth * 0.58)) : DEFAULT_LEFT_WIDTH
   const leftWidth = Math.min(preferredWidth, maxLeftWidth)
   const totalRows = allRows.length
   const filteredOut = !rows.length && totalRows > 0
   const [isLeftCollapsed, setIsLeftCollapsed] = useState(() => readPreference('gantt-collapsed') === 'true')
   const [hoveredRowId, setHoveredRowId] = useState<string | null>(null)
-  const [viewportWidth, setViewportWidth] = useState(840)
   const [scrollLeft, setScrollLeft] = useState(0)
   const [daySlotMinutes, setDaySlotMinutes] = useState<DaySlotMinutes>(() => {
     const minutes = Number(readPreference('day-slot-minutes'))
@@ -205,6 +240,54 @@ export const GanttBoard = memo(function GanttBoard({
   const hasRows = rows.length > 0
   const locale = getLocale()
   const groups = useMemo(() => groupRowsByMode(rows, groupBy, sortBy), [rows, groupBy, sortBy, locale])
+  const layout = useMemo(() => layoutGanttGroups(groups, collapsedProjects), [groups, collapsedProjects])
+  const [scrollTop, setScrollTop] = useState(0)
+  const rowWindow = useMemo(() => ganttWindow(layout, scrollTop, viewportHeight), [layout, scrollTop, viewportHeight])
+  const recordScroll = (pane: HTMLElement) => setScrollTop(Math.floor(pane.scrollTop / SCROLL_STEP) * SCROLL_STEP)
+
+  useLayoutEffect(() => {
+    const board = boardRef.current
+    if (!board) return
+    const pane = verticalRef.current
+    const body = bodyScrollRef.current
+    let previousWidth = 0
+    const measure = () => {
+      const width = body?.clientWidth ?? 0
+      const next = {
+        boardWidth: board.clientWidth,
+        viewportWidth: width || 840,
+        viewportHeight: pane?.clientHeight || 800
+      }
+      if (body && width && previousWidth && width !== previousWidth) {
+        body.scrollLeft += (previousWidth - width) / 2
+      }
+      previousWidth = width
+      if (pane) recordScroll(pane)
+      if (lastViewport) lastViewport.current = next
+      setViewport(prev => prev.boardWidth === next.boardWidth &&
+        prev.viewportWidth === next.viewportWidth && prev.viewportHeight === next.viewportHeight
+        ? prev : next)
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(board)
+    if (pane) observer.observe(pane)
+    if (body) observer.observe(body)
+    return () => observer.disconnect()
+  }, [hasRows, lastViewport])
+
+  function revealRow(matches: (id: string) => boolean) {
+    const pane = verticalRef.current
+    if (!pane) return
+    const top = ganttRowTop(layout, matches)
+    if (top === undefined) return
+    if (top < pane.scrollTop) pane.scrollTop = top
+    else if (top + TASK_ROW_HEIGHT > pane.scrollTop + pane.clientHeight) {
+      pane.scrollTop = top + TASK_ROW_HEIGHT - pane.clientHeight
+    }
+    recordScroll(pane)
+  }
+
   const groupKeys = groups.filter(group => group.hasHeader).map(group => group.groupKey)
   const allCollapsed = groupKeys.every(key => collapsedProjects.has(key))
   const selectedGroup = selectedRowId
@@ -248,7 +331,7 @@ export const GanttBoard = memo(function GanttBoard({
 
   const selectedHidden = selectedGroup !== undefined && collapsedProjects.has(selectedGroup)
   useLayoutEffect(() => {
-    scrollToRow(verticalRef.current, '[data-gantt-selected]')
+    if (selectedRowId) revealRow(id => id === selectedRowId)
   }, [groupBy, selectedGroup, selectedRowId, selectedHidden])
 
   const hasAnswering = useMemo(
@@ -345,16 +428,16 @@ export const GanttBoard = memo(function GanttBoard({
 
   useLayoutEffect(() => {
     if (!locatedRows) return
-    scrollToRow(verticalRef.current, '[data-gantt-located]')
+    revealRow(id => locatedRows.has(id))
     const clear = setTimeout(() => setLocatedRows(undefined), 2000)
     return () => clearTimeout(clear)
   }, [locatedRows])
 
-  const jumpToTime = (time: number, row: GanttRow, displayTime?: number) => {
+  const jumpToTime = useCallback((time: number, row: GanttRow, displayTime?: number) => {
     // Locating a visible date must not turn it into the start of a new rolling week.
     if (time >= rangeStart && time < rangeEnd) positionTime(time)
     onJumpToTimestamp(time, row, displayTime)
-  }
+  }, [rangeStart, rangeEnd, positionTime, onJumpToTimestamp])
 
   const getZoomFocus = useCallback((clientX?: number) => {
     const body = bodyScrollRef.current
@@ -384,58 +467,10 @@ export const GanttBoard = memo(function GanttBoard({
     if (next.scale !== scale) onScaleChange(next.scale, zoomFocus.current?.time)
   }, [currentZoomIndex, onScaleChange, scale, getZoomFocus])
 
-  useEffect(() => {
-    const el = boardRef.current
-    if (!el) return
-    let frame = 0
-    const observer = new ResizeObserver(() => {
-      if (frame) cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        setBoardWidth(el.clientWidth)
-      })
-    })
-    observer.observe(el)
-    return () => {
-      if (frame) cancelAnimationFrame(frame)
-      observer.disconnect()
-    }
-  }, [])
-
-  // Observe right pane width so timeline columns fill available viewport cleanly
-  useEffect(() => {
-    const el = bodyScrollRef.current
-    if (!el) return
-
-    let previous = el.clientWidth
-    let frame = 0
-    const updateWidth = () => {
-      if (previous && el.clientWidth && el.clientWidth !== previous) {
-        el.scrollLeft += (previous - el.clientWidth) / 2
-      }
-      previous = el.clientWidth
-      setViewportWidth(previous || 840)
-    }
-    updateWidth()
-
-    const observer = new ResizeObserver(() => {
-      if (frame) cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        updateWidth()
-      })
-    })
-    observer.observe(el)
-    return () => {
-      if (frame) cancelAnimationFrame(frame)
-      observer.disconnect()
-    }
-  }, [hasRows])
-
   // Only deliberate navigation changes the horizontal position. Background refreshes
   // and the live clock leave the user's visible time range alone.
   useLayoutEffect(() => {
-    if (!hasRows || !boardWidth) {
+    if (!hasRows || !boardWidth || (lastViewport?.current && lastViewport.current.viewportWidth !== viewportWidth)) {
       lastAutoScrolledKeyRef.current = null
       return
     }
@@ -452,7 +487,7 @@ export const GanttBoard = memo(function GanttBoard({
     } else {
       positionTime(anchorDate)
     }
-  }, [anchorDate, boardWidth, viewportWidth, scale, rangeStart, rangeEnd, hasRows, daySlotMinutes, positionTime, handleHorizontalScroll])
+  }, [anchorDate, boardWidth, viewportWidth, lastViewport, scale, rangeStart, rangeEnd, hasRows, daySlotMinutes, positionTime, handleHorizontalScroll])
 
   // Route wheel events over the ruler to the same scroller as the bars.
   useEffect(() => {
@@ -503,7 +538,10 @@ export const GanttBoard = memo(function GanttBoard({
     }
   }
 
-  const toggleProject = (key: string) => toggleGroups([key], !collapsedProjects.has(key))
+  const expandPanel = useCallback(() => setIsLeftCollapsed(false), [])
+  const toggleProject = useCallback((key: string) => {
+    toggleGroups([key], !collapsedProjects.has(key))
+  }, [toggleGroups, collapsedProjects])
 
   const visibleOrderedRows = useMemo(() => {
     const ordered: GanttRow[] = []
@@ -530,7 +568,7 @@ export const GanttBoard = memo(function GanttBoard({
       ) {
         return
       }
-      if (document.querySelector('dialog[open], [role="dialog"]')) return
+      if (document.querySelector('dialog[open], [role="dialog"]:not([popover]), :popover-open')) return
 
       const mod = e.metaKey || e.ctrlKey
       const key = e.key.toLowerCase()
@@ -651,17 +689,16 @@ export const GanttBoard = memo(function GanttBoard({
 
         {/* Date Label + Scale Switcher + Today + Prev/Next */}
         <div className="flex flex-wrap items-center gap-2 @max-[625px]:w-full @max-[760px]:gap-1">
-          <TimeRangePicker
-            preview={{
-              sidebar, anchor: anchorDate, today, plans: true, events: plans ?? [],
-              emptyMessage: plans === undefined ? '' : plans ? t('当天没有任务计划') : t('无法读取任务计划'),
-              onOpenDay: day => onScaleChange('day', focusDay(day)),
-              onLocate: locatePlan
-            }}
-            range={timeWindow}
-            label={timeWindow.label}
-            custom={customRange}
-            onApply={onApplyRange}
+          <GanttDatePicker
+            refreshTick={refreshTick}
+            sidebar={sidebar}
+            anchorDate={anchorDate}
+            today={today}
+            timeWindow={timeWindow}
+            customRange={customRange}
+            onScaleChange={onScaleChange}
+            onApplyRange={onApplyRange}
+            locatePlan={locatePlan}
           />
 
           <div onKeyDown={e => moveMenuFocus(e, 'horizontal')}
@@ -833,13 +870,15 @@ export const GanttBoard = memo(function GanttBoard({
           {/* Unified Vertical Scroll Container for Left Cards + Right Gantt Cards */}
           <div
             ref={verticalRef}
+            onScroll={event => recordScroll(event.currentTarget)}
             inert={isLoading || undefined}
             className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden flex items-start transition-opacity duration-100 ${
               isLoading ? 'opacity-60 pointer-events-none' : ''
             }`}
           >
-            <ProjectGroupTable
+            <MemoizedProjectGroupTable
               groups={groups}
+              rowWindow={rowWindow}
               width={leftWidth}
               isCollapsed={isLeftCollapsed}
               collapsedProjects={collapsedProjects}
@@ -848,7 +887,7 @@ export const GanttBoard = memo(function GanttBoard({
               hoveredRowId={hoveredRowId}
               onHoverRow={setHoveredRowId}
               onJumpToTimestamp={jumpToTime}
-              onToggleExpandPanel={() => setIsLeftCollapsed(false)}
+              onToggleExpandPanel={expandPanel}
               onToggleProject={toggleProject}
               onSelectRow={onSelectRow}
               attachedRowIds={attachedRowIds}
@@ -874,6 +913,7 @@ export const GanttBoard = memo(function GanttBoard({
 
             <GanttTimeline
               groups={groups}
+              rowWindow={rowWindow}
               listCollapsed={isLeftCollapsed}
               onToggleProject={toggleProject}
               columns={columns}

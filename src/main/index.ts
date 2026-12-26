@@ -27,6 +27,7 @@ import { AnalyticsService } from './services/analytics-service'
 import { AutomationOutboxService } from './services/automation-outbox-service'
 import { BoardOrchestrator } from './services/board-orchestrator'
 import { CalendarSessionScheduler } from './services/calendar-session-scheduler'
+import { createChatStreamSender } from './services/chat-stream-sender'
 import { ChatAttachmentStore } from './services/chat-attachment-store'
 import { createDeterministicTriggerDispatcher } from './services/deterministic-trigger-dispatcher'
 import { DetachedCliRunner } from './services/detached-cli-runner'
@@ -265,7 +266,7 @@ app.whenReady().then(async () => {
   }
   const keepEventIds = new Set(
     cache
-      .listCalendarAutomations()
+      .listCalendarAutomations({ includeOpen: 'runs' })
       .filter((a) => {
         if (!a.activeRunId || !a.agentTool || a.runState === 'stopping' || isSubtaskClosed(a)) return false
         const meta = detachedRunner.readMeta(a.activeRunId)
@@ -380,7 +381,7 @@ app.whenReady().then(async () => {
     ) {
       return
     }
-    const ev = cache.getEffectiveCalendarEvents().find((item) => item.eventId === automation.eventId)
+    const ev = cache.getEffectiveCalendarEvent(automation.eventId)
     const taskTitle = ev?.title?.trim() || automation.createdSessionId
     const projectName = ev?.projectName || automation.projectName || ''
     const label = projectName ? `[${projectName}] ${taskTitle}` : taskTitle
@@ -473,6 +474,10 @@ app.whenReady().then(async () => {
   let taskDeliveryVerifierRef: TaskDeliveryVerifier | undefined
   let outboxServiceRef: AutomationOutboxService | undefined
 
+  const streams = createChatStreamSender(
+    event => send('onTaskChatProgress', event),
+    event => send('onSessionChatStream', event)
+  )
   const taskChatService = new TaskChatService({
     cache,
     settingsStore,
@@ -487,7 +492,7 @@ app.whenReady().then(async () => {
     searchSessions: (query, tool) => orchestrator.searchSessions(query, tool),
     getDashboardSnapshot: (input) => analyticsService.getDashboardSnapshot(input),
     listTriageQueue: () => triageQueueService?.listQueue() ?? [],
-    onProgress: event => send('onTaskChatProgress', event),
+    onProgress: streams.progress,
     onChatUpdated: () => send('onTaskChatUpdated'),
     onAutomationSaved: calendarMutated,
     onReplyCompleted: payload => {
@@ -508,27 +513,21 @@ app.whenReady().then(async () => {
         notifier.markAnswering(event.tool, event.sessionId)
       }
       triageQueueService?.handleSessionStreamEvent(event)
-      send('onSessionChatStream', event)
+      streams.session(event)
     },
     onTurnCompleted: (tool, sessionId, outcome, origin) => {
       void syncTurnFinishedNotification(tool, sessionId, outcome)
       const matched = cache
-        .listCalendarAutomations()
-        .find((a) => a.agentTool === tool && a.createdSessionId === sessionId && !isSubtaskClosed(a))
+        .listCalendarAutomationsForSession(tool, sessionId)
+        .find((a) => !isSubtaskClosed(a))
       if (matched && taskDeliveryVerifierRef) {
         void taskDeliveryVerifierRef.verifySubtaskAfterTurn(matched.eventId, outcome, { origin })
       }
     },
     onTurnCancelled: (tool, sessionId) => {
       const matched = cache
-        .listCalendarAutomations()
-        .find(
-          (a) =>
-            a.agentTool === tool &&
-            a.createdSessionId === sessionId &&
-            !isSubtaskClosed(a) &&
-            a.runState === 'running'
-        )
+        .listCalendarAutomationsForSession(tool, sessionId)
+        .find((a) => !isSubtaskClosed(a) && a.runState === 'running')
       if (matched) {
         const settled = cache.updateCalendarAutomationRuntime(matched.eventId, {
           runState: matched.prNumber ? 'in_review' : 'ready',
@@ -763,6 +762,7 @@ app.whenReady().then(async () => {
   app.once('before-quit', () => {
     quitting = true
     unregisterIpc()
+    streams.stop()
     watcher.stop()
     calendarSessionScheduler.stop()
     taskDeliveryVerifier.stop()

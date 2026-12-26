@@ -179,8 +179,8 @@ export class SessionChatService {
   private resolveBoundTagSharedDirs(tool: ToolType, sessionId: string): string[] {
     if (!this.deps.cache) return []
     const matched = this.deps.cache
-      .listCalendarAutomations()
-      .find((a) => a.agentTool === tool && a.createdSessionId === sessionId && Boolean(a.tagId))
+      .listCalendarAutomationsForSession(tool, sessionId)
+      .find((a) => Boolean(a.tagId))
     const tagId = matched?.tagId
     if (!tagId) return []
     try {

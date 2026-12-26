@@ -166,3 +166,60 @@ describe('local calendar cache helpers', () => {
     }
   })
 })
+
+it('scopes calendar reads without losing local edits or an out-of-scope series deletion anchor', () => {
+  const db = new AppCacheDb(':memory:')
+  try {
+    const series = ['anchor', 'later'].map((id, i) => ({
+      ...makeEvent(id, 10 + i, 11 + i), baseEventId: 'series', isRecurring: true
+    }))
+    const input = { title: 'Edited', startAt: 20, endAt: 30 }
+    db.saveLocalCalendarCache({
+      calendars: [], defaultCalendarName: 'Work', updatedAt: 1,
+      events: [...series, makeEvent('update', 2, 3), makeEvent('unrelated', 3, 4)],
+      pendingOps: [
+        { kind: 'update', eventId: 'update', input: { ...input, eventId: 'update' } },
+        { kind: 'create', tempId: 'draft', input },
+        { kind: 'create', tempId: 'hidden', input }
+      ]
+    })
+    const ids = new Set(['later', 'update', 'draft'])
+    const read = () => db.getEffectiveCalendarEvents(ids)
+    expect(read()).toEqual(db.getEffectiveCalendarEvents().filter(ev => ids.has(ev.eventId)))
+    expect(read().map(ev => ev.title)).toEqual(['Edited', '测试日程', 'Edited'])
+    const local = db.getLocalCalendarCache()
+    local.pendingOps.push({ kind: 'delete', eventId: 'anchor', input: { eventId: 'anchor', span: 'futureEvents' } })
+    db.saveLocalCalendarCache(local)
+    expect(read().map(ev => ev.eventId)).toEqual(['update', 'draft'])
+    expect(db.getEffectiveCalendarEvents(new Set())).toEqual([])
+  } finally {
+    db.close()
+  }
+})
+
+it('selects scheduled work, active runs and session history without mixing tools or dropping closed receipts', () => {
+  const db = new AppCacheDb(':memory:')
+  try {
+    const config = { projectId: null, agentTool: 'codex' as const, autoCreateSession: false, createWorktree: false }
+    for (const eventId of ['manual', 'scheduled', 'preparing', 'closed', 'live', 'other']) {
+      db.upsertCalendarAutomation(eventId, {
+        ...config, agentTool: eventId === 'other' ? 'opencode' : 'codex', autoCreateSession: eventId === 'scheduled'
+      })
+    }
+    db.updateCalendarAutomationRuntime('preparing', { status: 'preparing' })
+    for (const eventId of ['closed', 'live', 'other']) {
+      db.updateCalendarAutomationRuntime(eventId, {
+        status: 'created', createdSessionId: 'same', activeRunId: eventId,
+        runState: eventId === 'closed' ? 'completed' : 'running'
+      })
+    }
+    const ids = (items: { eventId: string }[]) => items.map(a => a.eventId).sort()
+    expect(ids(db.listCalendarAutomations({ includeOpen: 'schedule' }))).toEqual(['preparing', 'scheduled'])
+    expect(ids(db.listCalendarAutomations({ includeOpen: 'runs' }))).toEqual(['live', 'other'])
+    expect(ids(db.listCalendarAutomationsForSession('codex', 'same'))).toEqual(['closed', 'live'])
+    expect(ids(db.listCalendarAutomations({ eventIds: ['closed', 'live'], includeOpen: 'sessions' })))
+      .toEqual(['closed', 'live', 'other'])
+  } finally {
+    db.close()
+  }
+})

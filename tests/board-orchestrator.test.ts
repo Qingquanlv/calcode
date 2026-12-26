@@ -609,6 +609,30 @@ describe('BoardOrchestrator', () => {
     })
   })
 
+  it('limits board reads while retaining closed dependencies and out-of-window watches', async () => {
+    const outside = { ...todaySession, sessionId: 'outside', title: 'Other' }
+    const { board, setWatchedSessions } = createTestBoard([outside])
+    const config = { projectId: null, agentTool: 'codex' as const, autoCreateSession: false, createWorktree: false }
+    cache.upsertCalendarAutomation('Today', { ...config, dependsOnEventIds: ['Tomorrow'] })
+    cache.upsertCalendarAutomation('Tomorrow', config)
+    cache.updateCalendarAutomationRuntime('Tomorrow', { runState: 'cancelled' })
+    cache.upsertCalendarAutomation('active', config)
+    cache.updateCalendarAutomationRuntime('active', { createdSessionId: 'outside', runState: 'running' })
+    cache.upsertCalendarAutomation('unrelated', config)
+    const read = vi.spyOn(cache, 'listCalendarAutomations')
+    const calendar = vi.spyOn(cache, 'getEffectiveCalendarEvents')
+    const { rows } = await board.getBoard(WINDOW_START, WINDOW_END)
+    expect(rows).toMatchObject([{ taskKey: 'Today', dependencyState: 'blocked' }])
+    expect(setWatchedSessions).toHaveBeenCalledWith([outside])
+    expect(read.mock.calls).toEqual([
+      [{ eventIds: ['Today'], includeOpen: 'sessions' }],
+      [{ eventIds: ['Tomorrow'] }]
+    ])
+    expect(calendar).toHaveBeenCalledWith(new Set(['Tomorrow', 'active']))
+    cache.updateCalendarAutomationRuntime('Tomorrow', { runState: 'completed' })
+    expect((await board.getBoard(WINDOW_START, WINDOW_END)).rows[0].dependencyState).toBeUndefined()
+  })
+
   it('looks up each unlinked occurrence by event ID even when titles match', async () => {
     const { board } = createTestBoard([])
     cache.upsertCalendarTasks([{ ...cache.getCalendarTask('Tomorrow')!, taskTitle: 'Today' }])

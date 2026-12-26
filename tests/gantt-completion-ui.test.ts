@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { initializeLanguage, setLanguagePreference } from '../src/shared/i18n'
 import type { GanttRow } from '../src/shared/types'
 import { groupRowsByMode, UNASSIGNED_TASK_GROUP_KEY, type ProjectGroup } from '../src/renderer/src/utils/gantt-math'
-import { TASK_ROW_HEIGHT } from '../src/renderer/src/utils/ui-tokens'
+import { ganttRowTop, ganttWindow, layoutGanttGroups } from '../src/renderer/src/utils/gantt-window'
+import { CARD_GAP_PX, GROUP_HEADER_HEIGHT, TASK_ROW_HEIGHT } from '../src/renderer/src/utils/ui-tokens'
 
 afterEach(() => initializeLanguage('system', 'zh-CN'))
 
@@ -42,6 +43,26 @@ async function renderDrawer(item: GanttRow, drafts = new Map<string, string>()) 
 }
 
 describe('Gantt grouping', () => {
+  it('preserves card heights and absolute positions across collapsed groups and distant scrolls', () => {
+    const groups = groupRowsByMode(Array.from({ length: 10000 }, (_, i) => ({
+      ...row, rowId: String(i), tagId: String(Math.floor(i / 100))
+    })))
+    const layout = layoutGanttGroups(groups, new Set([groups[0].groupKey]))
+    const shell = GROUP_HEADER_HEIGHT + 2 + CARD_GAP_PX
+    expect(layout.height).toBe(100 * shell + 9900 * TASK_ROW_HEIGHT)
+    expect(ganttRowTop(layout, id => id === '0')).toBeUndefined()
+    expect(ganttRowTop(layout, id => id === '100')).toBe(12 + shell + 1 + GROUP_HEADER_HEIGHT)
+    for (const y of [0, 5000, 200000, layout.height + 10000]) {
+      const { cards, before, after } = ganttWindow(layout, y, 640)
+      expect(cards.flatMap(card => card.rows).length).toBeLessThan(36)
+      expect(before + after + cards.reduce((sum, card) =>
+        sum + shell + card.beforeRows + card.afterRows + card.rows.length * TASK_ROW_HEIGHT, 0
+      )).toBe(layout.height)
+    }
+    expect(ganttWindow(layout, layout.height, 640).cards.at(-1)?.rows.at(-1)?.rowId).toBe('9999')
+  })
+
+
   it.each([['zh-CN', '已报错', '不可用'], ['en', 'Error', 'Unavailable']] as const)(
     'highlights execution errors without flagging unavailable sessions in %s', async (language, error, unavailable) => {
       setLanguagePreference(language)
@@ -112,6 +133,25 @@ describe('Gantt grouping', () => {
     expect(table.includes('定位至会话开始时间')).toBe(width >= 520)
     expect(header.includes('结束时间')).toBe(width >= 520)
     expect(table.includes('定位至会话结束时间')).toBe(width >= 520)
+  })
+
+  it('preserves the reply boundary, clipping and status in one timeline bar per turn', async () => {
+    const turn = {
+      turnIndex: 0, userSentAt: 1000, assistantReplyAt: 1200, blueEndAt: 2000,
+      userPreview: '', assistantPreview: '', userText: '', assistantText: '', isQuestioningBack: false
+    }
+    const draw = (times: Partial<typeof turn>) => renderTimeline(
+      groupRowsByMode([{ ...row, status: 'questioning', turns: [{ ...turn, ...times }] }]), new Set()
+    )
+    const both = await draw({})
+    expect(both).toContain('left:100px;width:100px;background:linear-gradient(to right, #3370FF 20px, #FF8800 20px)')
+    expect(both).toContain('gantt-tail-ping-dot--questioning')
+    const reply = await draw({ userSentAt: -2000, assistantReplyAt: -1000 })
+    expect(reply).toContain('left:0;width:200px;background:#FF8800')
+    expect(reply).toContain('rounded-l-none')
+    const thinking = await draw({ assistantReplyAt: 6000, blueEndAt: 7000 })
+    expect(thinking).toContain('left:100px;width:400px;background:#3370FF')
+    expect(thinking).not.toContain('gantt-tail-ping-dot')
   })
 
   it('keeps collapsed projects identifiable and expandable when the task list is hidden', async () => {

@@ -512,7 +512,7 @@ export class TaskDeliveryVerifier {
         }
       }
       const pushFn = this.deps.commitAndPush ?? commitAndPushWorktree
-      const ev = cache.getEffectiveCalendarEvents().find((e) => e.eventId === input.eventId)
+      const ev = cache.getEffectiveCalendarEvent(input.eventId)
       const msg = input.commitMessage?.trim() || `${ev?.title || automation.tagName || automation.worktreeBranch || 'deliver task'}`
       const res = await pushFn({
         worktreePath: automation.worktreePath,
@@ -541,7 +541,7 @@ export class TaskDeliveryVerifier {
       }
       if (wt.dirtyFiles > 0 || wt.aheadCount > 0) {
         const pushFn = this.deps.commitAndPush ?? commitAndPushWorktree
-        const ev = cache.getEffectiveCalendarEvents().find((e) => e.eventId === input.eventId)
+        const ev = cache.getEffectiveCalendarEvent(input.eventId)
         const pushRes = await pushFn({
           worktreePath: automation.worktreePath,
           branchName,
@@ -567,7 +567,7 @@ export class TaskDeliveryVerifier {
         }
       }
 
-      const ev = cache.getEffectiveCalendarEvents().find((e) => e.eventId === input.eventId)
+      const ev = cache.getEffectiveCalendarEvent(input.eventId)
       const issueNum = extractIssueNumber(automation.sourceRef)
       const prTitle = input.prTitle?.trim() || ev?.title || automation.tagName || branchName
       const baseBody = input.prBody?.trim() || automation.workerSummary || ev?.notes || ''
