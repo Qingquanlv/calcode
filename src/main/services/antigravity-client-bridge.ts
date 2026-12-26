@@ -730,7 +730,8 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
       signal?.removeEventListener('abort', onAbort)
       resolvePromise()
     }, ms)
-    timer.unref?.()
+    // Keep the timer ref'd: in standalone agy-client-runner.js, stdin has already ended,
+    // so an unref'd sleep timer would let Node exit 0 silently mid-poll.
     signal?.addEventListener('abort', onAbort, { once: true })
   })
 }

@@ -373,4 +373,67 @@ if (sub === 'new-conversation') {
       })
     ).toBe(runnerPath)
   })
+
+  it('keeps the standalone agy-client-runner process alive across sleep() waits and emits the Enable guide on disabled sidecar', async () => {
+    const home = makeTemp('calcode-agy-runner-sleep-')
+    const binDir = join(home, 'bin')
+    const repoDir = join(home, 'demo-repo')
+    mkdirSync(binDir, { recursive: true })
+    mkdirSync(repoDir, { recursive: true })
+    // Stub macOS `open` so the subprocess never pops the real GUI during tests.
+    writeFileSync(join(binDir, 'open'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+
+    const projectRoot = process.cwd()
+    const runnerBootstrap = [
+      'const path = require("node:path");',
+      'const { createJiti } = require("jiti");',
+      `const root = ${JSON.stringify(projectRoot)};`,
+      'const jiti = createJiti(path.join(root, "package.json"), { alias: { "@shared": path.join(root, "src/shared") } });',
+      'process.argv = [process.argv[0], "agy-client-runner-entry.ts", "launch", "--title", "Sleep Test", "--project-name", "demo-repo"];',
+      'void jiti.import(path.join(root, "src/main/agy-client-runner-entry.ts"));'
+    ].join('\n')
+    const result = await new Promise<{ code: number | null; stdout: string; stderr: string }>((resolvePromise, rejectPromise) => {
+      const child = spawn(
+        process.execPath,
+        ['-e', runnerBootstrap],
+        {
+          cwd: repoDir,
+          env: {
+            ...process.env,
+            NODE_PATH: join(projectRoot, 'node_modules'),
+            PATH: `${binDir}:${process.env.PATH ?? ''}`,
+            CALCODE_AGY_BRIDGE_HOME: home,
+            CALCODE_AGY_WAIT_READY_MS: '150'
+          },
+          stdio: ['pipe', 'pipe', 'pipe']
+        }
+      )
+      let stdout = ''
+      let stderr = ''
+      child.stdout.on('data', (d) => {
+        stdout += String(d)
+      })
+      child.stderr.on('data', (d) => {
+        stderr += String(d)
+      })
+      child.on('error', rejectPromise)
+      child.on('close', (code) => resolvePromise({ code, stdout, stderr }))
+      child.stdin.end(`${JSON.stringify({ event: 'user', message: { content: 'ping' } })}\n`)
+    })
+
+    expect(result.code).toBe(1)
+    const lines = result.stdout
+      .trim()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { event?: string; result?: { status?: string; error?: string } })
+    expect(lines).toHaveLength(1)
+    expect(lines[0]).toMatchObject({
+      event: 'result',
+      result: {
+        status: 'ERROR',
+        error: expect.stringContaining('Automations')
+      }
+    })
+  })
 })
