@@ -594,12 +594,20 @@ export async function pingAntigravitySidecar(
   }
 }
 
-export function resolveAgyClientRunnerScriptPath(): string {
-  const builtSibling = join(__dirname, 'agy-client-runner.js')
+export function resolveAgyClientRunnerScriptPath(opts?: {
+  moduleDir?: string
+  cwd?: string
+}): string {
+  const baseDir = opts?.moduleDir ?? __dirname
+  const cwd = opts?.cwd ?? process.cwd()
+  const builtSibling = join(baseDir, 'agy-client-runner.js')
   if (existsSync(builtSibling)) return builtSibling
-  const builtOut = resolve(process.cwd(), 'out/main/agy-client-runner.js')
+  // Rollup splits shared modules into out/main/chunks/*.js while entry scripts live in out/main/.
+  const builtParent = resolve(baseDir, '../agy-client-runner.js')
+  if (existsSync(builtParent)) return builtParent
+  const builtOut = resolve(cwd, 'out/main/agy-client-runner.js')
   if (existsSync(builtOut)) return builtOut
-  const sourceEntry = resolve(__dirname, '../agy-client-runner-entry.ts')
+  const sourceEntry = resolve(baseDir, '../agy-client-runner-entry.ts')
   if (existsSync(sourceEntry)) return sourceEntry
   return builtSibling
 }

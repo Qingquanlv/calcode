@@ -16,6 +16,7 @@ import { AppCacheDb } from '../src/main/db/app-cache'
 import {
   ensureAntigravityClientSidecar,
   pingAntigravitySidecar,
+  resolveAgyClientRunnerScriptPath,
   runAntigravityClientSession
 } from '../src/main/services/antigravity-client-bridge'
 
@@ -353,5 +354,23 @@ if (sub === 'new-conversation') {
     } finally {
       db.close()
     }
+  })
+
+  it('resolves out/main/agy-client-runner.js from a code-split out/main/chunks directory regardless of process cwd', () => {
+    const root = makeTemp('calcode-agy-runner-resolve-')
+    const outMainDir = join(root, 'out', 'main')
+    const chunksDir = join(outMainDir, 'chunks')
+    const unrelatedCwd = join(root, 'unrelated-cwd')
+    mkdirSync(chunksDir, { recursive: true })
+    mkdirSync(unrelatedCwd, { recursive: true })
+    const runnerPath = join(outMainDir, 'agy-client-runner.js')
+    writeFileSync(runnerPath, '// built runner\n', 'utf8')
+
+    expect(
+      resolveAgyClientRunnerScriptPath({
+        moduleDir: chunksDir,
+        cwd: unrelatedCwd
+      })
+    ).toBe(runnerPath)
   })
 })
