@@ -1,6 +1,7 @@
 import type {
   AgentEffortLevel,
   AgentLauncherTool,
+  CalendarAutomationSnapshot,
   CalendarChatMutationAction,
   CalendarLaunchMode,
   CalendarMutationSpan
@@ -530,6 +531,39 @@ export function executeCalendarTool(
       calendarName: existing.calendarName
     }
     if (name === 'delete_calendar_event') {
+      const existingAuto = ctx.cache.getCalendarAutomation(existing.eventId)
+      const previousAutomation: CalendarAutomationSnapshot | undefined = existingAuto
+        ? {
+            projectId: existingAuto.projectId ?? null,
+            projectName: existingAuto.projectName ?? null,
+            projectPath: existingAuto.projectPath ?? null,
+            tagId: existingAuto.tagId ?? null,
+            tagName: existingAuto.tagName ?? null,
+            priority: existingAuto.priority,
+            ...(existingAuto.sourceKind ? { sourceKind: existingAuto.sourceKind } : {}),
+            sourceRef: existingAuto.sourceRef ?? null,
+            sourceUrl: existingAuto.sourceUrl ?? null,
+            description: existingAuto.description ?? null,
+            agentTool: existingAuto.agentTool ?? null,
+            agentModel: existingAuto.agentModel ?? null,
+            agentEffort: existingAuto.agentEffort ?? null,
+            autoCreateSession: Boolean(existingAuto.autoCreateSession),
+            allowEarlyStart: Boolean(existingAuto.allowEarlyStart),
+            dependsOnEventIds: [...(existingAuto.dependsOnEventIds ?? [])],
+            createWorktree: Boolean(existingAuto.createWorktree),
+            baseBranch: existingAuto.baseBranch ?? null,
+            launchMode: existingAuto.launchMode ?? 'scheduled',
+            bindingId: existingAuto.bindingId ?? null,
+            preRunPrompt: existingAuto.preRunPrompt ?? null,
+            ...(existingAuto.deliveryMode ? { deliveryMode: existingAuto.deliveryMode } : {}),
+            ...(existingAuto.status === 'pending' ||
+            existingAuto.status === 'queued' ||
+            existingAuto.status === 'missed' ||
+            existingAuto.status === 'failed'
+              ? { status: existingAuto.status }
+              : {})
+          }
+        : undefined
       const deleted = ctx.cache.deleteLocalCalendarEvent({
         eventId: existing.eventId,
         baseEventId: existing.baseEventId,
@@ -537,6 +571,7 @@ export function executeCalendarTool(
         span
       })
       if (!deleted) return { ok: false, result: { error: '日程已不存在，请刷新后重试' } }
+      if (existingAuto) ctx.onAutomationSaved?.()
       ctx.calendarActions.push({
         kind: 'delete',
         eventId: existing.eventId,
@@ -547,7 +582,8 @@ export function executeCalendarTool(
       ctx.undoEntries.push({
         kind: 'recreate_deleted',
         eventId: existing.eventId,
-        previousPayload
+        previousPayload,
+        ...(previousAutomation ? { previousAutomation } : {})
       })
       return {
         ok: true,

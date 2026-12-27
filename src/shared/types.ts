@@ -267,6 +267,7 @@ export interface ElectronAPI {
   dispatchGithubEventToChat(eventId: string, confirmInterrupted?: boolean): Promise<{
     ok: boolean
     error?: string
+    dispatchedEventIds?: string[]
   }>
   ignoreGithubEvent(eventId: string, reason?: string): Promise<{ ok: boolean }>
   listTriageQueue(): Promise<TriageQueueItem[]>
@@ -299,6 +300,7 @@ export interface ElectronAPI {
     tool: TriageStateTool
     sessionId: string
     lastMessageTs: number
+    eventId?: string | null
     rowId?: string
     projectName?: string
     taskKey?: string

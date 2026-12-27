@@ -1,3 +1,4 @@
+import { resolveReopenedRunState } from '../../shared/calendar-events'
 import { isSubtaskSessionAcceptable, isSubtaskSessionUnfinished } from '../../shared/dashboard-completion'
 import { t } from '../../shared/i18n'
 import type {
@@ -215,6 +216,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     cache.deleteCalendarAutomation(eventId)
     const automation = cache.getCalendarAutomation(eventId)
     calendarSessionScheduler?.requestTick?.()
+    deps.onAutomationMutated?.()
     deps.onBoardChanged?.()
     triageQueueService?.notifyBoardUpdated()
     return { ok: true, automation }
@@ -245,6 +247,22 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       JSON.stringify([tool ?? '', sessionId ?? ''])
 
     if (!input.completed) {
+      const reopenLinkedAutomation = () => {
+        const task = cache.getCalendarTask(input.taskKey)
+        const eventIds = Array.from(new Set((task?.plannedBlocks ?? []).map((b) => b.eventId)))
+        for (const evId of eventIds) {
+          const auto = cache.getCalendarAutomation(evId)
+          if (!auto) continue
+          if (auto.closedAt != null || auto.runState === 'completed') {
+            const reopened = cache.updateCalendarAutomationRuntime(evId, {
+              runState: resolveReopenedRunState(auto),
+              closedReason: null,
+              closedAt: null
+            })
+            if (reopened) deps.onAutomationUpdated?.(reopened)
+          }
+        }
+      }
       const reopenTargets: SubtaskCompletionTarget[] =
         input.sessions && input.sessions.length > 0
           ? input.sessions.map((s) => ({ tool: s.tool ?? null, sessionId: s.sessionId ?? null }))
@@ -268,7 +286,9 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
         }
         if (updatedCount > 0) {
           cache.setLocalCompletion(input.taskKey, null, null, null)
+          reopenLinkedAutomation()
           calendarSessionScheduler?.requestTick?.()
+          deps.onAutomationMutated?.()
           deps.onBoardChanged?.()
           triageQueueService?.notifyBoardUpdated()
         }
@@ -276,7 +296,9 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       }
 
       cache.setTaskLocalCompletion(input.taskKey, false, nowMs)
+      reopenLinkedAutomation()
       calendarSessionScheduler?.requestTick?.()
+      deps.onAutomationMutated?.()
       deps.onBoardChanged?.()
       triageQueueService?.notifyBoardUpdated()
       return { ok: true, status: 'reopened' }
@@ -544,6 +566,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     }
 
     calendarSessionScheduler?.requestTick?.()
+    deps.onAutomationMutated?.()
     deps.onBoardChanged?.()
     triageQueueService?.notifyBoardUpdated()
 

@@ -1503,6 +1503,7 @@ export class TaskChatService {
           occurrenceAt,
           createdTagId,
           hadAutomation,
+          previousAutomation,
           previousPriority,
           previousAllowEarlyStart,
           previousDependsOnEventIds,
@@ -1557,12 +1558,16 @@ export class TaskChatService {
             }
           } else if (kind === 'recreate_deleted' && previousPayload) {
             cache.restoreDeletedLocalCalendarEvent(eventId, previousPayload)
+            if (eventId && previousAutomation) {
+              cache.restoreCalendarAutomation(eventId, previousAutomation)
+            }
           } else {
             throw new Error(t('该条日程缺少撤销信息'))
           }
         }
         cache.markTaskChatMessageUndone(messageId)
       })
+      this.deps.onAutomationSaved?.()
       return { ok: true, message: cache.getTaskChatMessage(messageId) }
     } catch (err) {
       return { ok: false, message: msg, error: err instanceof Error ? err.message : String(err) }

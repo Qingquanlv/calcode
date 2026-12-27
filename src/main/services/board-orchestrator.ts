@@ -1,6 +1,6 @@
 import { t } from '../../shared/i18n'
 import { sessionKey, TOOL_ORDER } from '../../shared/agents'
-import { isSubtaskClosed, overlapsRange, singlePlannedBlock } from '../../shared/calendar-events'
+import { isSubtaskClosed, overlapsRange, resolveReopenedRunState, singlePlannedBlock } from '../../shared/calendar-events'
 import { evaluateTaskDependencies } from '../../shared/task-dependencies'
 import type {
   AppSettings,
@@ -8,6 +8,7 @@ import type {
   BoardSnapshot,
   BoardUpdate,
   CachedSummary,
+  CalendarEventAutomation,
   CalendarTask,
   GanttCompletionInput,
   GanttRow,
@@ -87,6 +88,7 @@ export interface BoardOrchestratorDeps {
   generateSummaryFn?: typeof generateSessionSummary
   generateReviewFn?: typeof generateReviewReport
   analyticsService?: Pick<AnalyticsService, 'getDashboardSnapshot'>
+  onAutomationUpdated?: (automation: CalendarEventAutomation) => void
   now?: () => number
 }
 
@@ -144,6 +146,7 @@ export class BoardOrchestrator {
   private readonly generateSummaryFn: typeof generateSessionSummary
   private readonly generateReviewFn: typeof generateReviewReport
   private analyticsService?: Pick<AnalyticsService, 'getDashboardSnapshot'>
+  private readonly onAutomationUpdated?: (automation: CalendarEventAutomation) => void
   private readonly now: () => number
   private readonly isSessionBusy: NonNullable<BoardOrchestratorDeps['isSessionBusy']>
   private readonly isSubtaskDelivering: NonNullable<BoardOrchestratorDeps['isSubtaskDelivering']>
@@ -189,6 +192,7 @@ export class BoardOrchestrator {
     this.generateSummaryFn = deps.generateSummaryFn ?? generateSessionSummary
     this.generateReviewFn = deps.generateReviewFn ?? generateReviewReport
     this.analyticsService = deps.analyticsService
+    this.onAutomationUpdated = deps.onAutomationUpdated
     this.now = deps.now ?? (() => Date.now())
   }
 
@@ -900,25 +904,70 @@ export class BoardOrchestrator {
       const setLocal = () => {
         const nowMs = this.now()
         this.cache.setLocalCompletion(taskKey, tool, sessionId, completed ? nowMs : null)
-        // Keep calendar_event_automation runState aligned when completing/reopening from Gantt.
-        const eventId = input.eventId
-        if (eventId) {
-          const auto = this.cache.getCalendarAutomation(eventId)
-          if (auto) {
-            if (completed) {
-              this.cache.updateCalendarAutomationRuntime(eventId, {
+        // Keep calendar_event_automation runState and manual completion index aligned when completing/reopening from Gantt.
+        const targetEventIds: string[] = input.eventId
+          ? [input.eventId]
+          : Array.from(
+              new Set(
+                (this.cache.getCalendarTask(taskKey)?.plannedBlocks ?? []).map((b) => b.eventId)
+              )
+            )
+        const targetAutos = targetEventIds
+          .map((evId) => ({ evId, auto: this.cache.getCalendarAutomation(evId) }))
+          .filter((entry): entry is { evId: string; auto: CalendarEventAutomation } => Boolean(entry.auto))
+        if (completed) {
+          const bindings = this.cache.getBindingsForTask(taskKey)
+          const hasUnfinishedSibling = (() => {
+            const seenKeys = new Set<string>()
+            const isOpenSibling = (tTool: ToolType, sId: string) => {
+              const sk = sessionKey(tTool, sId)
+              if (seenKeys.has(sk)) return false
+              seenKeys.add(sk)
+              if (tTool === tool && sId === sessionId) return false
+              return this.cache.getLocalCompletion(taskKey, tTool, sId) === undefined
+            }
+            for (const b of bindings) {
+              if (isOpenSibling(b.tool, b.sessionId)) return true
+            }
+            for (const { auto } of targetAutos) {
+              if (auto.agentTool && auto.createdSessionId) {
+                if (isOpenSibling(auto.agentTool, auto.createdSessionId)) return true
+              }
+            }
+            for (const r of this.latestActiveRows) {
+              if (r.taskKey !== taskKey || !r.tool || !r.sessionId) continue
+              if (r.status === 'completed') continue
+              if (isOpenSibling(r.tool, r.sessionId)) return true
+            }
+            return false
+          })()
+          if (!hasUnfinishedSibling) {
+            for (const { evId, auto } of targetAutos) {
+              const updatedAuto = this.cache.updateCalendarAutomationRuntime(evId, {
                 ...(auto.status === 'queued' ? { status: 'pending' } : {}),
                 runState: 'completed',
                 autoCreateSession: false,
                 closedReason: auto.closedReason ?? 'manual_accept',
                 closedAt: auto.closedAt ?? nowMs
               })
-            } else if (auto.closedAt != null || auto.runState === 'completed') {
-              this.cache.updateCalendarAutomationRuntime(eventId, {
-                runState: 'ready',
+              if (updatedAuto) this.onAutomationUpdated?.(updatedAuto)
+            }
+            if (tool && sessionId && bindingSource === 'auto' && bindings.length === 0) {
+              this.cache.setLocalCompletion(taskKey, null, null, nowMs)
+            }
+          }
+        } else {
+          if (tool && sessionId) {
+            this.cache.setLocalCompletion(taskKey, null, null, null)
+          }
+          for (const { evId, auto } of targetAutos) {
+            if (auto.closedAt != null || auto.runState === 'completed') {
+              const reopenedAuto = this.cache.updateCalendarAutomationRuntime(evId, {
+                runState: resolveReopenedRunState(auto),
                 closedReason: null,
                 closedAt: null
               })
+              if (reopenedAuto) this.onAutomationUpdated?.(reopenedAuto)
             }
           }
         }

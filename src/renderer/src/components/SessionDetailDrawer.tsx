@@ -1280,29 +1280,36 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
         setCancelling(false)
         return
       }
-      // Fallback sync for Turn 1 runs cancelled via CalendarSessionScheduler (which do not emit onSessionChatStream).
+      // Fallback sync for Turn 1 runs cancelled via CalendarSessionScheduler (which may take >2.2s to SIGKILL).
       if (cancelFallbackTimerRef.current !== null) {
         window.clearTimeout(cancelFallbackTimerRef.current)
       }
-      cancelFallbackTimerRef.current = window.setTimeout(() => {
-        cancelFallbackTimerRef.current = null
-        void window.api
-          .getSessionDetail(targetTool, targetSessionId)
-          .then((latest) => {
-            if (mountedSessionKeyRef.current !== targetKey) return
-            if (!latest.isSending) {
-              sendingInFlightRef.current = false
-              canStopSessionRef.current = false
-              setRemoteSending(false)
-              setCancelling(false)
-              setLiveStatus(prev => (prev === 'sending' ? 'idle' : prev))
-              if (latest.state) setDetailState(latest.state)
-            }
-          })
-          .catch(() => {
-            if (mountedSessionKeyRef.current === targetKey) setCancelling(false)
-          })
-      }, 2_200)
+      const scheduleCancelSync = (attempt: number) => {
+        cancelFallbackTimerRef.current = window.setTimeout(() => {
+          cancelFallbackTimerRef.current = null
+          void window.api
+            .getSessionDetail(targetTool, targetSessionId)
+            .then((latest) => {
+              if (mountedSessionKeyRef.current !== targetKey) return
+              if (!latest.isSending) {
+                sendingInFlightRef.current = false
+                canStopSessionRef.current = false
+                setRemoteSending(false)
+                setCancelling(false)
+                setLiveStatus(prev => (prev === 'sending' ? 'idle' : prev))
+                if (latest.state) setDetailState(latest.state)
+              } else if (attempt < 3) {
+                scheduleCancelSync(attempt + 1)
+              } else {
+                setCancelling(false)
+              }
+            })
+            .catch(() => {
+              if (mountedSessionKeyRef.current === targetKey) setCancelling(false)
+            })
+        }, 2_200)
+      }
+      scheduleCancelSync(1)
     } catch (err) {
       if (mountedSessionKeyRef.current !== targetKey) return
       setCancelling(false)

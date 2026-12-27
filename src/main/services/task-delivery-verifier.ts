@@ -344,6 +344,24 @@ export class TaskDeliveryVerifier {
       return this.commitRunState(eventId, automation.prNumber ? 'in_review' : 'ready', null)
     }
 
+    const finalizeStoppingIfRequested = (): CalendarEventAutomation | null => {
+      const latest = cache.getCalendarAutomation(eventId)
+      if (!latest || latest.runState !== 'stopping') return null
+      const nowMs = this.deps.now ? this.deps.now() : Date.now()
+      const finalized = cache.updateCalendarAutomationRuntime(eventId, {
+        ...(latest.status === 'running' || latest.status === 'preparing' || latest.status === 'queued'
+          ? { status: latest.createdSessionId ? 'created' : 'pending' }
+          : {}),
+        runState: 'cancelled',
+        autoCreateSession: false,
+        closedReason: latest.closedReason ?? 'stopped',
+        closedAt: latest.closedAt ?? nowMs,
+        lastError: null
+      })
+      if (finalized) this.deps.onAutomationUpdated?.(finalized)
+      return finalized ?? latest
+    }
+
     const shouldPushOnly = deliveryMode === 'push' || Boolean(automation.prNumber)
     this.deliveringEventIds.add(eventId)
     try {
@@ -358,6 +376,8 @@ export class TaskDeliveryVerifier {
           eventId,
           action: 'commit_and_push'
         })
+        const stoppedAfterPush = finalizeStoppingIfRequested()
+        if (stoppedAfterPush) return stoppedAfterPush
         if (!pushRes.ok) {
           return this.commitRunState(
             eventId,
@@ -380,6 +400,8 @@ export class TaskDeliveryVerifier {
         action: 'create_pr',
         prBody: report?.summary || undefined
       })
+      const stoppedAfterPr = finalizeStoppingIfRequested()
+      if (stoppedAfterPr) return stoppedAfterPr
       if (!prRes.ok) {
         return this.commitRunState(
           eventId,
@@ -396,6 +418,8 @@ export class TaskDeliveryVerifier {
       }
       return updatedAuto
     } catch (err) {
+      const stoppedOnErr = finalizeStoppingIfRequested()
+      if (stoppedOnErr) return stoppedOnErr
       const msg = err instanceof Error ? err.message : t('操作失败')
       return this.commitRunState(
         eventId,
@@ -576,6 +600,11 @@ export class TaskDeliveryVerifier {
           ? `${baseBody ? `${baseBody}\n\n` : ''}Closes #${issueNum}`
           : baseBody
 
+      const beforeCreatePr = cache.getCalendarAutomation(input.eventId)
+      if (beforeCreatePr && (isSubtaskClosed(beforeCreatePr) || beforeCreatePr.runState === 'stopping')) {
+        return { ok: false, error: t('该任务正在停止中，请等待停止确认后再操作') }
+      }
+
       const config = cache.getGithubAutomationConfig()
       const createPrFn = this.deps.createPr ?? createRemotePr
       const created = await createPrFn({
@@ -594,17 +623,20 @@ export class TaskDeliveryVerifier {
       if (!created.ok) {
         return { ok: false, error: created.error }
       }
+      const latestAfterPr = cache.getCalendarAutomation(input.eventId)
+      const stoppedDuringPr = Boolean(
+        latestAfterPr && (isSubtaskClosed(latestAfterPr) || latestAfterPr.runState === 'stopping')
+      )
       const updated = cache.updateCalendarAutomationRuntime(input.eventId, {
         prProvider: remoteTarget.provider,
         prRepo: remoteTarget.repo,
         prNumber: created.number,
         prUrl: created.url,
         prState: 'open',
-        runState: 'in_review',
-        lastError: null
+        ...(stoppedDuringPr ? {} : { runState: 'in_review', lastError: null })
       })
       if (updated) this.deps.onAutomationUpdated?.(updated)
-      if (created.number && !created.existed) {
+      if (created.number && !created.existed && !stoppedDuringPr) {
         this.enqueueOutboxNotification(
           updated ?? automation,
           binding,

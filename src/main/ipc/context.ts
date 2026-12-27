@@ -1,6 +1,6 @@
 import type { IpcMainInvokeEvent } from 'electron'
 import type { IpcRequest } from '../../shared/ipc'
-import type { ElectronAPI } from '../../shared/types'
+import type { CalendarEventAutomation, ElectronAPI } from '../../shared/types'
 import type { AppCacheDb } from '../db/app-cache'
 import type { AnalyticsService } from '../services/analytics-service'
 import type { AutomationOutboxService } from '../services/automation-outbox-service'
@@ -35,6 +35,8 @@ export interface RegisterIpcDeps {
   speechService?: SpeechService
   attachmentStore?: ChatAttachmentStore
   onBoardChanged?: () => void
+  onAutomationUpdated?: (automation: CalendarEventAutomation) => void
+  onAutomationMutated?: () => void
   pickProjectFolder: () => Promise<string | null>
   pickTaskChatImagePaths?: () => Promise<string[] | null>
   tagSharedBaseDir?: string

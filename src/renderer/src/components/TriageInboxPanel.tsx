@@ -444,6 +444,7 @@ export function TriageInboxPanel({
         tool: item.tool,
         sessionId: item.sessionId,
         lastMessageTs: item.lastMessageTs,
+        eventId: item.eventId ?? undefined,
         rowId: item.hasSession ? item.rowId : undefined,
         projectName: item.projectName,
         taskKey: item.taskKey,
@@ -570,14 +571,20 @@ export function TriageInboxPanel({
     setBusyAction(`replay:${commentEventIds[0]}`)
     try {
       let dispatched = 0
+      const handledIds = new Set<string>()
       for (const triggerEventId of commentEventIds) {
+        if (handledIds.has(triggerEventId)) continue
         const res = await window.api.dispatchGithubEventToChat(triggerEventId)
         if (!res.ok) {
           onToast(res.error || t('补发评论失败'), 'error')
           onRefresh()
           return
         }
-        dispatched += 1
+        const batchIds = res.dispatchedEventIds && res.dispatchedEventIds.length > 0
+          ? res.dispatchedEventIds
+          : [triggerEventId]
+        for (const id of batchIds) handledIds.add(id)
+        dispatched += batchIds.length
       }
       await recordReceipt(item, {
         optionKey: optionMeta.optionKey,

@@ -39,6 +39,10 @@ export function automationToSnapshot(
     tagId: auto.tagId ?? null,
     tagName: auto.tagName ?? null,
     priority: auto.priority,
+    ...(auto.sourceKind ? { sourceKind: auto.sourceKind } : {}),
+    sourceRef: auto.sourceRef ?? null,
+    sourceUrl: auto.sourceUrl ?? null,
+    description: auto.description ?? null,
     agentTool: auto.agentTool ?? null,
     agentModel: auto.agentModel ?? null,
     agentEffort: auto.agentEffort ?? null,
@@ -73,6 +77,14 @@ export function automationInputToSnapshot(
     tagId: input.tagId ?? null,
     tagName: input.tagName ?? null,
     priority: input.priority !== undefined ? input.priority ?? 'P1' : existing?.priority ?? 'P1',
+    ...(input.sourceKind !== undefined
+      ? { sourceKind: input.sourceKind }
+      : existing?.sourceKind
+        ? { sourceKind: existing.sourceKind }
+        : {}),
+    sourceRef: input.sourceRef !== undefined ? input.sourceRef ?? null : existing?.sourceRef ?? null,
+    sourceUrl: input.sourceUrl !== undefined ? input.sourceUrl ?? null : existing?.sourceUrl ?? null,
+    description: input.description !== undefined ? input.description ?? null : existing?.description ?? null,
     agentTool: input.agentTool ?? null,
     agentModel: input.agentModel ?? null,
     agentEffort: input.agentEffort ?? null,
@@ -121,6 +133,10 @@ export function areAutomationSnapshotsEqual(
     (a.tagId ?? null) === (b.tagId ?? null) &&
     (a.tagName ?? null) === (b.tagName ?? null) &&
     (a.priority ?? 'P1') === (b.priority ?? 'P1') &&
+    (a.sourceKind ?? 'manual') === (b.sourceKind ?? 'manual') &&
+    (a.sourceRef ?? null) === (b.sourceRef ?? null) &&
+    (a.sourceUrl ?? null) === (b.sourceUrl ?? null) &&
+    (a.description ?? null) === (b.description ?? null) &&
     (a.agentTool ?? null) === (b.agentTool ?? null) &&
     (a.agentModel ?? null) === (b.agentModel ?? null) &&
     (a.agentEffort ?? null) === (b.agentEffort ?? null) &&

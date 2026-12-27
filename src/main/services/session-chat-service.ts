@@ -521,8 +521,22 @@ export class SessionChatService {
     const armIdleTimer = () => {
       clearIdleTimer()
       idleTimer = setTimeout(() => {
+        if (finished) return
         killChild()
         finish(t('响应超时（10分钟），已自动终止'))
+        this.deps.onTurnCompleted?.(
+          input.tool,
+          input.sessionId,
+          {
+            exitCode: null,
+            signal: 'SIGTERM',
+            stdoutTail,
+            stderrTail: stderrText,
+            isTransientError: false,
+            timeoutReason: 'idle'
+          },
+          turnOrigin
+        )
       }, idleTimeoutMs)
       idleTimer.unref?.()
     }
@@ -733,16 +747,32 @@ export class SessionChatService {
       })
     }
 
-    const armIdleTimer = () => {
+    const armIdleTimer = (delayMs = idleTimeoutMs) => {
       clearIdleTimer()
       idleTimer = setTimeout(() => {
+        if (finished) return
         this.cancelledRunIds.add(handle.runId)
         handle.stop()
         finish(t('响应超时（10分钟），已自动终止'))
-      }, idleTimeoutMs)
+        this.cancelledRunIds.delete(handle.runId)
+        this.deps.onTurnCompleted?.(
+          tool,
+          sessionId,
+          {
+            exitCode: null,
+            signal: 'SIGTERM',
+            stdoutTail,
+            stderrTail: stderrText,
+            isTransientError: false,
+            timeoutReason: 'idle'
+          },
+          turnOrigin
+        )
+      }, delayMs)
       idleTimer.unref?.()
     }
-    armIdleTimer()
+    const initialElapsed = Math.max(0, Date.now() - handle.meta.startedAt)
+    armIdleTimer(Math.max(1_000, idleTimeoutMs - initialElapsed))
 
     const disconnect = () => {
       if (finished) return

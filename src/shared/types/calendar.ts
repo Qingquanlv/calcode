@@ -492,6 +492,7 @@ export interface CalendarUndoEntry {
   occurrenceAt?: number
   createdTagId?: string
   hadAutomation?: boolean
+  previousAutomation?: CalendarAutomationSnapshot | null
   previousPriority?: TaskPriority | null
   previousAllowEarlyStart?: boolean
   previousDependsOnEventIds?: string[]

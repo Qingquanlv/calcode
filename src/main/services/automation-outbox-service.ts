@@ -280,6 +280,14 @@ export class AutomationOutboxService {
     if (latest?.status === 'sent') {
       return { ok: true, item: latest }
     }
+    if (latest?.status === 'gone') {
+      return {
+        ok: false,
+        item: latest,
+        errorCode: 'SEND_FAILED',
+        error: latest.lastError ?? t('发送外部回评失败')
+      }
+    }
 
     // Re-check policy in case binding changed concurrently while flushing.
     const postPolicy = evaluateOutboxSendPolicy(latest ?? existing, this.deps.cache.listGithubBindings())

@@ -358,11 +358,11 @@ export function ProjectGroupTable({
                     style={{ height: TASK_ROW_HEIGHT }}
                     className={`group ${rowPadding} border-t first:border-t-0 border-[#F0F1F4] flex items-center transition-colors cursor-pointer ${
                       locatedRows?.has(row.rowId)
-                        ? 'bg-[#DBE7FF]'
+                        ? 'bg-[#78A6FF]'
                         : isSelected
-                          ? 'bg-[#EDF2FF]'
+                          ? 'bg-[#93B8FF] shadow-[inset_4px_0_0_#1E40AF]'
                           : isAttached
-                            ? 'bg-[#F4F7FF]'
+                            ? 'bg-[#E2ECFF] shadow-[inset_2px_0_0_#60A5FA]'
                             : hoveredRowId === row.rowId
                               ? 'bg-[#F7F9FC]'
                               : 'bg-white'
@@ -414,7 +414,12 @@ export function ProjectGroupTable({
                       </div>
 
                       <div className="flex items-center flex-1 min-h-0">
-                        <div id={metadataId} className="flex-1 min-w-0 overflow-hidden flex items-center gap-2 pr-1 text-[11px] leading-3.5 text-text-secondary">
+                        <div
+                          id={metadataId}
+                          className={`flex-1 min-w-0 overflow-hidden flex items-center gap-2 pr-1 text-[11px] leading-3.5 ${
+                            isSelected ? 'text-[#1E293B]/80' : 'text-text-secondary'
+                          }`}
+                        >
                           <span
                             data-task-priority={priority}
                             title={t('优先级：{0}', PRIORITY_META[priority].label)}

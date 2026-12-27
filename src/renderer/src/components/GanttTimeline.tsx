@@ -293,11 +293,11 @@ export function GanttTimeline({
                       style={{ height: TASK_ROW_HEIGHT }}
                       className={`relative border-t first:border-t-0 border-[#F0F1F4] cursor-pointer transition-colors ${
                         locatedRows?.has(row.rowId)
-                          ? 'bg-[#DBE7FF]'
+                          ? 'bg-[#78A6FF]/90'
                           : isSelected
-                            ? 'bg-[#EDF2FF]/65'
+                            ? 'bg-[#93B8FF]/85'
                             : isAttached
-                              ? 'bg-[#F4F7FF]/75'
+                              ? 'bg-[#E2ECFF]/80'
                               : hoveredRowId === row.rowId
                                 ? 'bg-[#F7F9FC]/80'
                                 : ''

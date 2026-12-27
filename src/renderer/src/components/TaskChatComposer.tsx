@@ -308,6 +308,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     return () => {
       unsubVoice?.()
       clearVoiceStopTimer()
+      voiceBaseTextRef.current = null
       if (voiceActiveRef.current) {
         voiceActiveRef.current = false
         voiceBaseTextRef.current = null
@@ -319,6 +320,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   const handleToggleVoiceInput = async () => {
     if (voiceActiveRef.current || voiceState !== 'idle') {
       voiceActiveRef.current = false
+      voiceBaseTextRef.current = null
       setVoiceState('idle')
       clearVoiceStopTimer()
       // Keep voiceBaseTextRef alive briefly so the flushed final transcript after stopVoiceInput() is applied.
@@ -377,7 +379,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
       setSlashDismissed(true)
       stopVoiceDictation(true)
     }
-  }, [visible, stopVoiceDictation])
+  }, [stopVoiceDictation, visible])
 
   // Slash command popup triggers when input starts with "/" and has no whitespace yet
   const slashMatch = useMemo(() => {
