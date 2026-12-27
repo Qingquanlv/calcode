@@ -505,7 +505,7 @@ export function executeCalendarTool(
     // A user may edit a draft while the model is responding. Only an exact
     // occurrence ID is safe here: multiple events can share one baseEventId.
     const eventId = String(rawArgs.eventId ?? '').trim()
-    const existing = ctx.cache.getEffectiveCalendarEvents().find((ev) => ev.eventId === eventId)
+    const existing = ctx.cache.getEffectiveCalendarEvent(eventId)
     if (!existing) {
       return {
         ok: false,

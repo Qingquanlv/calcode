@@ -10,6 +10,10 @@ import {
 
 export type RunInTransaction = <T>(fn: () => T) => T
 
+// Keep this predicate in sync with isSubtaskClosed, including legacy NULL states.
+export const OPEN_AUTOMATION_SQL = `closed_at IS NULL AND
+  (run_state IS NULL OR run_state NOT IN ('completed', 'cancelled', 'dropped'))`
+
 export function assertTaskPriority(value: unknown): asserts value is TaskPriority {
   if (!isTaskPriority(value)) {
     throw new Error(t('无效的任务优先级，仅支持 P0 / P1 / P2'))
@@ -591,6 +595,11 @@ export function initSchema(
   }
 
   db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_calendar_automation_open
+        ON calendar_event_automation(event_id) WHERE ${OPEN_AUTOMATION_SQL};
+      CREATE INDEX IF NOT EXISTS idx_calendar_automation_session
+        ON calendar_event_automation(agent_tool, created_session_id, updated_at DESC)
+        WHERE created_session_id IS NOT NULL;
       CREATE INDEX IF NOT EXISTS idx_calendar_automation_source_ref
         ON calendar_event_automation(source_kind, source_ref COLLATE NOCASE, project_id, updated_at)
         WHERE source_ref IS NOT NULL;

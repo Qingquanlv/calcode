@@ -91,6 +91,8 @@ export interface TaskChatPanelProps {
 }
 
 const DEFAULT_MAX_ATTACHED_ITEMS = 6
+const NO_ROWS = new Map<string, GanttRow>()
+const NO_TITLES = new Set<string>()
 const INITIAL_HISTORY_LIMIT = 120
 const HISTORY_PAGE_SIZE = 60
 const INITIAL_RENDERED_MESSAGES = 30
@@ -1021,8 +1023,8 @@ export const TaskChatPanel = memo(function TaskChatPanel({
                   msg={msg}
                   isCopied={copiedId === msg.id}
                   isUndoing={undoingId === msg.id}
-                  rowById={rowById}
-                  repeatedTitles={repeatedTitles}
+                  rowById={msg.attachedRowIds?.length || msg.handoffReceipt?.rowId ? rowById : NO_ROWS}
+                  repeatedTitles={msg.attachedRowIds?.length ? repeatedTitles : NO_TITLES}
                   locale={locale}
                   onCopy={handleCopyMessage}
                   onUndo={handleUndo}

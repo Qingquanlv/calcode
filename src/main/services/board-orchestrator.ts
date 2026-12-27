@@ -389,16 +389,6 @@ export class BoardOrchestrator {
     const inWindow = (ts: number | null | undefined): boolean =>
       ts !== null && ts !== undefined && ts >= windowStart && ts < windowEnd
     const { matchResults, warnings, links } = await this.matchTasks(this.cache.listAllTasks(), nowMs)
-    const automationsByEventId = new Map(this.cache.listCalendarAutomations().map(a => [a.eventId, a]))
-    const effectiveEventsById = new Map(
-      this.cache.getEffectiveCalendarEvents().map(ev => [ev.eventId, ev])
-    )
-    const completedManualEventIds = this.cache.listCompletedManualEventIds()
-    const depCtx = {
-      automationsByEventId,
-      eventsById: effectiveEventsById,
-      completedManualEventIds
-    }
     const triagePriorityBySession = new Map(
       this.cache
         .listTriageItemStates()
@@ -448,6 +438,46 @@ export class BoardOrchestrator {
         }
       }
     }
+    // Title uniqueness still uses the complete task index. Only hydrate metadata
+    // for possible rows, their prerequisites and sessions watched outside the window.
+    const eventIds: string[] = []
+    for (const { task, matches } of matchResults) {
+      const block = singlePlannedBlock(task)
+      if (!block) continue
+      if (
+        taskOverlapsWindow(task, windowStart, windowEnd) ||
+        matches.some(({ session }) => candidateSessions.has(sessionKey(session.tool, session.sessionId))) ||
+        (includeCompletions && !matches.length && inWindow(completedAt(task.taskKey, null, null)))
+      ) eventIds.push(block.eventId)
+    }
+    const foreground = window === this.activeWindow
+    const automations = this.cache.listCalendarAutomations({
+      eventIds,
+      includeOpen: foreground ? 'sessions' : undefined
+    })
+    const automationsByEventId = new Map(automations.map(a => [a.eventId, a]))
+    const dependencies = new Set(automations.flatMap(a => a.dependsOnEventIds ?? []))
+    const missing = [...dependencies].filter(id => !automationsByEventId.has(id))
+    if (missing.length) {
+      for (const dep of this.cache.listCalendarAutomations({ eventIds: missing })) {
+        automationsByEventId.set(dep.eventId, dep)
+      }
+    }
+    const calendarIds = new Set(dependencies)
+    if (foreground) {
+      for (const auto of automations) {
+        if (auto.agentTool && auto.createdSessionId && !isSubtaskClosed(auto)) calendarIds.add(auto.eventId)
+      }
+    }
+    const effectiveEventsById = new Map(
+      this.cache.getEffectiveCalendarEvents(calendarIds).map(ev => [ev.eventId, ev])
+    )
+    const depCtx = {
+      automationsByEventId,
+      eventsById: effectiveEventsById,
+      completedManualEventIds: dependencies.size ? this.cache.listCompletedManualEventIds() : new Set<string>()
+    }
+    const installedByTool = new Map<ToolType, boolean>()
     await Promise.all(
       Array.from(candidateSessions.values(), (session) =>
         this.loadStateCached(session, nowMs, stateCache)
@@ -565,6 +595,9 @@ export class BoardOrchestrator {
             earliestSessionStart = startedAt
           }
 
+          if (!installedByTool.has(session.tool)) {
+            installedByTool.set(session.tool, this.checkDesktopAppInstalled(session.tool))
+          }
           const row: GanttRow = {
             rowId: `${task.taskKey}::${session.tool}::${session.sessionId}`,
             ...taskFields,
@@ -576,7 +609,7 @@ export class BoardOrchestrator {
             sessionId: session.sessionId,
             sessionTitle: state?.title ?? session.title,
             sessionMode: session.sessionMode === 'cli' || agentModes?.[session.tool] === 'cli' ? 'cli' : 'chat',
-            desktopAppInstalled: this.checkDesktopAppInstalled(session.tool),
+            desktopAppInstalled: installedByTool.get(session.tool)!,
             automationSessionMatched: Boolean(
               automation &&
                 automation.agentTool === session.tool &&
@@ -613,7 +646,7 @@ export class BoardOrchestrator {
 
     if (window === this.activeWindow) {
       // Also watch all active unclosed automation subtasks even if outside the displayed Gantt date window
-      const activeAutomations = Array.from(automationsByEventId.values()).filter(
+      const activeAutomations = automations.filter(
         (auto) =>
           Boolean(auto.agentTool && auto.createdSessionId) &&
           auto.closedAt == null &&

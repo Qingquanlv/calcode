@@ -54,7 +54,7 @@ import {
   type ToolType,
   type UpdateCalendarEventInput
 } from '../../shared/types'
-import { assertTaskPriority, type RunInTransaction } from './schema'
+import { assertTaskPriority, OPEN_AUTOMATION_SQL, type RunInTransaction } from './schema'
 import type { SessionLink, TaskSessionLinks } from './session-link-repository'
 
 interface TaskRow {
@@ -491,18 +491,48 @@ export class CalendarCacheRepository {
     }
   }
 
-  listCalendarAutomations(): CalendarEventAutomation[] {
+  /** Include explicit occurrences even when closed. Background readers also need
+   * open work outside the foreground window. Bind the IDs as one SQLite parameter. */
+  listCalendarAutomations(scope?: {
+    eventIds?: readonly string[]
+    includeOpen?: 'all' | 'sessions' | 'runs' | 'schedule'
+  }): CalendarEventAutomation[] {
+    if (!scope) return this.readAutomations('')
+    const extra = {
+      sessions: 'AND agent_tool IS NOT NULL AND created_session_id IS NOT NULL',
+      runs: 'AND active_run_id IS NOT NULL',
+      schedule: `AND (status IN ('running', 'preparing') OR (
+        auto_create_session <> 0 AND status IN ('pending', 'queued', '')
+        AND (created_session_id IS NULL OR created_session_id = '')
+      ))`,
+      all: ''
+    }
+    const open = scope.includeOpen
+      ? `UNION ALL SELECT event_id FROM calendar_event_automation WHERE ${OPEN_AUTOMATION_SQL} ${extra[scope.includeOpen]}`
+      : ''
+    return this.readAutomations(
+      `WHERE a.event_id IN (SELECT value FROM json_each(?) ${open})`,
+      JSON.stringify(scope.eventIds ?? [])
+    )
+  }
+
+  private readAutomations(filter: string, ...params: string[]): CalendarEventAutomation[] {
     const rows = this.db
       .prepare(
         `
         SELECT a.*, tg.name AS joined_tag_name
         FROM calendar_event_automation a
         LEFT JOIN tags tg ON tg.id = a.tag_id
-        ORDER BY a.updated_at DESC
+        ${filter}
+        ORDER BY a.updated_at DESC, a.rowid ASC
         `
       )
-      .all() as unknown as AutomationRow[]
+      .all(...params) as unknown as AutomationRow[]
     return rows.map((row) => this.mapAutomationRow(row))
+  }
+
+  listCalendarAutomationsForSession(tool: ToolType, sessionId: string): CalendarEventAutomation[] {
+    return this.readAutomations('WHERE a.agent_tool = ? AND a.created_session_id = ?', tool, sessionId)
   }
 
   listCalendarAutomationsForTag(tagId: string): CalendarEventAutomation[] {
@@ -776,18 +806,15 @@ export class CalendarCacheRepository {
     const keepEventIds = opts?.keepEventIds
     const recoveredRunningSessions: CalendarEventAutomation[] = []
     this.deps.runInTransaction(() => {
-      const unfinished = this.listCalendarAutomations().filter(
-        (a) =>
-          !keepEventIds?.has(a.eventId) &&
-          (a.status === 'preparing' ||
-            a.status === 'running' ||
-            a.runState === 'stopping' ||
-            (a.status !== 'created' && a.createdSessionId) ||
-            (a.status === 'created' && a.runState === 'running' && Boolean(a.createdSessionId)))
+      // Recovery also repairs closed rows with a late session receipt.
+      const unfinished = this.readAutomations(`
+        WHERE a.status IN ('preparing', 'running') OR a.run_state = 'stopping'
+           OR (a.created_session_id <> '' AND (a.status <> 'created' OR a.run_state = 'running'))
+      `).filter(a => !keepEventIds?.has(a.eventId))
+      const bindingIds = new Set(
+        unfinished.filter(a => a.status === 'running' && a.createdSessionId).map(a => a.eventId)
       )
-      const events = unfinished.some((a) => a.createdSessionId)
-        ? new Map(this.getEffectiveCalendarEvents().map((ev) => [ev.eventId, ev]))
-        : new Map<string, CalendarEventItem>()
+      const events = new Map(this.getEffectiveCalendarEvents(bindingIds).map(ev => [ev.eventId, ev]))
 
       for (const automation of unfinished) {
         const { eventId, createdSessionId, agentTool } = automation
@@ -1278,14 +1305,20 @@ export class CalendarCacheRepository {
    * Returns all effective local calendar events (synced cache merged with unsynced local pendingOps).
    * Used by background automation scheduler so newly created local events also fire on time.
    */
-  getEffectiveCalendarEvents(): CalendarEventItem[] {
-    const local = this.getLocalCalendarCache()
-    return applyPendingOpsToEvents(
-      local.events,
-      local.pendingOps,
-      local.calendars,
-      local.defaultCalendarName
+  getEffectiveCalendarEvents(eventIds?: ReadonlySet<string>): CalendarEventItem[] {
+    if (eventIds?.size === 0) return []
+    const { pendingOps, calendars, defaultCalendarName } = this.getCalendarCacheMeta()
+    // Series deletes can depend on an anchor outside the requested IDs.
+    const scoped = eventIds && !pendingOps.some(op =>
+      op.kind === 'delete' && op.input.span === 'futureEvents'
     )
+    const events = applyPendingOpsToEvents(
+      this.readCalendarEvents(scoped ? eventIds : undefined),
+      scoped ? pendingOps.filter(op => eventIds.has(pendingEventId(op))) : pendingOps,
+      calendars,
+      defaultCalendarName
+    )
+    return eventIds && !scoped ? events.filter(ev => eventIds.has(ev.eventId)) : events
   }
 
   /**
@@ -1414,6 +1447,10 @@ export class CalendarCacheRepository {
 
   /** Reads the full local calendar cache (all dates + metadata + unsynced local ops) from SQLite. */
   getLocalCalendarCache(): LocalCalendarCache {
+    return { events: this.readCalendarEvents(), ...this.getCalendarCacheMeta() }
+  }
+
+  private readCalendarEvents(eventIds?: ReadonlySet<string>): CalendarEventItem[] {
     const rows = this.db
       .prepare(
         `
@@ -1422,12 +1459,13 @@ export class CalendarCacheRepository {
           calendar_name, calendar_type, calendar_color, start_at, end_at,
           all_day, notes, is_recurring, occurrence_at, is_read_only
         FROM calendar_events_cache
+        ${eventIds ? 'WHERE event_id IN (SELECT value FROM json_each(?))' : ''}
         ORDER BY start_at ASC, end_at ASC
       `
       )
-      .all() as unknown as CalendarEventCacheRow[]
+      .all(...(eventIds ? [JSON.stringify([...eventIds])] : [])) as unknown as CalendarEventCacheRow[]
 
-    const events: CalendarEventItem[] = rows.map((row) => ({
+    return rows.map((row) => ({
       eventId: row.event_id,
       baseEventId: row.base_event_id,
       title: row.title,
@@ -1443,8 +1481,6 @@ export class CalendarCacheRepository {
       occurrenceAt: row.occurrence_at ?? undefined,
       isReadOnly: Boolean(row.is_read_only)
     }))
-
-    return { events, ...this.getCalendarCacheMeta() }
   }
 
   private getCalendarCacheMeta(): Omit<LocalCalendarCache, 'events'> {
@@ -1485,7 +1521,7 @@ export class CalendarCacheRepository {
   }
 
   refreshCalendarTask(eventId: string): void {
-    const event = this.getEffectiveCalendarEvents().find((item) => item.eventId === eventId)
+    const event = this.getEffectiveCalendarEvents(new Set([eventId]))[0]
     if (event) this.indexCalendarEvents([event], new Set())
   }
 

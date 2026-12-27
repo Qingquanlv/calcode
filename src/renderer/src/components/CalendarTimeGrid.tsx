@@ -1,5 +1,8 @@
 import {
+  memo,
   useEffect,
+  useLayoutEffect,
+  useRef,
   useMemo,
   useState,
   type MouseEvent as ReactMouseEvent,
@@ -53,6 +56,7 @@ import { getProjectPillStyle } from '../utils/gantt-math'
 import type { CalendarContextMenuState } from './CalendarContextMenu'
 import { TaskMetaBadges } from './TaskMetaBadges'
 
+const MAX_RETAINED_TIMED_CARDS = 600
 const HOUR_HEIGHT = CALENDAR_HOUR_HEIGHT
 const HOURS = Array.from({ length: 24 }, (_, i) => i)
 
@@ -92,6 +96,7 @@ export interface CalendarTimeGridProps {
   syncing: boolean
   modalIsOpen: boolean
   filteredEvents: CalendarEventItem[]
+  unsearchedEvents?: CalendarEventItem[]
   automationsMap: Record<string, CalendarEventAutomation>
   completedManualEventIds?: ReadonlySet<string>
   selectedEventIds: string[]
@@ -153,6 +158,7 @@ export function CalendarTimeGrid({
   syncing,
   modalIsOpen,
   filteredEvents,
+  unsearchedEvents = filteredEvents,
   automationsMap,
   completedManualEventIds,
   selectedEventIds,
@@ -198,14 +204,37 @@ export function CalendarTimeGrid({
     [activeDragCleanupRef, anchorMs, viewMode, range.endAt, shortcutsDisabled, syncing, modalIsOpen]
   )
 
-  const positionedByDay = useMemo(() => {
+  // Preserve a bounded set of timed cards during search. Recompute overlap
+  // geometry for matches only, so a lone result always gets its full width.
+  const baseEvents = unsearchedEvents.length <= MAX_RETAINED_TIMED_CARDS ? unsearchedEvents : filteredEvents
+  const baseLayout = useMemo(() => {
     const map = new Map<number, PositionedEvent[]>()
     for (const day of days) {
-      const dayStart = day.getTime()
-      map.set(dayStart, layoutDayTimedEvents(filteredEvents, dayStart))
+      map.set(+day, layoutDayTimedEvents(baseEvents, +day))
     }
     return map
-  }, [filteredEvents, days])
+  }, [baseEvents, days])
+
+  const positionedByDay = useMemo(() => {
+    if (filteredEvents === baseEvents) return baseLayout
+    const map = new Map<number, Array<PositionedEvent & { hidden?: boolean }>>()
+    let budget = MAX_RETAINED_TIMED_CARDS
+    for (const [day, positions] of baseLayout) {
+      const matches = layoutDayTimedEvents(filteredEvents, day)
+      budget -= positions.length
+      if (budget < 0 || positions.length === matches.length) {
+        map.set(day, matches)
+        continue
+      }
+      const visible = new Set(matches.map(position => position.event.eventId))
+      // Reuse the same slots where possible, preserving filtered tab and stacking order.
+      let index = 0
+      map.set(day, positions.map(position => visible.has(position.event.eventId)
+        ? matches[index++]
+        : { ...position, hidden: true }))
+    }
+    return map
+  }, [baseLayout, filteredEvents, baseEvents])
 
   const nowMinutes = useMemo(() => {
     const d = new Date(nowMs)
@@ -401,6 +430,11 @@ export function CalendarTimeGrid({
         : undefined
     )
   }
+
+  // A card can skip a render while the selection, range or draft callbacks change.
+  // Start gestures against the most recently committed grid, never a stale closure.
+  const dragHandler = useRef(startEventDrag)
+  useLayoutEffect(() => { dragHandler.current = startEventDrag })
 
   function startGridSelection(day: number, e: ReactMouseEvent<HTMLDivElement>) {
     if (e.button !== 0 || e.ctrlKey) return
@@ -657,6 +691,7 @@ export function CalendarTimeGrid({
                     })
                   }}
                   onDoubleClick={() => { if (lastClickedSlot) onOpenNewEventModal() }}
+                  data-calendar-week={viewMode === 'week' || undefined}
                   className="relative border-r border-[#F0F1F4] last:border-r-0 select-none"
                 >
                   {/* Keep original event times visible while excluding out-of-range empty slots. */}
@@ -694,339 +729,25 @@ export function CalendarTimeGrid({
                   )}
 
                   {/* Event Cards (macOS Calendar cascading overlap layout) */}
-                  {positioned.map(({ event, topPx, heightPx, leftPct, widthPct, indentLevel, zIndex }) => {
-                    const isDraggingThis = Boolean(dragPreview?.eventIds.has(event.eventId))
-                    const isPrimaryDrag = dragPreview?.event.eventId === event.eventId
-                    const isSelected = selectedEventIdSet.has(event.eventId)
-                    const isMovingGroup =
-                      isDraggingThis &&
-                      (dragPreview!.mode === 'move' || dragPreview!.mode === 'copy')
-                    const isResizingStart = isPrimaryDrag && dragPreview?.mode === 'resize-start'
-                    const isResizingEnd = isPrimaryDrag && dragPreview?.mode === 'resize-end'
-
-                    const clampedStartDy = isResizingStart
-                      ? Math.min(heightPx - 22, dragPreview!.dyPx)
-                      : 0
-                    const previewTop = topPx + clampedStartDy
-                    const previewHeight = isResizingEnd
-                      ? Math.max(22, heightPx + dragPreview!.dyPx)
-                      : isResizingStart
-                        ? Math.max(22, heightPx - clampedStartDy)
-                        : heightPx
-
-                    const groupTimes =
-                      isMovingGroup && !isPrimaryDrag
-                        ? computeNudgedEventTimes(
-                            event,
-                            dragPreview!.deltaMinutes,
-                            dragPreview!.deltaDays,
-                            'drag'
-                          )
-                        : null
-                    const previewStartAt = isPrimaryDrag
-                      ? dragPreview!.startAt
-                      : (groupTimes?.startAt ?? event.startAt)
-                    const previewEndAt = isPrimaryDrag
-                      ? dragPreview!.endAt
-                      : (groupTimes?.endAt ?? event.endAt)
-
-                    const pill = event.projectName
-                      ? getProjectPillStyle(event.projectName)
-                      : null
-                    const auto = automationsMap[event.eventId]
-                    const taskStatus = resolveCalendarTaskStatus(
-                      event.eventId,
-                      auto,
-                      completedManualEventIds
-                    )
-                    const isCompleted = taskStatus.bucket === 'completed'
-                    const isCancelled = taskStatus.detail === 'closed_cancelled'
-                    const accentColor = pill
-                      ? pill.text
-                      : event.calendarColor || '#245BDB'
-                    const resolvedBorderColor =
-                      isCompleted && !isSelected
-                        ? isCancelled
-                          ? '#9CA3AF'
-                          : '#16A34A'
-                        : accentColor
-                    const bgColor = isCompleted ? '#F3F4F6' : pill ? pill.bg : '#E3F2FD'
-
-                    // Cascade indent leaves underlying left color bars visible without squashing narrow week columns
-                    const maxIndentPct = Math.min(indentLevel * 0.14, 0.34) * widthPct
-                    const indentExpr =
-                      indentLevel > 0
-                        ? `min(${indentLevel * (viewMode === 'week' ? 7 : 10)}px, ${maxIndentPct.toFixed(2)}%)`
-                        : '0px'
-                    const resolvedZIndex = isDraggingThis ? 40 : isSelected ? 30 : zIndex
-
+                  {positioned.map((position) => {
+                    const id = position.event.eventId
                     return (
-                      <div
-                        key={event.eventId}
-                        data-task-status={taskStatus.bucket}
-                        onMouseDown={(e) => startEventDrag('move', event, e)}
-                        {...eventHandlers(event)}
-                        title={`${event.title} · ${formatTimeHM(previewStartAt)}–${formatTimeHM(previewEndAt)}\n${event.isReadOnly ? t('双击查看') : t('按住 ⌥ 拖拽可复制，双击编辑')}`}
-                        style={{
-                          top: previewTop,
-                          height: previewHeight,
-                          left: `calc(${leftPct}% + ${indentExpr} + 2px)`,
-                          width: `calc(${widthPct}% - ${indentExpr} - 4px)`,
-                          zIndex: resolvedZIndex,
-                          transform: isMovingGroup
-                            ? `translate3d(${dragPreview!.dxPx}px, ${dragPreview!.dyPx}px, 0)`
-                            : undefined,
-                          backgroundColor: isSelected ? accentColor : bgColor,
-                          borderLeftColor: resolvedBorderColor,
-                          willChange: isDraggingThis ? 'transform' : undefined
-                        }}
-                        className={`@container/event absolute rounded-md border-l-[3px] px-1.5 py-1 overflow-hidden select-none group transition-shadow ${
-                          isDraggingThis
-                            ? dragPreview?.mode === 'copy'
-                              ? 'shadow-xl ring-2 ring-dashed ring-[#22A06B] opacity-90 cursor-copy'
-                              : 'shadow-xl ring-2 ring-[#3370FF] opacity-95 cursor-grabbing'
-                            : isSelected
-                              ? 'ring-2 ring-[#3370FF]/55 ring-offset-1 shadow-md cursor-grab'
-                              : isCompleted
-                                ? 'opacity-65 hover:opacity-90 ring-1 ring-black/5 cursor-grab'
-                                : indentLevel > 0
-                                  ? 'ring-1 ring-white/90 shadow-[0_1px_3px_rgba(31,35,41,0.08)] cursor-grab'
-                                  : 'cursor-grab'
-                        }`}
-                      >
-                        {/* Top Resize Handle (adjust start time) */}
-                        {!event.isReadOnly && (
-                          <div
-                            onMouseDown={(e) => startEventDrag('resize-start', event, e)}
-                            className="absolute left-0 right-0 top-0 h-2 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-black/5 z-10"
-                          />
-                        )}
-                        <div className="flex items-start justify-between gap-1 text-[11px] leading-tight">
-                          <div className="min-w-0 flex-1">
-                            {(automationsMap[event.eventId] || event.projectName) && (
-                              <TaskMetaBadges
-                                priority={automationsMap[event.eventId]?.priority ?? 'P1'}
-                                sourceKind={automationsMap[event.eventId]?.sourceKind}
-                                size="xs"
-                                inverted={isSelected}
-                                className="mr-1 mb-0.5 @max-[90px]/event:hidden"
-                              />
-                            )}
-                            {event.projectName && (
-                              <span
-                                style={isSelected ? undefined : { color: accentColor }}
-                                className={`inline-block @max-[100px]/event:hidden text-[10px] font-semibold mr-1 ${
-                                  isSelected ? 'text-white/90' : ''
-                                }`}
-                              >
-                                [{event.projectName}]
-                              </span>
-                            )}
-                            <span
-                              className={`text-[11px] leading-tight font-semibold break-words @max-[100px]/event:line-clamp-2 ${
-                                isSelected
-                                  ? isCompleted
-                                    ? 'text-white/90 line-through'
-                                    : 'text-white'
-                                  : isCompleted
-                                    ? 'text-[#646A73] line-through'
-                                    : 'text-[#1F2329]'
-                              }`}
-                            >
-                              {event.title}
-                            </span>
-                          </div>
-                          <div
-                            data-calendar-card-actions
-                            className={`relative flex items-center gap-0.5 shrink-0 @max-[120px]/event:absolute @max-[120px]/event:right-0.5 @max-[120px]/event:bottom-0.5 @max-[120px]/event:rounded @max-[120px]/event:p-0.5 @max-[120px]/event:max-w-full @max-[120px]/event:overflow-x-auto [scrollbar-width:none] ${
-                              isSelected
-                                ? '@max-[120px]/event:group-hover:bg-black/40 @max-[120px]/event:group-focus-within:bg-black/40'
-                                : '@max-[120px]/event:group-hover:bg-white/95 @max-[120px]/event:group-focus-within:bg-white/95'
-                            }`}
-                          >
-                            {(() => {
-                              const statusLabel = calendarTaskStatusLabel(taskStatus, auto)
-                              const pillClasses = isSelected
-                                ? 'bg-white/20 text-white'
-                                : taskStatus.bucket === 'completed'
-                                  ? isCancelled
-                                    ? 'bg-white/80 text-[#646A73]'
-                                    : 'bg-[#ECFDF3] text-[#15803D]'
-                                  : taskStatus.detail === 'failed'
-                                    ? 'bg-[#FEF2F2] text-[#B42318]'
-                                    : taskStatus.detail === 'needs_attention'
-                                      ? 'bg-[#FFF7E6] text-[#B45309]'
-                                      : taskStatus.bucket === 'in_progress'
-                                        ? 'bg-[#EEF3FF] text-[#245BDB]'
-                                        : 'bg-white/75 text-[#646A73]'
-                              const dotClass = isSelected
-                                ? 'bg-white'
-                                : taskStatus.detail === 'failed'
-                                  ? 'bg-[#DC2626]'
-                                  : taskStatus.detail === 'needs_attention'
-                                    ? 'bg-[#D97706]'
-                                    : taskStatus.bucket === 'in_progress'
-                                      ? 'bg-[#245BDB] animate-pulse'
-                                      : taskStatus.detail === 'queued' || taskStatus.detail === 'missed'
-                                        ? 'bg-[#D97706]'
-                                        : 'bg-[#8F959E]'
-                              const statusTitle =
-                                auto?.status === 'interrupted'
-                                  ? t('中断待核查 · {0}', calendarError(auto) || t('上次可能已启动，请先检查已有会话。'))
-                                  : taskStatus.detail === 'failed' && auto?.lastError
-                                    ? t('自动创建失败：{0}', auto.lastError)
-                                    : taskStatus.detail === 'queued'
-                                      ? calendarError(auto) || t('排队中，等待自动启动')
-                                      : taskStatus.detail === 'missed'
-                                        ? t('已错过自动启动时间，双击可手动启动')
-                                        : auto?.agentTool
-                                          ? `${statusLabel} · ${auto.agentTool}`
-                                          : statusLabel
-                              return (
-                                <span
-                                  data-calendar-status-pill={taskStatus.bucket}
-                                  title={statusTitle}
-                                  className={`inline-flex items-center gap-1 shrink-0 rounded px-1 py-0.5 text-[10px] leading-none font-medium @max-[120px]/event:px-0.5 ${pillClasses}`}
-                                >
-                                  {taskStatus.bucket === 'completed' && !isCancelled ? (
-                                    <Check className="size-2.5 shrink-0" strokeWidth={3} />
-                                  ) : auto?.status === 'interrupted' ? (
-                                    <AlertTriangle className="size-2.5 shrink-0" />
-                                  ) : (
-                                    <span aria-hidden="true" className={`size-1.5 rounded-full shrink-0 ${dotClass}`} />
-                                  )}
-                                  <span className="@max-[130px]/event:hidden">{statusLabel}</span>
-                                </span>
-                              )
-                            })()}
-                            {event.isRecurring && (
-                              <Repeat
-                                className={`size-3 @max-[120px]/event:size-2.5 shrink-0 ${
-                                  isSelected ? 'text-white/85' : 'text-[#646A73]'
-                                }`}
-                              />
-                            )}
-                            {onAttachEventToChat && (() => {
-                              const isAttached = Boolean(attachedEventIds?.has(event.eventId))
-                              return (
-                                <button
-                                  type="button"
-                                  onMouseDown={(e) => e.stopPropagation()}
-                                  onClick={(e) => {
-                                    e.stopPropagation()
-                                    onAttachEventToChat(event, { openMainChat: true, toggle: true })
-                                  }}
-                                  title={isAttached ? t('已引入主会话（点击移出）') : t('引入到主会话')}
-                                  aria-label={isAttached ? t('移出主会话引用') : t('引入到主会话')}
-                                  className={`${cardAction} ${isAttached ? '' : revealCardAction} ${
-                                    isAttached
-                                      ? isSelected
-                                        ? 'bg-white/25 text-white'
-                                        : 'text-[#15803D]'
-                                      : isSelected
-                                        ? 'hover:bg-white/20 text-white'
-                                        : 'hover:bg-black/10 text-[#4E5969]'
-                                  }`}
-                                >
-                                  <AtSign className="size-3 @max-[120px]/event:size-2.5" />
-                                </button>
-                              )
-                            })()}
-                            {onOpenSubsession && (event.projectName || auto?.agentTool || auto?.createdSessionId || auto?.tagId) && (
-                              <button
-                                type="button"
-                                data-open-subsession=""
-                                onMouseDown={(e) => e.stopPropagation()}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onOpenSubsession(event, auto ?? null)
-                                }}
-                                title={t('打开子会话')}
-                                aria-label={t('打开子会话')}
-                                className={`${cardAction} ${revealCardAction} ${
-                                  isSelected
-                                    ? 'hover:bg-white/20 text-white'
-                                    : auto?.createdSessionId
-                                      ? 'hover:bg-black/10 text-[#245BDB]'
-                                      : 'hover:bg-black/10 text-[#4E5969]'
-                                }`}
-                              >
-                                <MessageSquare className="size-3 @max-[120px]/event:size-2.5" />
-                              </button>
-                            )}
-                            {onJumpToGantt && (event.projectName || automationsMap[event.eventId]?.agentTool) && (
-                              <button
-                                type="button"
-                                onMouseDown={(e) => e.stopPropagation()}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  onJumpToGantt(event)
-                                }}
-                                title={t('在甘特图中查看')}
-                                aria-label={t('在甘特图中查看')}
-                                className={`${cardAction} ${revealCardAction} ${
-                                  isSelected
-                                    ? 'hover:bg-white/20 text-white'
-                                    : 'hover:bg-black/10 text-[#4E5969]'
-                                }`}
-                              >
-                                <ChartGantt className="size-3 @max-[120px]/event:size-2.5" />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onMouseDown={(e) => e.stopPropagation()}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                onOpenEditEvent(event)
-                              }}
-                              title={t('编辑日程')}
-                              aria-label={t('编辑日程 {0}', event.title)}
-                              className={`${cardAction} ${revealCardAction} ${
-                                isSelected
-                                  ? 'hover:bg-white/20 text-white'
-                                  : 'hover:bg-black/10 text-[#4E5969]'
-                              }`}
-                            >
-                              <Pencil className="size-3 @max-[120px]/event:size-2.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {previewHeight >= 34 && (
-                          <div
-                            className={`text-[10px] @max-[100px]/event:hidden tabular-nums mt-0.5 flex items-center gap-1.5 min-w-0 ${
-                              isSelected ? 'text-white/85' : 'text-[#4E5969]'
-                            }`}
-                          >
-                            <span className="shrink-0">
-                              {formatTimeHM(previewStartAt)}–{formatTimeHM(previewEndAt)}
-                            </span>
-                            {automationsMap[event.eventId]?.tagName?.trim() && (
-                              <span
-                                data-calendar-event-tag=""
-                                title={t('标签：{0}', automationsMap[event.eventId]!.tagName!.trim())}
-                                className={`inline-flex items-center gap-0.5 min-w-0 px-1 py-0 rounded text-[9.5px] leading-[14px] ${
-                                  isSelected
-                                    ? 'bg-white/20 text-white'
-                                    : 'bg-black/[0.05] text-[#4E5969]'
-                                }`}
-                              >
-                                <Tag aria-hidden="true" className="size-2.5 shrink-0 opacity-75" />
-                                <span className="truncate">{automationsMap[event.eventId]!.tagName!.trim()}</span>
-                              </span>
-                            )}
-                          </div>
-                        )}
-
-                        {/* Bottom Resize Handle (adjust end time) */}
-                        {!event.isReadOnly && (
-                          <div
-                            onMouseDown={(e) => startEventDrag('resize-end', event, e)}
-                            className="absolute left-0 right-0 bottom-0 h-2.5 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-black/5 z-10"
-                          />
-                        )}
-                      </div>
+                      <TimedEventCard
+                        key={id}
+                        {...position}
+                        locale={getLocale()}
+                        auto={automationsMap[id]}
+                        completedManualEventIds={completedManualEventIds}
+                        isSelected={selectedEventIdSet.has(id)}
+                        isAttached={Boolean(attachedEventIds?.has(id))}
+                        dragPreview={dragPreview?.eventIds.has(id) ? dragPreview : null}
+                        dragHandler={dragHandler}
+                        eventHandlers={eventHandlers}
+                        onAttachEventToChat={onAttachEventToChat}
+                        onOpenSubsession={onOpenSubsession}
+                        onJumpToGantt={onJumpToGantt}
+                        onOpenEditEvent={onOpenEditEvent}
+                      />
                     )
                   })}
                 </div>
@@ -1038,3 +759,398 @@ export function CalendarTimeGrid({
     </div>
   )
 }
+
+interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProps,
+  'completedManualEventIds' | 'eventHandlers' | 'onAttachEventToChat' |
+  'onOpenSubsession' | 'onJumpToGantt' | 'onOpenEditEvent'
+> {
+  hidden?: boolean
+  locale: string
+  auto?: CalendarEventAutomation
+  isSelected: boolean
+  isAttached: boolean
+  dragPreview: DragPreview | null
+  dragHandler: RefObject<(
+    mode: 'move' | 'resize-start' | 'resize-end',
+    event: CalendarEventItem,
+    e: ReactMouseEvent
+  ) => void>
+}
+
+const TimedEventCard = memo(function TimedEventCard({
+  event, topPx, heightPx, leftPct, widthPct, indentLevel, zIndex, hidden, locale,
+  auto, completedManualEventIds, isSelected, isAttached, dragPreview,
+  dragHandler, eventHandlers, onAttachEventToChat, onOpenSubsession, onJumpToGantt, onOpenEditEvent
+}: TimedEventCardProps) {
+  // Keep every button focusable. Only mount hidden SVG trees when the
+  // controls are actually revealed by hover or keyboard focus.
+  const [showIcons, setShowIcons] = useState(false)
+  const revealIcons = () => setShowIcons(true)
+  const isDraggingThis = dragPreview !== null
+  const isPrimaryDrag = dragPreview?.event.eventId === event.eventId
+  const isMovingGroup =
+    isDraggingThis &&
+    (dragPreview!.mode === 'move' || dragPreview!.mode === 'copy')
+  const isResizingStart = isPrimaryDrag && dragPreview?.mode === 'resize-start'
+  const isResizingEnd = isPrimaryDrag && dragPreview?.mode === 'resize-end'
+
+  const clampedStartDy = isResizingStart
+    ? Math.min(heightPx - 22, dragPreview!.dyPx)
+    : 0
+  const previewTop = topPx + clampedStartDy
+  const previewHeight = isResizingEnd
+    ? Math.max(22, heightPx + dragPreview!.dyPx)
+    : isResizingStart
+      ? Math.max(22, heightPx - clampedStartDy)
+      : heightPx
+
+  const groupTimes =
+    isMovingGroup && !isPrimaryDrag
+      ? computeNudgedEventTimes(
+          event,
+          dragPreview!.deltaMinutes,
+          dragPreview!.deltaDays,
+          'drag'
+        )
+      : null
+  const previewStartAt = isPrimaryDrag
+    ? dragPreview!.startAt
+    : (groupTimes?.startAt ?? event.startAt)
+  const previewEndAt = isPrimaryDrag
+    ? dragPreview!.endAt
+    : (groupTimes?.endAt ?? event.endAt)
+
+  const pill = event.projectName
+    ? getProjectPillStyle(event.projectName)
+    : null
+  const taskStatus = resolveCalendarTaskStatus(
+    event.eventId,
+    auto,
+    completedManualEventIds
+  )
+  const isCompleted = taskStatus.bucket === 'completed'
+  const isCancelled = taskStatus.detail === 'closed_cancelled'
+  const accentColor = pill
+    ? pill.text
+    : event.calendarColor || '#245BDB'
+  const resolvedBorderColor =
+    isCompleted && !isSelected
+      ? isCancelled
+        ? '#9CA3AF'
+        : '#16A34A'
+      : accentColor
+  const bgColor = isCompleted ? '#F3F4F6' : pill ? pill.bg : '#E3F2FD'
+
+  // Cascade indent leaves underlying left color bars visible without squashing narrow week columns
+  const maxIndentPct = Math.min(indentLevel * 0.14, 0.34) * widthPct
+  const indentExpr =
+    indentLevel > 0
+      ? `min(${indentLevel} * var(--calendar-indent), ${maxIndentPct.toFixed(2)}%)`
+      : '0px'
+  const resolvedZIndex = isDraggingThis ? 40 : isSelected ? 30 : zIndex
+
+  return (
+    <div
+      aria-hidden={hidden}
+      data-task-status={hidden ? undefined : taskStatus.bucket}
+      onPointerEnter={revealIcons}
+      onFocusCapture={revealIcons}
+      onMouseDownCapture={hidden ? e => e.stopPropagation() : undefined}
+      onClickCapture={hidden ? e => e.stopPropagation() : undefined}
+      onMouseDown={hidden ? undefined : e => dragHandler.current('move', event, e)}
+      {...(hidden ? {} : eventHandlers(event))}
+      title={`${event.title} · ${formatTimeHM(previewStartAt)}–${formatTimeHM(previewEndAt)}\n${event.isReadOnly ? t('双击查看') : t('按住 ⌥ 拖拽可复制，双击编辑')}`}
+      style={{
+        contentVisibility: hidden ? 'hidden' : undefined,
+        visibility: hidden ? 'hidden' : undefined,
+        top: previewTop,
+        height: previewHeight,
+        left: `calc(${leftPct}% + ${indentExpr} + 2px)`,
+        width: `calc(${widthPct}% - ${indentExpr} - 4px)`,
+        zIndex: resolvedZIndex,
+        transform: isMovingGroup
+          ? `translate3d(${dragPreview!.dxPx}px, ${dragPreview!.dyPx}px, 0)`
+          : undefined,
+        backgroundColor: isSelected ? accentColor : bgColor,
+        borderLeftColor: resolvedBorderColor,
+        willChange: isDraggingThis ? 'transform' : undefined
+      }}
+      className={`@container/event absolute rounded-md border-l-[3px] px-1.5 py-1 overflow-hidden select-none group transition-shadow ${
+        isDraggingThis
+          ? dragPreview?.mode === 'copy'
+            ? 'shadow-xl ring-2 ring-dashed ring-[#22A06B] opacity-90 cursor-copy'
+            : 'shadow-xl ring-2 ring-[#3370FF] opacity-95 cursor-grabbing'
+          : isSelected
+            ? 'ring-2 ring-[#3370FF]/55 ring-offset-1 shadow-md cursor-grab'
+            : isCompleted
+              ? 'opacity-65 hover:opacity-90 ring-1 ring-black/5 cursor-grab'
+              : indentLevel > 0
+                ? 'ring-1 ring-white/90 shadow-[0_1px_3px_rgba(31,35,41,0.08)] cursor-grab'
+                : 'cursor-grab'
+      }`}
+    >
+      <TimedCardContent
+        event={event} auto={auto} locale={locale} isSelected={isSelected}
+        isAttached={isAttached} showIcons={showIcons} accentColor={accentColor}
+        bucket={taskStatus.bucket} detail={taskStatus.detail}
+        previewStartAt={previewStartAt} previewEndAt={previewEndAt} previewHeight={previewHeight}
+        dragHandler={dragHandler} onAttachEventToChat={onAttachEventToChat}
+        onOpenSubsession={onOpenSubsession} onJumpToGantt={onJumpToGantt} onOpenEditEvent={onOpenEditEvent}
+      />
+    </div>
+  )
+})
+
+const TimedCardContent = memo(function TimedCardContent({
+  event, auto, isSelected, isAttached, showIcons, accentColor, bucket, detail,
+  previewStartAt, previewEndAt, previewHeight, dragHandler, onAttachEventToChat,
+  onOpenSubsession, onJumpToGantt, onOpenEditEvent
+}: Pick<TimedEventCardProps,
+  'event' | 'auto' | 'locale' | 'isSelected' | 'isAttached' | 'dragHandler' |
+  'onAttachEventToChat' | 'onOpenSubsession' | 'onJumpToGantt' | 'onOpenEditEvent'
+> & ReturnType<typeof resolveCalendarTaskStatus> & {
+  showIcons: boolean
+  accentColor: string
+  previewStartAt: number
+  previewEndAt: number
+  previewHeight: number
+}) {
+  const taskStatus = { bucket, detail }
+  const isCompleted = bucket === 'completed'
+  const isCancelled = detail === 'closed_cancelled'
+  return (
+    <>
+      {/* Top Resize Handle (adjust start time) */}
+      {!event.isReadOnly && (
+        <div
+          onMouseDown={(e) => dragHandler.current('resize-start', event, e)}
+          className="absolute left-0 right-0 top-0 h-2 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-black/5 z-10"
+        />
+      )}
+      <div className="flex items-start justify-between gap-1 text-[11px] leading-tight">
+        <div className="min-w-0 flex-1">
+          {(auto || event.projectName) && (
+            <TaskMetaBadges
+              priority={auto?.priority ?? 'P1'}
+              sourceKind={auto?.sourceKind}
+              size="xs"
+              inverted={isSelected}
+              className="mr-1 mb-0.5 @max-[90px]/event:hidden"
+            />
+          )}
+          {event.projectName && (
+            <span
+              style={isSelected ? undefined : { color: accentColor }}
+              className={`inline-block @max-[100px]/event:hidden text-[10px] font-semibold mr-1 ${
+                isSelected ? 'text-white/90' : ''
+              }`}
+            >
+              [{event.projectName}]
+            </span>
+          )}
+          <span
+            className={`text-[11px] leading-tight font-semibold break-words @max-[100px]/event:line-clamp-2 ${
+              isSelected
+                ? isCompleted
+                  ? 'text-white/90 line-through'
+                  : 'text-white'
+                : isCompleted
+                  ? 'text-[#646A73] line-through'
+                  : 'text-[#1F2329]'
+            }`}
+          >
+            {event.title}
+          </span>
+        </div>
+        {/* Only the active toolbar needs scrolling. Chromium otherwise creates a
+            separate scrolling layer (and overlap layers) for each narrow card. */}
+        <div
+          data-calendar-card-actions
+          className={`relative flex items-center gap-0.5 shrink-0 @max-[120px]/event:absolute @max-[120px]/event:right-0.5 @max-[120px]/event:bottom-0.5 @max-[120px]/event:rounded @max-[120px]/event:p-0.5 @max-[120px]/event:max-w-full @max-[120px]/event:overflow-hidden @max-[120px]/event:group-hover:overflow-x-auto @max-[120px]/event:group-focus-within:overflow-x-auto [scrollbar-width:none] ${
+            isSelected
+              ? '@max-[120px]/event:group-hover:bg-black/40 @max-[120px]/event:group-focus-within:bg-black/40'
+              : '@max-[120px]/event:group-hover:bg-white/95 @max-[120px]/event:group-focus-within:bg-white/95'
+          }`}
+        >
+          {(() => {
+            const statusLabel = calendarTaskStatusLabel(taskStatus, auto)
+            const pillClasses = isSelected
+              ? 'bg-white/20 text-white'
+              : taskStatus.bucket === 'completed'
+                ? isCancelled
+                  ? 'bg-white/80 text-[#646A73]'
+                  : 'bg-[#ECFDF3] text-[#15803D]'
+                : taskStatus.detail === 'failed'
+                  ? 'bg-[#FEF2F2] text-[#B42318]'
+                  : taskStatus.detail === 'needs_attention'
+                    ? 'bg-[#FFF7E6] text-[#B45309]'
+                    : taskStatus.bucket === 'in_progress'
+                      ? 'bg-[#EEF3FF] text-[#245BDB]'
+                      : 'bg-white/75 text-[#646A73]'
+            const dotClass = isSelected
+              ? 'bg-white'
+              : taskStatus.detail === 'failed'
+                ? 'bg-[#DC2626]'
+                : taskStatus.detail === 'needs_attention'
+                  ? 'bg-[#D97706]'
+                  : taskStatus.bucket === 'in_progress'
+                    ? 'bg-[#245BDB] animate-pulse'
+                    : taskStatus.detail === 'queued' || taskStatus.detail === 'missed'
+                      ? 'bg-[#D97706]'
+                      : 'bg-[#8F959E]'
+            const statusTitle =
+              auto?.status === 'interrupted'
+                ? t('中断待核查 · {0}', calendarError(auto) || t('上次可能已启动，请先检查已有会话。'))
+                : taskStatus.detail === 'failed' && auto?.lastError
+                  ? t('自动创建失败：{0}', auto.lastError)
+                  : taskStatus.detail === 'queued' && auto
+                    ? calendarError(auto) || t('排队中，等待自动启动')
+                    : taskStatus.detail === 'missed'
+                      ? t('已错过自动启动时间，双击可手动启动')
+                      : auto?.agentTool
+                        ? `${statusLabel} · ${auto.agentTool}`
+                        : statusLabel
+            return (
+              <span
+                data-calendar-status-pill={taskStatus.bucket}
+                title={statusTitle}
+                className={`inline-flex items-center gap-1 shrink-0 rounded px-1 py-0.5 text-[10px] leading-none font-medium @max-[120px]/event:px-0.5 ${pillClasses}`}
+              >
+                {taskStatus.bucket === 'completed' && !isCancelled ? (
+                  <Check className="size-2.5 shrink-0" strokeWidth={3} />
+                ) : auto?.status === 'interrupted' ? (
+                  <AlertTriangle className="size-2.5 shrink-0" />
+                ) : (
+                  <span aria-hidden="true" className={`size-1.5 rounded-full shrink-0 ${dotClass}`} />
+                )}
+                <span className="@max-[130px]/event:hidden">{statusLabel}</span>
+              </span>
+            )
+          })()}
+          {event.isRecurring && (
+            <Repeat
+              className={`size-3 @max-[120px]/event:size-2.5 shrink-0 ${
+                isSelected ? 'text-white/85' : 'text-[#646A73]'
+              }`}
+            />
+          )}
+          {onAttachEventToChat && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                onAttachEventToChat(event, { openMainChat: true, toggle: true })
+              }}
+              title={isAttached ? t('已引入主会话（点击移出）') : t('引入到主会话')}
+              aria-label={isAttached ? t('移出主会话引用') : t('引入到主会话')}
+              className={`${cardAction} ${isAttached ? '' : revealCardAction} ${
+                isAttached
+                  ? isSelected
+                    ? 'bg-white/25 text-white'
+                    : 'text-[#15803D]'
+                  : isSelected
+                    ? 'hover:bg-white/20 text-white'
+                    : 'hover:bg-black/10 text-[#4E5969]'
+              }`}
+            >
+              {(showIcons || isAttached) && <AtSign className="size-3 @max-[120px]/event:size-2.5" />}
+            </button>
+          )}
+          {onOpenSubsession && (event.projectName || auto?.agentTool || auto?.createdSessionId || auto?.tagId) && (
+            <button
+              type="button"
+              data-open-subsession=""
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                onOpenSubsession(event, auto ?? null)
+              }}
+              title={t('打开子会话')}
+              aria-label={t('打开子会话')}
+              className={`${cardAction} ${revealCardAction} ${
+                isSelected
+                  ? 'hover:bg-white/20 text-white'
+                  : auto?.createdSessionId
+                    ? 'hover:bg-black/10 text-[#245BDB]'
+                    : 'hover:bg-black/10 text-[#4E5969]'
+              }`}
+            >
+              {showIcons && <MessageSquare className="size-3 @max-[120px]/event:size-2.5" />}
+            </button>
+          )}
+          {onJumpToGantt && (event.projectName || auto?.agentTool) && (
+            <button
+              type="button"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation()
+                onJumpToGantt(event)
+              }}
+              title={t('在甘特图中查看')}
+              aria-label={t('在甘特图中查看')}
+              className={`${cardAction} ${revealCardAction} ${
+                isSelected
+                  ? 'hover:bg-white/20 text-white'
+                  : 'hover:bg-black/10 text-[#4E5969]'
+              }`}
+            >
+              {showIcons && <ChartGantt className="size-3 @max-[120px]/event:size-2.5" />}
+            </button>
+          )}
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation()
+              onOpenEditEvent(event)
+            }}
+            title={t('编辑日程')}
+            aria-label={t('编辑日程 {0}', event.title)}
+            className={`${cardAction} ${revealCardAction} ${
+              isSelected
+                ? 'hover:bg-white/20 text-white'
+                : 'hover:bg-black/10 text-[#4E5969]'
+            }`}
+          >
+            {showIcons && <Pencil className="size-3 @max-[120px]/event:size-2.5" />}
+          </button>
+        </div>
+      </div>
+
+      {previewHeight >= 34 && (
+        <div
+          className={`text-[10px] @max-[100px]/event:hidden tabular-nums mt-0.5 flex items-center gap-1.5 min-w-0 ${
+            isSelected ? 'text-white/85' : 'text-[#4E5969]'
+          }`}
+        >
+          <span className="shrink-0">
+            {formatTimeHM(previewStartAt)}–{formatTimeHM(previewEndAt)}
+          </span>
+          {auto?.tagName?.trim() && (
+            <span
+              data-calendar-event-tag=""
+              title={t('标签：{0}', auto.tagName.trim())}
+              className={`inline-flex items-center gap-0.5 min-w-0 px-1 py-0 rounded text-[9.5px] leading-[14px] ${
+                isSelected
+                  ? 'bg-white/20 text-white'
+                  : 'bg-black/[0.05] text-[#4E5969]'
+              }`}
+            >
+              <Tag aria-hidden="true" className="size-2.5 shrink-0 opacity-75" />
+              <span className="truncate">{auto.tagName.trim()}</span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Bottom Resize Handle (adjust end time) */}
+      {!event.isReadOnly && (
+        <div
+          onMouseDown={(e) => dragHandler.current('resize-end', event, e)}
+          className="absolute left-0 right-0 bottom-0 h-2.5 cursor-ns-resize opacity-0 group-hover:opacity-100 bg-black/5 z-10"
+        />
+      )}
+    </>
+  )
+})

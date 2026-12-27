@@ -1,5 +1,17 @@
 @import "tailwindcss";
 
+/* Only the card itself uses this offset. Inheriting it would restyle every
+   label and control when switching between day and week. */
+@property --calendar-indent {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 10px;
+}
+
+[data-calendar-week] > :is([data-calendar-event], [aria-hidden="true"]) {
+  --calendar-indent: 7px;
+}
+
 [data-guide-focus] {
   outline: 2px solid color-mix(in srgb, var(--color-primary-bright) 40%, transparent);
   outline-offset: 1px;

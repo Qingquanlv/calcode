@@ -180,15 +180,14 @@ export class SessionChatService {
 
   private resolveBoundAutomation(tool: ToolType, sessionId: string) {
     if (!this.deps.cache) return null
-    return (
-      this.deps.cache
-        .listCalendarAutomations()
-        .find((a) => a.agentTool === tool && a.createdSessionId === sessionId) ?? null
-    )
+    return this.deps.cache.listCalendarAutomationsForSession(tool, sessionId)[0] ?? null
   }
 
   private resolveBoundTagSharedDirs(tool: ToolType, sessionId: string): string[] {
-    const matched = this.resolveBoundAutomation(tool, sessionId)
+    if (!this.deps.cache) return []
+    const matched = this.deps.cache
+      .listCalendarAutomationsForSession(tool, sessionId)
+      .find((a) => Boolean(a.tagId))
     const tagId = matched?.tagId
     if (!tagId) return []
     try {

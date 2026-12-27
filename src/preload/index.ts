@@ -43,6 +43,7 @@ const api: Required<ElectronAPI> = {
   discoverLlmModels: request('discoverLlmModels'),
   listCalendars: request('listCalendars'),
   listCalendarEvents: request('listCalendarEvents'),
+  getCalendarRevision: request('getCalendarRevision'),
   getCalendarCache: request('getCalendarCache'),
   saveCalendarDrafts: request('saveCalendarDrafts'),
   pushCalendarChanges: request('pushCalendarChanges'),

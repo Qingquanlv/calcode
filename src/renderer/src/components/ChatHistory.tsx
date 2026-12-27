@@ -10,6 +10,7 @@ const MAX_SCROLL_ENTRIES = 100
 interface SavedScrollPosition {
   scrollTop: number
   atBottom: boolean
+  firstTurn?: number
 }
 
 function loadScrollMap(): Record<string, SavedScrollPosition> {
@@ -52,12 +53,23 @@ function getRowScrollPosition(rowId: string): SavedScrollPosition | null {
   return entry
 }
 
+// Pixel offsets are relative to the first rendered turn. Legacy saved
+// positions predate paging and therefore refer to the entire conversation.
+export function savedFirstTurn(rowId: string): number | null {
+  const saved = getRowScrollPosition(rowId)
+  if (!saved || saved.atBottom) return null
+  const start = saved.firstTurn ?? 0
+  return Number.isSafeInteger(start) && start >= 0 ? start : 0
+}
+
 // Follow replies only while the reader is at the bottom. Persist on tab changes,
 // not on every scroll event or every token in a streaming response.
 export const ChatHistory = memo(function ChatHistory({
   active,
   sending,
   rowId,
+  firstTurn,
+  onReachStart,
   scrollContextKey,
   prependAnchorKey,
   tailAnchorKey,
@@ -67,12 +79,16 @@ export const ChatHistory = memo(function ChatHistory({
   active: boolean
   sending: boolean
   rowId?: string
+  firstTurn?: number
+  onReachStart?: () => void
   scrollContextKey?: string
   prependAnchorKey?: string
   tailAnchorKey?: string
   className: string
   children: ReactNode
 }) {
+  const firstTurnRef = useRef(firstTurn)
+  firstTurnRef.current = firstTurn
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const position = useRef<SavedScrollPosition>({ atBottom: true, scrollTop: 0 })
@@ -132,7 +148,7 @@ export const ChatHistory = memo(function ChatHistory({
     return () => {
       observer.disconnect()
       if (rowId) {
-        saveRowScrollPosition(rowId, position.current)
+        saveRowScrollPosition(rowId, { ...position.current, firstTurn: firstTurnRef.current })
       } else if (scrollContextKey) {
         contextScrollMap.current.delete(scrollContextKey)
         contextScrollMap.current.set(scrollContextKey, position.current)
@@ -185,6 +201,7 @@ export const ChatHistory = memo(function ChatHistory({
           const el = e.currentTarget
           if (!active || !el.clientHeight) return
           const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 24
+          if (!atBottom && el.scrollTop <= 80 && el.scrollTop < position.current.scrollTop) onReachStart?.()
           position.current = { atBottom, scrollTop: el.scrollTop }
           lastMetrics.current.scrollHeight = el.scrollHeight
           lastMetrics.current.scrollTop = el.scrollTop

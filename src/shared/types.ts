@@ -133,6 +133,7 @@ export interface ElectronAPI {
   }): Promise<DiscoverLlmModelsResult>
   listCalendars(): Promise<CalendarMeta[]>
   listCalendarEvents(startAt: number, endAt: number): Promise<CalendarEventsResult>
+  getCalendarRevision(): Promise<string>
   getCalendarCache(): Promise<
     LocalCalendarCache &
       Pick<AppSettings, 'defaultWriteCalendar'> & { completedManualEventIds?: string[] }
@@ -200,7 +201,7 @@ export interface ElectronAPI {
   }): Promise<{ ok: boolean; error?: string }>
   cancelSessionMessage(input: { tool: ToolType; sessionId: string }): Promise<{ ok: boolean }>
   onSessionChatStream?(cb: (event: SessionChatStreamEvent) => void): () => void
-  listProjects(): Promise<ProjectRecord[]>
+  listProjects(options?: { includeRemote?: boolean; metadataOnly?: boolean }): Promise<ProjectRecord[]>
   pickProjectFolder(): Promise<ProjectRecord | null>
   selectProjectDirectory(): Promise<string | null>
   createProject(input: CreateProjectInput): Promise<ProjectRecord>
