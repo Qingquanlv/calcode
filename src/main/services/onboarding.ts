@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { homedir } from 'node:os'
 import {
-  DEFAULT_CLI_BY_TOOL, isAgentLauncherTool, TOOL_ORDER
+  DEFAULT_CLI_BY_TOOL, supportsCli, TOOL_ORDER
 } from '../../shared/agents'
 import { t } from '../../shared/i18n'
 import type { AgentLogin, ConnectionResult, LocalAgent } from '../../shared/onboarding'
@@ -51,7 +51,7 @@ export async function scanAgents(settings: SettingsStore): Promise<LocalAgent[]>
   const { enabledAgents, agentCommands } = settings.getAgentSettings()
   clearDesktopAppCache()
   const rows = await Promise.all(TOOL_ORDER.map(async tool => {
-    const file = isAgentLauncherTool(tool)
+    const file = supportsCli(tool)
       ? resolveExecutable(agentCommands[tool] || DEFAULT_CLI_BY_TOOL[tool])
       : null
     const login: AgentLogin = !file && isDesktopAppInstalled(tool)
@@ -63,7 +63,7 @@ export async function scanAgents(settings: SettingsStore): Promise<LocalAgent[]>
 }
 
 export async function verifyAgent(settingsStore: SettingsStore, tool: ToolType): Promise<ConnectionResult> {
-  if (!isAgentLauncherTool(tool) || !settingsStore.getAgentSettings().enabledAgents[tool]) {
+  if (!supportsCli(tool) || !settingsStore.getAgentSettings().enabledAgents[tool]) {
     return { ok: false, error: t('请先关联可用于主会话的智能体') }
   }
   try {

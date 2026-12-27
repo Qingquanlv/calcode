@@ -1,6 +1,6 @@
-import { DEFAULT_CLI_BY_TOOL, executableName, isAgentLauncherTool, type AgentLauncherTool, type ToolType } from './agents'
+import { DEFAULT_CLI_BY_TOOL, executableName, supportsCli, type CliAgentTool, type ToolType } from './agents'
 
-const RESUME_ARGS: Record<AgentLauncherTool, string> = {
+const RESUME_ARGS: Record<CliAgentTool, string> = {
   codex: 'resume',
   'claude-code': '--resume',
   agy: '--resume',
@@ -23,7 +23,7 @@ export function buildSessionCommand(
   cwd?: string,
   customCommand?: string
 ): string {
-  if (!isAgentLauncherTool(tool)) return ''
+  if (!supportsCli(tool)) return ''
   const dir = stripControlChars(cwd ?? '').trim()
   const binary = executableName(stripControlChars(customCommand ?? ''))
   const command = binary.startsWith('~/')

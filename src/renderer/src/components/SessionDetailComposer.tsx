@@ -19,7 +19,7 @@ import {
 } from './TaskChatComposer'
 
 function isPathOnlyCliTool(tool: ToolType | null): boolean {
-  return tool === 'agy' || tool === 'deepseek-harness'
+  return tool === 'agy' || tool === 'antigravity' || tool === 'deepseek-harness'
 }
 
 export interface SessionDetailComposerHandle {

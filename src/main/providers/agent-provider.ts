@@ -96,6 +96,8 @@ export interface AgentProvider {
   readonly label: string
   readonly defaultCliCommand: string
   readonly supportsCliLaunch: boolean
+  /** True when CalCode can launch & resume task sessions (CLI or official desktop Sidecar bridge). Defaults to `supportsCliLaunch`. */
+  readonly supportsTaskLaunch?: boolean
   readonly supportsDesktopApp: boolean
   readonly desktopAppSpec?: DesktopAppSpec
   /** Read-only local session scanner (reuses existing src/main/adapters/*). */

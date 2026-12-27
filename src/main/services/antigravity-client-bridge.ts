@@ -1,0 +1,1020 @@
+import { execFile } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
+import { connect } from 'node:net'
+import { homedir, tmpdir } from 'node:os'
+import { basename, dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { t } from '../../shared/i18n'
+import type { AgentEffortLevel } from '../../shared/types'
+import { resolveAgyModelAndEffort, resolveGitWorktreeMainRepo } from '../providers/agent-registry'
+
+export interface AntigravitySidecarSpec {
+  sidecarId: string
+  displayName: string
+  sidecarDir: string
+  socketPath: string
+  workspaceUris: string[]
+  sidecarConfig: {
+    display_name: string
+    description: string
+    command: string
+    args: string[]
+    restart_policy: 'always'
+    agent_permissions: {
+      workspace_uris: string[]
+      access_grants: string[]
+    }
+  }
+}
+
+export interface ResolveAntigravitySidecarOptions {
+  cwd?: string | null
+  projectName?: string | null
+  extraWritableDirs?: readonly string[]
+  homeDir?: string
+  sidecarsBaseDir?: string
+  bridgeSocketDir?: string
+  nodeExecPath?: string
+}
+
+const DEFAULT_SCOPED_ACCESS_GRANTS = [
+  'command(git status)',
+  'command(git diff)',
+  'command(git log)',
+  'command(git branch)',
+  'command(git add)',
+  'command(git commit)'
+] as const
+
+function safeRealpath(dirPath: string): string {
+  const resolved = resolve(dirPath)
+  try {
+    return realpathSync(resolved)
+  } catch {
+    return resolved
+  }
+}
+
+function slugifyProjectDir(dirPath: string): string {
+  return (
+    basename(dirPath)
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 24) || 'project'
+  )
+}
+
+function writeIfChanged(filePath: string, content: string, mode?: number): void {
+  if (existsSync(filePath)) {
+    try {
+      const existing = readFileSync(filePath, 'utf8')
+      if (existing === content) {
+        if (mode !== undefined) chmodSync(filePath, mode)
+        return
+      }
+    } catch {
+      // Fall through to rewrite
+    }
+  }
+  writeFileSync(filePath, content, mode !== undefined ? { encoding: 'utf8', mode } : 'utf8')
+  if (mode !== undefined) {
+    try {
+      chmodSync(filePath, mode)
+    } catch {
+      // Ignore chmod error on non-POSIX filesystems
+    }
+  }
+}
+
+function shellSingleQuote(raw: string): string {
+  return `'${raw.replace(/'/g, `'\\''`)}'`
+}
+
+function buildBridgeRunnerShellScript(params: {
+  sidecarId: string
+  socketPath: string
+  nodeExecPath: string
+}): string {
+  const qSocket = shellSingleQuote(params.socketPath)
+  const qSidecar = shellSingleQuote(params.sidecarId)
+  const qExec = shellSingleQuote(params.nodeExecPath)
+  return `#!/bin/sh
+set -eu
+export CALCODE_BRIDGE_SOCKET=${qSocket}
+export CALCODE_SIDECAR_ID=${qSidecar}
+export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.nvm/current/bin:$HOME/.gemini/antigravity/bin:$PATH"
+PREFERRED_NODE=${qExec}
+if [ -x "$PREFERRED_NODE" ]; then
+  exec env ELECTRON_RUN_AS_NODE=1 "$PREFERRED_NODE" ./bridge.mjs
+fi
+exec node ./bridge.mjs
+`
+}
+
+const BRIDGE_MJS_SOURCE = `import { execFile } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import { createServer } from 'node:net'
+import { dirname } from 'node:path'
+
+const socketPath = process.env.CALCODE_BRIDGE_SOCKET
+const sidecarId = process.env.CALCODE_SIDECAR_ID || 'calcode-default'
+if (!socketPath) {
+  console.error('[calcode-agy-bridge] Missing CALCODE_BRIDGE_SOCKET')
+  process.exit(1)
+}
+
+mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 })
+try {
+  if (existsSync(socketPath)) rmSync(socketPath, { force: true })
+} catch {
+  // Ignore stale socket cleanup failure
+}
+
+function runAgentApi(args, timeoutMs = 25_000) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      'agentapi',
+      args,
+      { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, env: process.env },
+      (err, stdout, stderr) => {
+        if (err) {
+          const detail = (stderr || stdout || err.message || 'agentapi failed').toString().trim()
+          reject(new Error(detail))
+          return
+        }
+        resolve((stdout || '').toString())
+      }
+    )
+    child.stdin?.end()
+  })
+}
+
+function extractConversationId(rawStdout) {
+  const trimmed = rawStdout.trim()
+  if (!trimmed) return null
+  try {
+    const parsed = JSON.parse(trimmed)
+    const direct = parsed?.response?.newConversation?.conversationId
+    if (typeof direct === 'string' && direct.trim()) return direct.trim()
+  } catch {
+    // Fall back to line-by-line JSON scan
+  }
+  for (const line of trimmed.split(/\\r?\\n/)) {
+    try {
+      const obj = JSON.parse(line)
+      const cid = obj?.response?.newConversation?.conversationId ?? obj?.conversationId ?? obj?.id
+      if (typeof cid === 'string' && cid.trim()) return cid.trim()
+    } catch {
+      // Ignore non-JSON line
+    }
+  }
+  return null
+}
+
+function queryConversationRunState(conversationId) {
+  const lsAddr = (process.env.ANTIGRAVITY_LS_ADDRESS || '').trim()
+  const csrf = (process.env.ANTIGRAVITY_CSRF_TOKEN || '').trim()
+  if (!lsAddr || !csrf || !conversationId) return Promise.resolve(null)
+  const sep = lsAddr.lastIndexOf(':')
+  if (sep <= 0) return Promise.resolve(null)
+  const host = lsAddr.slice(0, sep)
+  const port = Number(lsAddr.slice(sep + 1))
+  if (!Number.isFinite(port) || port <= 0) return Promise.resolve(null)
+  const body = Buffer.from(JSON.stringify({ conversationId }), 'utf8')
+  return new Promise((resolve) => {
+    const req = httpRequest(
+      {
+        host,
+        port,
+        path: '/product.v1.ConversationService/GetConversation',
+        method: 'POST',
+        timeout: 3_000,
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrf,
+          'Content-Length': body.length
+        }
+      },
+      (res) => {
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => {
+          if (res.statusCode !== 200) {
+            resolve(null)
+            return
+          }
+          try {
+            const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+            const state = parsed?.state?.runState
+            resolve(typeof state === 'string' ? state : null)
+          } catch {
+            resolve(null)
+          }
+        })
+      }
+    )
+    req.on('timeout', () => {
+      req.destroy()
+      resolve(null)
+    })
+    req.on('error', () => resolve(null))
+    req.end(body)
+  })
+}
+
+async function handleRpc(method, params) {
+  if (method === 'ping') {
+    return { pid: process.pid, sidecarId }
+  }
+  if (method === 'new_conversation') {
+    const prompt = typeof params?.prompt === 'string' ? params.prompt : ''
+    if (!prompt.trim()) throw new Error('Missing prompt for new_conversation')
+    const args = ['new-conversation']
+    if (typeof params?.model === 'string' && params.model.trim()) {
+      args.push('--model=' + params.model.trim())
+    }
+    if (typeof params?.title === 'string' && params.title.trim()) {
+      args.push('--title=' + params.title.trim())
+    }
+    args.push('--', prompt)
+    const stdout = await runAgentApi(args)
+    const conversationId = extractConversationId(stdout)
+    if (!conversationId) {
+      throw new Error('agentapi new-conversation did not return a conversationId')
+    }
+    return { conversationId }
+  }
+  if (method === 'send_message') {
+    const conversationId = typeof params?.conversationId === 'string' ? params.conversationId.trim() : ''
+    const prompt = typeof params?.prompt === 'string' ? params.prompt : ''
+    if (!conversationId || !prompt.trim()) {
+      throw new Error('Missing conversationId or prompt for send_message')
+    }
+    const args = ['send-message', '--as-user']
+    if (typeof params?.model === 'string' && params.model.trim()) {
+      args.push('--model=' + params.model.trim())
+    }
+    args.push('--', conversationId, prompt)
+    await runAgentApi(args)
+    return { sent: true }
+  }
+  if (method === 'conversation_status') {
+    const conversationId = typeof params?.conversationId === 'string' ? params.conversationId.trim() : ''
+    const runState = await queryConversationRunState(conversationId)
+    return { runState }
+  }
+  throw new Error('Unsupported bridge method: ' + String(method))
+}
+
+const server = createServer((socket) => {
+  socket.setEncoding('utf8')
+  let buf = ''
+  socket.on('data', (chunk) => {
+    buf += chunk
+    let idx = buf.indexOf('\\n')
+    while (idx !== -1) {
+      const line = buf.slice(0, idx).trim()
+      buf = buf.slice(idx + 1)
+      idx = buf.indexOf('\\n')
+      if (!line) continue
+      let req
+      try {
+        req = JSON.parse(line)
+      } catch {
+        socket.write(JSON.stringify({ id: null, ok: false, error: 'Invalid JSON request' }) + '\\n')
+        continue
+      }
+      const id = req?.id ?? null
+      Promise.resolve()
+        .then(() => handleRpc(req?.method, req?.params))
+        .then((result) => {
+          if (!socket.destroyed) socket.write(JSON.stringify({ id, ok: true, result }) + '\\n')
+        })
+        .catch((err) => {
+          const message = err instanceof Error ? err.message : String(err)
+          if (!socket.destroyed) socket.write(JSON.stringify({ id, ok: false, error: message }) + '\\n')
+        })
+    }
+  })
+  socket.on('error', () => {})
+})
+
+server.listen(socketPath, () => {
+  try {
+    chmodSync(socketPath, 0o600)
+  } catch {
+    // Ignore chmod error
+  }
+})
+
+const cleanup = () => {
+  try {
+    server.close()
+  } catch {}
+  try {
+    if (existsSync(socketPath)) rmSync(socketPath, { force: true })
+  } catch {}
+  process.exit(0)
+}
+process.on('SIGTERM', cleanup)
+process.on('SIGINT', cleanup)
+`
+
+const MAX_UNIX_SOCKET_BYTES = 96
+
+function resolveBridgeSocketPath(params: {
+  explicitDir?: string
+  homeDir: string
+  sockHash: string
+}): string {
+  const fileName = `cc-${params.sockHash}.sock`
+  if (params.explicitDir) {
+    return join(params.explicitDir, fileName)
+  }
+  const primary = join(params.homeDir, '.calcode', 'ab', fileName)
+  if (Buffer.byteLength(primary, 'utf8') <= MAX_UNIX_SOCKET_BYTES) {
+    return primary
+  }
+  const perUserTmp = join(tmpdir(), 'cc-ab', fileName)
+  if (Buffer.byteLength(perUserTmp, 'utf8') <= MAX_UNIX_SOCKET_BYTES) {
+    return perUserTmp
+  }
+  const uidTag = typeof process.getuid === 'function' ? String(process.getuid()) : 'u'
+  return join('/tmp', `cc-ab-${uidTag}`, fileName)
+}
+
+export function resolveAntigravitySidecarSpec(
+  opts: ResolveAntigravitySidecarOptions = {}
+): AntigravitySidecarSpec {
+  const rawHome = opts.homeDir ?? homedir()
+  const home = safeRealpath(rawHome)
+  const sidecarsBaseDir = opts.sidecarsBaseDir ?? join(rawHome, '.gemini', 'config', 'sidecars')
+
+  const cleanCwd = opts.cwd?.trim() ? safeRealpath(opts.cwd.trim()) : null
+  const mainRepoRaw = cleanCwd ? resolveGitWorktreeMainRepo(cleanCwd) : null
+  const mainRepoDir = mainRepoRaw ? safeRealpath(mainRepoRaw) : cleanCwd
+  const hasDedicatedProject = Boolean(mainRepoDir && mainRepoDir !== home)
+
+  const sidecarId = hasDedicatedProject
+    ? `calcode-${slugifyProjectDir(mainRepoDir!)}-${createHash('sha256')
+        .update(mainRepoDir!)
+        .digest('hex')
+        .slice(0, 8)}`
+    : 'calcode-default'
+  const projectLabel =
+    opts.projectName?.trim() || (hasDedicatedProject ? basename(mainRepoDir!) : 'Default')
+  const displayName = `CalCode · ${projectLabel}`
+  const sidecarDir = join(sidecarsBaseDir, sidecarId)
+  const sockHash = createHash('sha256').update(sidecarDir).digest('hex').slice(0, 12)
+  const socketPath = resolveBridgeSocketPath({
+    explicitDir: opts.bridgeSocketDir,
+    homeDir: rawHome,
+    sockHash
+  })
+
+  const calcodeWorktreesDir = join(opts.homeDir ?? homedir(), '.calcode', 'worktrees')
+  const calcodeSharedDir = join(opts.homeDir ?? homedir(), '.calcode', 'shared')
+  const uriSet = new Set<string>()
+  const addDirUri = (dir: string | null | undefined) => {
+    const trimmed = dir?.trim()
+    if (!trimmed) return
+    const normalized = safeRealpath(trimmed)
+    uriSet.add(pathToFileURL(normalized).href)
+  }
+
+  if (hasDedicatedProject) addDirUri(mainRepoDir)
+  if (cleanCwd && cleanCwd !== home) addDirUri(cleanCwd)
+  addDirUri(calcodeWorktreesDir)
+  addDirUri(calcodeSharedDir)
+  for (const extra of opts.extraWritableDirs ?? []) {
+    addDirUri(extra)
+  }
+  const workspaceUris = [...uriSet]
+
+  const description = hasDedicatedProject
+    ? `CalCode scheduled session bridge for AGY Client (${mainRepoDir}).`
+    : 'CalCode scheduled session bridge for AGY Client.'
+
+  return {
+    sidecarId,
+    displayName,
+    sidecarDir,
+    socketPath,
+    workspaceUris,
+    sidecarConfig: {
+      display_name: displayName,
+      description,
+      command: '/bin/sh',
+      args: ['run-bridge.sh'],
+      restart_policy: 'always',
+      agent_permissions: {
+        workspace_uris: workspaceUris,
+        access_grants: [...DEFAULT_SCOPED_ACCESS_GRANTS]
+      }
+    }
+  }
+}
+
+export function ensureAntigravityClientSidecar(
+  opts: ResolveAntigravitySidecarOptions = {}
+): AntigravitySidecarSpec {
+  const homeRoot = opts.homeDir ?? homedir()
+  mkdirSync(join(homeRoot, '.calcode', 'worktrees'), { recursive: true })
+  mkdirSync(join(homeRoot, '.calcode', 'shared'), { recursive: true })
+
+  const spec = resolveAntigravitySidecarSpec(opts)
+  mkdirSync(spec.sidecarDir, { recursive: true })
+  const socketDir = dirname(spec.socketPath)
+  mkdirSync(socketDir, { recursive: true, mode: 0o700 })
+  try {
+    const st = lstatSync(socketDir)
+    if (st.isSymbolicLink()) {
+      throw new Error(`Refusing symlinked bridge socket directory: ${socketDir}`)
+    }
+    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+      throw new Error(`Refusing bridge socket directory owned by uid ${st.uid}: ${socketDir}`)
+    }
+    chmodSync(socketDir, 0o700)
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Refusing ')) throw err
+  }
+
+  // Preserve previously authorized workspace_uris on updates so multi-worktree runs never shrink scope.
+  const sidecarJsonPath = join(spec.sidecarDir, 'sidecar.json')
+  if (existsSync(sidecarJsonPath)) {
+    try {
+      const existing = JSON.parse(readFileSync(sidecarJsonPath, 'utf8')) as {
+        agent_permissions?: { workspace_uris?: unknown }
+      }
+      const prevUris = existing?.agent_permissions?.workspace_uris
+      if (Array.isArray(prevUris)) {
+        const merged = new Set<string>()
+        for (const u of prevUris) {
+          if (typeof u === 'string' && u.startsWith('file://')) merged.add(u)
+        }
+        for (const u of spec.workspaceUris) merged.add(u)
+        spec.workspaceUris = [...merged]
+        spec.sidecarConfig.agent_permissions.workspace_uris = spec.workspaceUris
+      }
+    } catch {
+      // Overwrite malformed sidecar.json cleanly
+    }
+  }
+
+  writeIfChanged(sidecarJsonPath, `${JSON.stringify(spec.sidecarConfig, null, 2)}\n`)
+  writeIfChanged(
+    join(spec.sidecarDir, 'run-bridge.sh'),
+    buildBridgeRunnerShellScript({
+      sidecarId: spec.sidecarId,
+      socketPath: spec.socketPath,
+      nodeExecPath: opts.nodeExecPath ?? process.execPath
+    }),
+    0o755
+  )
+  writeIfChanged(join(spec.sidecarDir, 'bridge.mjs'), BRIDGE_MJS_SOURCE)
+  return spec
+}
+
+export function provisionProjectAntigravitySidecars(
+  projects: ReadonlyArray<{ name: string; rootPath: string }>,
+  opts: Omit<ResolveAntigravitySidecarOptions, 'cwd' | 'projectName'> = {}
+): void {
+  try {
+    ensureAntigravityClientSidecar(opts)
+  } catch {
+    // Best-effort pre-provisioning
+  }
+  for (const proj of projects) {
+    if (!proj.rootPath?.trim()) continue
+    try {
+      ensureAntigravityClientSidecar({
+        ...opts,
+        cwd: proj.rootPath,
+        projectName: proj.name
+      })
+    } catch {
+      // Ignore individual project folder errors
+    }
+  }
+}
+
+export function callAntigravitySidecarRpc<T = Record<string, unknown>>(
+  socketPath: string,
+  method: string,
+  params: Record<string, unknown> = {},
+  timeoutMs = 25_000
+): Promise<T> {
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    if (!existsSync(socketPath)) {
+      rejectPromise(new Error(`Bridge socket not found: ${socketPath}`))
+      return
+    }
+    const reqId = randomUUID()
+    let settled = false
+    let buf = ''
+    const socket = connect(socketPath)
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      try {
+        socket.destroy()
+      } catch {
+        // Ignore
+      }
+      fn()
+    }
+    const timer = setTimeout(() => {
+      finish(() => rejectPromise(new Error(`AGY Client bridge RPC "${method}" timed out`)))
+    }, timeoutMs)
+    timer.unref?.()
+
+    socket.setEncoding('utf8')
+    socket.on('connect', () => {
+      socket.write(`${JSON.stringify({ id: reqId, method, params })}\n`)
+    })
+    socket.on('data', (chunk: string) => {
+      buf += chunk
+      let idx = buf.indexOf('\n')
+      while (idx !== -1) {
+        const line = buf.slice(0, idx).trim()
+        buf = buf.slice(idx + 1)
+        idx = buf.indexOf('\n')
+        if (!line) continue
+        try {
+          const msg = JSON.parse(line) as {
+            id?: string
+            ok?: boolean
+            result?: T
+            error?: string
+          }
+          if (msg.id && msg.id !== reqId) continue
+          if (msg.ok) {
+            finish(() => resolvePromise((msg.result ?? ({} as T)) as T))
+          } else {
+            finish(() => rejectPromise(new Error(msg.error || `AGY Client bridge "${method}" failed`)))
+          }
+          return
+        } catch {
+          // Ignore malformed line
+        }
+      }
+    })
+    socket.on('error', (err) => {
+      finish(() => rejectPromise(err))
+    })
+    socket.on('close', () => {
+      finish(() => rejectPromise(new Error(`AGY Client bridge closed before replying to "${method}"`)))
+    })
+  })
+}
+
+export async function pingAntigravitySidecar(
+  socketPath: string,
+  timeoutMs = 1_200
+): Promise<boolean> {
+  try {
+    const res = await callAntigravitySidecarRpc<{ pid?: number }>(socketPath, 'ping', {}, timeoutMs)
+    return typeof res?.pid === 'number' && res.pid > 0
+  } catch {
+    return false
+  }
+}
+
+export function resolveAgyClientRunnerScriptPath(opts?: {
+  moduleDir?: string
+  cwd?: string
+}): string {
+  const baseDir = opts?.moduleDir ?? __dirname
+  const cwd = opts?.cwd ?? process.cwd()
+  const builtSibling = join(baseDir, 'agy-client-runner.js')
+  if (existsSync(builtSibling)) return builtSibling
+  // Rollup splits shared modules into out/main/chunks/*.js while entry scripts live in out/main/.
+  const builtParent = resolve(baseDir, '../agy-client-runner.js')
+  if (existsSync(builtParent)) return builtParent
+  const builtOut = resolve(cwd, 'out/main/agy-client-runner.js')
+  if (existsSync(builtOut)) return builtOut
+  const sourceEntry = resolve(baseDir, '../agy-client-runner-entry.ts')
+  if (existsSync(sourceEntry)) return sourceEntry
+  return builtSibling
+}
+
+export function buildAgyClientRunnerInvocation(
+  runnerArgs: readonly string[],
+  customScriptPath?: string
+): {
+  executable: string
+  args: string[]
+  env: NodeJS.ProcessEnv
+} {
+  const scriptPath = customScriptPath ?? resolveAgyClientRunnerScriptPath()
+  const prefixArgs = scriptPath.endsWith('.ts') ? ['--experimental-strip-types', scriptPath] : [scriptPath]
+  return {
+    executable: process.execPath,
+    args: [...prefixArgs, ...runnerArgs],
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: '1'
+    }
+  }
+}
+
+function defaultWakeAntigravityApp(background: boolean): Promise<void> {
+  if (process.platform !== 'darwin') return Promise.resolve()
+  const args = background ? ['-g', '-a', 'Antigravity'] : ['-a', 'Antigravity']
+  return new Promise((resolvePromise) => {
+    execFile('open', args, { timeout: 4_000 }, () => resolvePromise())
+  })
+}
+
+function extractTranscriptContentText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => extractTranscriptContentText(item))
+      .filter(Boolean)
+      .join('\n')
+  }
+  if (value && typeof value === 'object') {
+    const rec = value as Record<string, unknown>
+    if (typeof rec.text === 'string') return rec.text
+    if (typeof rec.content === 'string') return rec.content
+  }
+  return ''
+}
+
+function readTranscriptLines(transcriptPath: string): string[] {
+  if (!existsSync(transcriptPath)) return []
+  try {
+    const raw = readFileSync(transcriptPath, 'utf8')
+    const lines = raw.split(/\r?\n/)
+    // Ignore trailing empty line or incomplete trailing JSON line mid-write
+    const valid: string[] = []
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      try {
+        JSON.parse(trimmed)
+        valid.push(trimmed)
+      } catch {
+        break
+      }
+    }
+    return valid
+  } catch {
+    return []
+  }
+}
+
+function getConversationDbActivityMs(antigravityAppDataDir: string, conversationId: string): number {
+  let latest = 0
+  for (const suffix of ['.db', '.db-wal']) {
+    const p = join(antigravityAppDataDir, 'conversations', `${conversationId}${suffix}`)
+    if (!existsSync(p)) continue
+    try {
+      const st = statSync(p)
+      if (suffix === '.db-wal' && st.size === 0) continue
+      if (st.mtimeMs > latest) latest = st.mtimeMs
+    } catch {
+      // Ignore transient stat error
+    }
+  }
+  return latest
+}
+
+export interface RunAntigravityClientSessionOptions {
+  purpose: 'launch' | 'resume'
+  conversationId?: string
+  title?: string
+  prompt: string
+  cwd?: string | null
+  projectName?: string | null
+  model?: string | null
+  effort?: AgentEffortLevel | null
+  extraWritableDirs?: readonly string[]
+  homeDir?: string
+  sidecarsBaseDir?: string
+  bridgeSocketDir?: string
+  antigravityAppDataDir?: string
+  waitReadyTimeoutMs?: number
+  pollReadyIntervalMs?: number
+  pollTurnIntervalMs?: number
+  fallbackSettleMs?: number
+  finalDrainDelayMs?: number
+  signal?: AbortSignal
+  wakeDesktopApp?: (background: boolean) => Promise<void>
+  onStdoutLine: (jsonLine: string) => void
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve()
+  return new Promise((resolvePromise) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolvePromise()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolvePromise()
+    }, ms)
+    // Keep the timer ref'd: in standalone agy-client-runner.js, stdin has already ended,
+    // so an unref'd sleep timer would let Node exit 0 silently mid-poll.
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+export async function runAntigravityClientSession(
+  opts: RunAntigravityClientSessionOptions
+): Promise<{ ok: boolean; conversationId?: string; error?: string }> {
+  const homeRoot = opts.homeDir ?? homedir()
+  const appDataDir = opts.antigravityAppDataDir ?? join(homeRoot, '.gemini', 'antigravity')
+  const wakeApp = opts.wakeDesktopApp ?? defaultWakeAntigravityApp
+  const spec = ensureAntigravityClientSidecar({
+    cwd: opts.cwd,
+    projectName: opts.projectName,
+    extraWritableDirs: opts.extraWritableDirs,
+    homeDir: homeRoot,
+    sidecarsBaseDir: opts.sidecarsBaseDir,
+    bridgeSocketDir: opts.bridgeSocketDir
+  })
+
+  let ready = await pingAntigravitySidecar(spec.socketPath)
+  if (!ready) {
+    await wakeApp(true)
+    const waitReadyTimeoutMs = opts.waitReadyTimeoutMs ?? 12_000
+    const pollReadyIntervalMs = opts.pollReadyIntervalMs ?? 500
+    const deadline = Date.now() + waitReadyTimeoutMs
+    while (!ready && !opts.signal?.aborted && Date.now() < deadline) {
+      await sleep(pollReadyIntervalMs, opts.signal)
+      ready = await pingAntigravitySidecar(spec.socketPath)
+    }
+  }
+
+  if (opts.signal?.aborted) {
+    return { ok: false, error: 'Cancelled' }
+  }
+
+  if (!ready) {
+    await wakeApp(false)
+    const errMsg = t(
+      '已在 AGY Client 生成「{0}」官方自动化桥接，请先在 AGY Client 左侧「Automations」中点击一次 Enable 授权目录后再重试',
+      spec.displayName
+    )
+    opts.onStdoutLine(
+      JSON.stringify({
+        event: 'result',
+        result: { conversation_id: opts.conversationId ?? '', status: 'ERROR', error: errMsg }
+      })
+    )
+    return { ok: false, error: errMsg }
+  }
+
+  const cleanModel = (opts.model ?? '').trim()
+  const cleanEffort = opts.effort && opts.effort !== 'default' ? opts.effort : null
+  const resolvedAgy = resolveAgyModelAndEffort(cleanModel, cleanEffort)
+  const isTierOrOrchestrator =
+    !resolvedAgy.model ||
+    /^(flash_lite|flash|pro)$/i.test(resolvedAgy.model) ||
+    /\borchestrator\b/i.test(resolvedAgy.model)
+  const effectiveModel = resolvedAgy.model
+    ? resolvedAgy.effort && !isTierOrOrchestrator
+      ? `${resolvedAgy.model}-${resolvedAgy.effort}`
+      : resolvedAgy.model
+    : ''
+
+  const normalizedHome = safeRealpath(homeRoot)
+  const cleanCwd = opts.cwd?.trim() ? safeRealpath(opts.cwd.trim()) : null
+  const effectivePrompt =
+    opts.purpose === 'launch' && cleanCwd && cleanCwd !== normalizedHome
+      ? `${t('【当前任务工作目录】{0}（请直接在该目录内读取、修改文件和执行命令）', cleanCwd)}\n\n${opts.prompt}`
+      : opts.prompt
+
+  let conversationId = opts.conversationId?.trim() || ''
+  let baselineLineCount = 0
+
+  try {
+    if (opts.purpose === 'launch') {
+      const created = await callAntigravitySidecarRpc<{ conversationId: string }>(
+        spec.socketPath,
+        'new_conversation',
+        {
+          ...(opts.title?.trim() ? { title: opts.title.trim() } : {}),
+          ...(effectiveModel ? { model: effectiveModel } : {}),
+          prompt: effectivePrompt
+        }
+      )
+      conversationId = created.conversationId
+    } else {
+      if (!conversationId) {
+        throw new Error('Missing conversationId for AGY Client resume')
+      }
+      const transcriptPath = join(
+        appDataDir,
+        'brain',
+        conversationId,
+        '.system_generated',
+        'logs',
+        'transcript.jsonl'
+      )
+      baselineLineCount = readTranscriptLines(transcriptPath).length
+      await callAntigravitySidecarRpc(spec.socketPath, 'send_message', {
+        conversationId,
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        prompt: effectivePrompt
+      })
+    }
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err)
+    opts.onStdoutLine(
+      JSON.stringify({
+        event: 'result',
+        result: { conversation_id: conversationId, status: 'ERROR', error: errMsg }
+      })
+    )
+    return { ok: false, error: errMsg }
+  }
+
+  opts.onStdoutLine(JSON.stringify({ event: 'init', conversation_id: conversationId }))
+
+  const transcriptPath = join(
+    appDataDir,
+    'brain',
+    conversationId,
+    '.system_generated',
+    'logs',
+    'transcript.jsonl'
+  )
+
+  const pollTurnIntervalMs = opts.pollTurnIntervalMs ?? 800
+  const fallbackSettleMs = opts.fallbackSettleMs ?? 1_200
+  const finalDrainDelayMs = opts.finalDrainDelayMs ?? 250
+  const startedAt = Date.now()
+  let processedLines = baselineLineCount
+  const emittedStepKeys = new Set<string>()
+  const responseParts: string[] = []
+  let latestErrorText = ''
+  let sawUserInput = false
+  let sawRunning = false
+  let sawFinalModelReplyAt = 0
+  let lastTranscriptAdvanceAt = startedAt
+
+  const drainTranscript = () => {
+    const lines = readTranscriptLines(transcriptPath)
+    if (lines.length <= processedLines) return
+    lastTranscriptAdvanceAt = Date.now()
+    for (let i = processedLines; i < lines.length; i += 1) {
+      let entry: Record<string, unknown>
+      try {
+        entry = JSON.parse(lines[i]) as Record<string, unknown>
+      } catch {
+        continue
+      }
+      const source = typeof entry.source === 'string' ? entry.source : ''
+      const type = typeof entry.type === 'string' ? entry.type : ''
+      const status = typeof entry.status === 'string' ? entry.status : ''
+      if (type === 'USER_INPUT' || source === 'USER_EXPLICIT') {
+        sawUserInput = true
+        sawFinalModelReplyAt = 0
+        latestErrorText = ''
+        continue
+      }
+      if (type === 'ERROR_MESSAGE') {
+        const rawErr = typeof entry.error === 'string' ? entry.error.trim() : ''
+        // Ignore transient `(attempt N)` retry errors that Antigravity automatically retries.
+        if (rawErr && !/\(attempt\s+\d+\)/i.test(rawErr)) {
+          latestErrorText = rawErr
+        }
+        continue
+      }
+      if (source === 'MODEL' && type === 'PLANNER_RESPONSE' && status === 'DONE') {
+        latestErrorText = ''
+        const text = extractTranscriptContentText(entry.content).trim()
+        const stepKey = `${i}:${String(entry.step_index ?? i)}`
+        if (text && !emittedStepKeys.has(stepKey)) {
+          emittedStepKeys.add(stepKey)
+          const delta = responseParts.length > 0 ? `\n\n${text}` : text
+          responseParts.push(text)
+          opts.onStdoutLine(
+            JSON.stringify({
+              event: 'step_update',
+              step_update: {
+                conversation_id: conversationId,
+                step_type: 'agent_response',
+                state: 'DONE',
+                text_delta: delta
+              }
+            })
+          )
+        }
+        const toolCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : []
+        const isAskQuestionOnly =
+          toolCalls.length > 0 &&
+          toolCalls.every((tc) => {
+            const name =
+              tc && typeof tc === 'object' && typeof (tc as Record<string, unknown>).name === 'string'
+                ? String((tc as Record<string, unknown>).name)
+                : ''
+            return name === 'ask_question'
+          })
+        if (toolCalls.length === 0 || isAskQuestionOnly) {
+          sawFinalModelReplyAt = Date.now()
+        } else {
+          sawFinalModelReplyAt = 0
+        }
+      } else if (source === 'MODEL') {
+        sawFinalModelReplyAt = 0
+      }
+    }
+    processedLines = lines.length
+  }
+
+  while (!opts.signal?.aborted) {
+    await sleep(pollTurnIntervalMs, opts.signal)
+    if (opts.signal?.aborted) break
+
+    drainTranscript()
+
+    let runState: string | null = null
+    try {
+      const st = await callAntigravitySidecarRpc<{ runState?: string | null }>(
+        spec.socketPath,
+        'conversation_status',
+        { conversationId },
+        2_500
+      )
+      runState = typeof st?.runState === 'string' ? st.runState : null
+    } catch {
+      runState = null
+    }
+
+    if (runState === 'RUN_STATE_RUNNING' || runState === 'RUN_STATE_CANCELLING') {
+      sawRunning = true
+      continue
+    }
+
+    if (runState === 'RUN_STATE_IDLE') {
+      const elapsed = Date.now() - startedAt
+      if (sawRunning || sawUserInput || responseParts.length > 0 || latestErrorText || elapsed >= 2_500) {
+        await sleep(finalDrainDelayMs, opts.signal)
+        drainTranscript()
+        break
+      }
+      continue
+    }
+
+    // Fallback when Language Server runState is unavailable: wait for terminal model reply or error + quiet window.
+    const now = Date.now()
+    const dbMtime = getConversationDbActivityMs(appDataDir, conversationId)
+    const lastActivity = Math.max(lastTranscriptAdvanceAt, dbMtime)
+    if (sawFinalModelReplyAt > 0 && now - lastActivity >= fallbackSettleMs) {
+      drainTranscript()
+      break
+    }
+    if (latestErrorText && responseParts.length === 0 && now - lastActivity >= fallbackSettleMs) {
+      break
+    }
+  }
+
+  if (opts.signal?.aborted) {
+    return { ok: false, conversationId, error: 'Cancelled' }
+  }
+
+  if (latestErrorText && responseParts.length === 0) {
+    opts.onStdoutLine(
+      JSON.stringify({
+        event: 'result',
+        result: {
+          conversation_id: conversationId,
+          status: 'ERROR',
+          error: latestErrorText
+        }
+      })
+    )
+    return { ok: false, conversationId, error: latestErrorText }
+  }
+
+  opts.onStdoutLine(
+    JSON.stringify({
+      event: 'result',
+      result: {
+        conversation_id: conversationId,
+        status: 'SUCCESS',
+        response: responseParts.join('\n\n')
+      }
+    })
+  )
+  return { ok: true, conversationId }
+}

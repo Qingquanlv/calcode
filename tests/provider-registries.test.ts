@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { LAUNCHER_TOOLS, TOOL_ORDER, type ToolType } from '../src/shared/agents'
+import { CLI_AGENT_TOOLS, LAUNCHER_TOOLS, TOOL_ORDER, type ToolType } from '../src/shared/agents'
 import { githubThreadKey } from '../src/shared/github'
 import type { OpenNativeAppRequest, WorkItemSourceKind } from '../src/shared/types'
 import { AppCacheDb } from '../src/main/db/app-cache'
@@ -42,8 +42,11 @@ describe('AgentProvider & AgentProviderRegistry (Task 3.1)', () => {
 
     const antigravity = registry.require('antigravity')
     expect(antigravity.supportsCliLaunch).toBe(false)
+    expect(antigravity.supportsTaskLaunch).toBe(true)
     expect(antigravity.supportsDesktopApp).toBe(true)
-    expect(antigravity.buildLaunchCommand).toBeUndefined()
+    expect(antigravity.buildLaunchCommand).toBeTypeOf('function')
+    expect(antigravity.buildResumeCommand).toBeTypeOf('function')
+    expect(antigravity.buildChatCommand).toBeUndefined()
 
     const agy = registry.require('agy')
     expect(agy.supportsCliLaunch).toBe(true)
@@ -78,7 +81,10 @@ describe('AgentProvider & AgentProviderRegistry (Task 3.1)', () => {
       expect(provider.buildLaunchCommand?.(launchInput)).toEqual(
         buildLaunchCommandSpec(launchInput)
       )
+    }
 
+    for (const tool of CLI_AGENT_TOOLS) {
+      const provider = registry.require(tool)
       // Plain text chat command parity
       expect(
         provider.buildChatCommand?.({ model: 'gpt-5', prompt: 'Hello' })

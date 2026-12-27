@@ -13,7 +13,9 @@ import {
 import {
   AGENT_DEFAULT_MODEL_ID,
   parseAgentProviderId,
-  toAgentProviderId
+  supportsCli,
+  toAgentProviderId,
+  type CliAgentTool
 } from '../../../shared/agents'
 import { findLlmPresetById } from '../../../shared/llm-provider-presets'
 import type { AgentLaunchOption, AgentLauncherTool, LlmProviderConfig } from '../../../shared/types'
@@ -172,7 +174,11 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
   )
 
   const detectedAgents = useMemo(
-    () => agentOptions.filter((a) => a.enabled && a.detected),
+    () =>
+      agentOptions.filter(
+        (a): a is AgentLaunchOption & { tool: CliAgentTool } =>
+          a.enabled && a.detected && supportsCli(a.tool)
+      ),
     [agentOptions]
   )
 

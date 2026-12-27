@@ -76,12 +76,19 @@ const DEFAULT_POLL_INTERVAL_MS = 100
 const DEFAULT_PRUNE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
 const READ_CHUNK_SIZE = 64 * 1024
 
-function resolveDefaultRunnerScriptPath(): string {
-  const builtSibling = join(__dirname, 'cli-runner.js')
+export function resolveDefaultRunnerScriptPath(opts?: {
+  moduleDir?: string
+  cwd?: string
+}): string {
+  const baseDir = opts?.moduleDir ?? __dirname
+  const cwd = opts?.cwd ?? process.cwd()
+  const builtSibling = join(baseDir, 'cli-runner.js')
   if (existsSync(builtSibling)) return builtSibling
-  const sourceEntry = resolve(__dirname, '../cli-runner-entry.ts')
+  const builtParent = resolve(baseDir, '../cli-runner.js')
+  if (existsSync(builtParent)) return builtParent
+  const sourceEntry = resolve(baseDir, '../cli-runner-entry.ts')
   if (existsSync(sourceEntry)) return sourceEntry
-  const builtOut = resolve(process.cwd(), 'out/main/cli-runner.js')
+  const builtOut = resolve(cwd, 'out/main/cli-runner.js')
   if (existsSync(builtOut)) return builtOut
   return builtSibling
 }

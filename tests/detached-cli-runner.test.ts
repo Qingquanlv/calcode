@@ -8,7 +8,11 @@ import {
   buildCalendarSession
 } from '../src/main/services/agent-launcher-service'
 import { CalendarSessionScheduler } from '../src/main/services/calendar-session-scheduler'
-import { DetachedCliRunner, type DetachedRunMeta } from '../src/main/services/detached-cli-runner'
+import {
+  DetachedCliRunner,
+  resolveDefaultRunnerScriptPath,
+  type DetachedRunMeta
+} from '../src/main/services/detached-cli-runner'
 import { SettingsStore } from '../src/main/services/settings-store'
 import { initializeLanguage, setLanguagePreference } from '../src/shared/i18n'
 
@@ -34,6 +38,23 @@ describe('DetachedCliRunner', () => {
     writeFileSync(file, `#!/usr/bin/env node\n${scriptBody}\n`, { mode: 0o700 })
     return file
   }
+
+  it('resolves out/main/cli-runner.js from a code-split out/main/chunks directory regardless of process cwd', () => {
+    const outMainDir = join(rootDir, 'out', 'main')
+    const chunksDir = join(outMainDir, 'chunks')
+    const unrelatedCwd = join(rootDir, 'unrelated-cwd')
+    mkdirSync(chunksDir, { recursive: true })
+    mkdirSync(unrelatedCwd, { recursive: true })
+    const runnerPath = join(outMainDir, 'cli-runner.js')
+    writeFileSync(runnerPath, '// built cli runner\n', 'utf8')
+
+    expect(
+      resolveDefaultRunnerScriptPath({
+        moduleDir: chunksDir,
+        cwd: unrelatedCwd
+      })
+    ).toBe(runnerPath)
+  })
 
   it('spawns a detached CLI, streams stdout lines, and records atomic exit metadata', async () => {
     const cli = writeFakeCli(

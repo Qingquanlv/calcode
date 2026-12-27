@@ -1,7 +1,7 @@
 import { applyPendingOpsToEvents } from './calendar-cache'
 import { t } from './i18n'
-import { agentDefaults, parseAgentProviderId, toAgentProviderId } from './agents'
-import type { AgentLauncherTool, AppSettings, LocalCalendarCache, SettingsPatch, ToolType } from './types'
+import { agentDefaults, parseAgentProviderId, toAgentProviderId, type CliAgentTool } from './agents'
+import type { AppSettings, LocalCalendarCache, SettingsPatch, ToolType } from './types'
 
 export type OnboardingAction = 'claim' | 'completed' | 'skipped'
 export type AgentLogin = 'missing' | 'signed-in' | 'signed-out' | 'unknown' | 'timeout' | 'desktop'
@@ -22,7 +22,7 @@ export interface ConnectionResult {
 }
 
 export function linkPatch(
-  settings: AppSettings, selected: ToolType[], primary?: AgentLauncherTool, detected: ToolType[] = selected
+  settings: AppSettings, selected: ToolType[], primary?: CliAgentTool, detected: ToolType[] = selected
 ): SettingsPatch {
   const enabledAgents = { ...agentDefaults(false), ...settings.enabledAgents }
   // A replay can change the visible choices, while preserving sources absent from this scan.

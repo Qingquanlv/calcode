@@ -317,5 +317,15 @@ export default {
   '标签共享目录：{0}': 'Tag shared directory: {0}',
   '共享目录已有文件：{0}': 'Existing files in shared directory: {0}',
   '提示：设计或规划阶段的定稿方案可直接写入该共享目录；开发或执行阶段开工前请先检查并读取该目录中的最新方案文件。':
-    'Tip: Save finalized design or planning documents into this shared directory; before starting implementation, check and read the latest plan files from this directory.'
+    'Tip: Save finalized design or planning documents into this shared directory; before starting implementation, check and read the latest plan files from this directory.',
+  '已在 AGY Client 生成「{0}」官方自动化桥接，请先在 AGY Client 左侧「Automations」中点击一次 Enable 授权目录后再重试':
+    'Created the official “{0}” automation bridge in AGY Client. Click Enable once under AGY Client → Automations to authorize workspace folders, then retry.',
+  '【当前任务工作目录】{0}（请直接在该目录内读取、修改文件和执行命令）':
+    '[Active Task Working Directory] {0} (read/edit files and run commands directly inside this directory)',
+  '未检测到 AGY Client 桌面应用，请先安装 Antigravity.app':
+    'AGY Client desktop app was not found. Install Antigravity.app first.',
+  '通过官方 Sidecar 桥接在桌面端创建会话（首次需在 Automations 启用）':
+    'Creates desktop sessions via the official Sidecar bridge (enable once in Automations)',
+  '首次在该项目使用 AGY Client 时，请先在 AGY Client「Automations」中启用一次对应的 CalCode 桥接项。':
+    'On first use in a project, enable the matching CalCode bridge once under AGY Client → Automations.'
 } as const

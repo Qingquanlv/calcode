@@ -9,6 +9,8 @@ import type {
 } from '../../shared/types'
 import type { AppCacheDb } from '../db/app-cache'
 import { getAgentLaunchOptions } from '../services/agent-launcher-service'
+import { ensureAntigravityClientSidecar } from '../services/antigravity-client-bridge'
+import { isDesktopAppInstalled } from '../services/cli-runtime'
 import {
   createCalendarEvent,
   deleteCalendarEvent,
@@ -140,10 +142,21 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     return Promise.all(items.map(item => enrichProject(item, options?.includeRemote !== false)))
   })
 
+  const maybeProvisionAgySidecar = (proj: { name: string; rootPath: string }) => {
+    if (process.env.VITEST) return
+    if (!isDesktopAppInstalled('antigravity')) return
+    try {
+      ensureAntigravityClientSidecar({ cwd: proj.rootPath, projectName: proj.name })
+    } catch {
+      // Best-effort sidecar provisioning
+    }
+  }
+
   handle('pickProjectFolder', async () => {
     const picked = await pickProjectFolder()
     if (!picked) return null
     const record = cache.upsertProjectByPath(picked)
+    maybeProvisionAgySidecar(record)
     return enrichProject(record)
   })
 
@@ -155,6 +168,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     const rawPath = (input.rootPath ?? '').trim()
     if (!rawPath) throw new Error(t('请绑定本地项目文件夹'))
     const record = cache.upsertProjectByPath(rawPath, input.name)
+    maybeProvisionAgySidecar(record)
     deps.onBoardChanged?.()
     return enrichProject(record)
   })
@@ -167,6 +181,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       deliveryMode: input.deliveryMode
     })
     if (!updated) return null
+    maybeProvisionAgySidecar(updated)
     deps.onBoardChanged?.()
     return enrichProject(updated)
   })
