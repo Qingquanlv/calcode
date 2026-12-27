@@ -1,3 +1,4 @@
+import { ganttWindow, layoutGanttGroups, type GanttWindow } from '../utils/gantt-window'
 import { t } from '../../../shared/i18n'
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { ArrowLeft, ArrowRight, Tag } from 'lucide-react'
@@ -108,6 +109,7 @@ export const GanttTimelineHeader = memo(function GanttTimelineHeader({
 
 export interface GanttTimelineProps {
   groups: ProjectGroup[]
+  rowWindow?: GanttWindow
   listCollapsed: boolean
   onToggleProject: (key: string) => void
   columns: TimeColumn[]
@@ -153,6 +155,7 @@ type TooltipState =
 
 export function GanttTimeline({
   groups,
+  rowWindow,
   listCollapsed,
   onToggleProject,
   columns,
@@ -175,6 +178,7 @@ export function GanttTimeline({
   onAttachRowToChat,
   onJumpToTimestamp
 }: GanttTimelineProps) {
+  const visible = rowWindow ?? ganttWindow(layoutGanttGroups(groups, collapsedProjects))
   const rowClick = useTaskRowClick({
     autoAttachOnClick,
     attachedRowIds,
@@ -243,13 +247,14 @@ export function GanttTimeline({
           />
         )}
 
-        {groups.map((group) => {
+        {visible.before > 0 && <div style={{ height: visible.before }} />}
+        {visible.cards.map(({ group, rows, beforeRows, afterRows }) => {
           const isGroupCollapsed = group.hasHeader && collapsedProjects.has(group.groupKey)
 
           return (
             <div
               key={group.groupKey}
-              style={{ marginBottom: CARD_GAP_PX }}
+              style={{ marginBottom: CARD_GAP_PX, paddingBottom: afterRows }}
               className="bg-white border border-[#DEE0E3] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(31,35,41,0.03)]"
             >
               {/* Group Header Row matching left table height */}
@@ -267,9 +272,9 @@ export function GanttTimeline({
                 </div>
               )}
 
-              {/* Task Rows */}
+              {beforeRows > 0 && <div style={{ height: beforeRows }} />}
               {!isGroupCollapsed &&
-                group.rows.map((row) => {
+                rows.map((row) => {
                   const isSelected = selectedRowId === row.rowId
                   const isAttached = Boolean(attachedRowIds?.has(row.rowId))
                   const offscreen = computeRowOffscreenState(row, visibleStart, visibleEnd, nowMs)
@@ -441,59 +446,37 @@ export function GanttTimeline({
                           )
                         }
 
+                        // The phases share one hit target and meet at the reply timestamp.
+                        // A hard color stop keeps both durations without two extra nodes per turn.
+                        const reply = pair.blue?.visible ? pair.blue : null
+                        const first = pair.grey.visible ? pair.grey : reply!
+                        const last = reply ?? pair.grey
+                        const background = pair.grey.visible && reply
+                          ? `linear-gradient(to right, ${thinkingBgColor} ${pair.grey.width}px, ${replyBgColor} ${pair.grey.width}px)`
+                          : reply ? replyBgColor : thinkingBgColor
                         return (
-                          <div key={`turn-${row.rowId}-${turn.turnIndex}`}>
-                            {pair.grey.visible && (
-                              <div
-                                style={{
-                                  left: pair.grey.left,
-                                  width: pair.grey.width,
-                                  backgroundColor: thinkingBgColor
-                                }}
-                                onMouseEnter={handleTurnEnter}
-                                onMouseMove={handleTurnMove}
-                                onMouseLeave={() => setTooltip(null)}
-                                className={`absolute top-[11px] h-[18px] z-20 ${
-                                  pair.grey.clampedLeft ? 'rounded-l-none' : 'rounded-l-[4px]'
-                                } ${
-                                  pair.blue?.visible
-                                    ? 'rounded-r-none'
-                                    : pair.grey.clampedRight
-                                      ? 'rounded-r-none'
-                                      : 'rounded-r-[4px]'
-                                } ${isTurnActive ? 'thinking-active-bar' : ''}`}
-                              />
-                            )}
-
-                            {pair.blue?.visible && (
-                              <div
-                                style={{
-                                  left: pair.blue.left,
-                                  width: pair.blue.width,
-                                  backgroundColor: replyBgColor
-                                }}
-                                onMouseEnter={handleTurnEnter}
-                                onMouseMove={handleTurnMove}
-                                onMouseLeave={() => setTooltip(null)}
-                                className={`absolute top-[11px] h-[18px] z-20 ${
-                                  pair.grey.visible || pair.blue.clampedLeft
-                                    ? 'rounded-l-none'
-                                    : 'rounded-l-[4px]'
-                                } ${pair.blue.clampedRight ? 'rounded-r-none' : 'rounded-r-[4px]'}`}
-                              >
-                                {isLastTurn &&
-                                  !pair.blue.clampedRight &&
-                                  (row.status === 'answered' || row.status === 'questioning') && (
-                                    <span
-                                      className={`gantt-tail-ping-dot ${
-                                        row.status === 'questioning'
-                                          ? 'gantt-tail-ping-dot--questioning'
-                                          : 'gantt-tail-ping-dot--answered'
-                                      }`}
-                                    />
-                                  )}
-                              </div>
-                            )}
+                          <div
+                            key={`turn-${row.rowId}-${turn.turnIndex}`}
+                            style={{ left: first.left, width: last.left + last.width - first.left, background }}
+                            onMouseEnter={handleTurnEnter}
+                            onMouseMove={handleTurnMove}
+                            onMouseLeave={() => setTooltip(null)}
+                            className={`absolute top-[11px] h-[18px] z-20 ${
+                              first.clampedLeft ? 'rounded-l-none' : 'rounded-l-[4px]'
+                            } ${last.clampedRight ? 'rounded-r-none' : 'rounded-r-[4px]'} ${
+                              isTurnActive ? 'thinking-active-bar' : ''
+                            }`}
+                          >
+                            {isLastTurn && reply && !reply.clampedRight &&
+                              (row.status === 'answered' || row.status === 'questioning') && (
+                                <span
+                                  className={`gantt-tail-ping-dot ${
+                                    row.status === 'questioning'
+                                      ? 'gantt-tail-ping-dot--questioning'
+                                      : 'gantt-tail-ping-dot--answered'
+                                  }`}
+                                />
+                              )}
                           </div>
                         )
                       })}
@@ -565,6 +548,7 @@ export function GanttTimeline({
             </div>
           )
         })}
+        {visible.after > 0 && <div style={{ height: visible.after }} />}
       </div>
 
       {/* Hover Rich Tooltip */}

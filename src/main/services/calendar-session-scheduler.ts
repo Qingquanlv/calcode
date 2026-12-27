@@ -144,7 +144,7 @@ export class CalendarSessionScheduler {
 
     const { cache } = this.deps
     let reattachedCount = 0
-    for (const automation of cache.listCalendarAutomations()) {
+    for (const automation of cache.listCalendarAutomations({ includeOpen: 'runs' })) {
       if (!automation.activeRunId || !automation.agentTool) continue
       if (automation.runState === 'stopping' || isSubtaskClosed(automation)) continue
       const meta = runner.readMeta(automation.activeRunId)
@@ -194,7 +194,7 @@ export class CalendarSessionScheduler {
         void attached.sessionIdPromise.then((harvestedId) => {
           if (this.stopped || !harvestedId) return
           registerSessionKey(harvestedId)
-          const saved = cache.getEffectiveCalendarEvents().find((item) => item.eventId === eventId)
+          const saved = cache.getEffectiveCalendarEvent(eventId)
           const receipt = cache.updateCalendarAutomationRuntime(eventId, {
             status: 'running',
             runState: 'running',
@@ -221,7 +221,7 @@ export class CalendarSessionScheduler {
           if (!this.stopped && harvestedId) {
             const cur = cache.getCalendarAutomation(eventId)
             if (cur && !cur.createdSessionId) {
-              const saved = cache.getEffectiveCalendarEvents().find((item) => item.eventId === eventId)
+              const saved = cache.getEffectiveCalendarEvent(eventId)
               const receipt = cache.updateCalendarAutomationRuntime(eventId, {
                 status: 'running',
                 runState: 'running',
@@ -482,14 +482,13 @@ export class CalendarSessionScheduler {
   }
 
   private buildDependencyContext(
-    automations?: readonly CalendarEventAutomation[],
-    events?: readonly CalendarEventItem[]
+    ids: ReadonlySet<string>,
+    events = this.deps.cache.getEffectiveCalendarEvents(ids)
   ): DependencyEvaluationContext {
-    const allAutos = automations ?? this.deps.cache.listCalendarAutomations()
-    const allEvents = events ?? this.deps.cache.getEffectiveCalendarEvents()
+    const automations = this.deps.cache.listCalendarAutomations({ eventIds: [...ids] })
     return {
-      automationsByEventId: new Map(allAutos.map((a) => [a.eventId, a])),
-      eventsById: new Map(allEvents.map((e) => [e.eventId, e])),
+      automationsByEventId: new Map(automations.map((a) => [a.eventId, a])),
+      eventsById: new Map(events.map((e) => [e.eventId, e])),
       completedManualEventIds: this.deps.cache.listCompletedManualEventIds()
     }
   }
@@ -504,14 +503,14 @@ export class CalendarSessionScheduler {
     return evaluateTaskDependencies(
       automation.eventId,
       automation.dependsOnEventIds,
-      ctx ?? this.buildDependencyContext()
+      ctx ?? this.buildDependencyContext(new Set(automation.dependsOnEventIds))
     )
   }
 
   /** Reserve all available slots synchronously before awaiting any CLI startup. */
   async tick(): Promise<void> {
     if (this.stopped || this.deps.cache.isClosed) return
-    const automations = this.deps.cache.listCalendarAutomations()
+    const automations = this.deps.cache.listCalendarAutomations({ includeOpen: 'schedule' })
     const candidates = automations.filter(
       (a) =>
         a.autoCreateSession &&
@@ -524,9 +523,14 @@ export class CalendarSessionScheduler {
     if (candidates.length === 0) return
 
     const now = (this.deps.now ?? Date.now)()
-    const events = this.deps.cache.getEffectiveCalendarEvents()
+    const dependencies = new Set(candidates.flatMap(a => a.dependsOnEventIds ?? []))
+    const eventIds = new Set([...dependencies, ...candidates.map(a => a.eventId)])
+    const events = this.deps.cache.getEffectiveCalendarEvents(eventIds)
     const eventById = new Map(events.map((ev) => [ev.eventId, ev]))
-    const depCtx = this.buildDependencyContext(automations, events)
+    // Completed and cancelled prerequisites are absent from the open-work query.
+    const depCtx = dependencies.size
+      ? this.buildDependencyContext(dependencies, events)
+      : undefined
     const capacity = this.capacity(automations)
     // Priority (P0 > P1 > P2) then FIFO (earliest startAt / creation)
     candidates.sort((a, b) => {
@@ -632,11 +636,11 @@ export class CalendarSessionScheduler {
     if (depEval.state !== 'ready') {
       return { ok: false, error: depEval.reason ?? t('前置任务尚未完成') }
     }
-    const waitReason = this.capacity(this.deps.cache.listCalendarAutomations()).sameDirReason(automation)
+    const capacity = this.capacity(this.deps.cache.listCalendarAutomations({ includeOpen: 'schedule' }))
+    const waitReason = capacity.sameDirReason(automation)
     if (waitReason !== null) return { ok: false, error: waitReason }
 
-    const events = this.deps.cache.getEffectiveCalendarEvents()
-    const ev = events.find((item) => item.eventId === eventId)
+    const ev = this.deps.cache.getEffectiveCalendarEvent(eventId)
     if (!ev) {
       return { ok: false, error: t('未找到对应的日程记录') }
     }
@@ -826,7 +830,7 @@ export class CalendarSessionScheduler {
         }
         // Git may take seconds. Only launch if the current event still authorizes
         // this checkout. Manual starts may intentionally run early or while paused.
-        const current = cache.getEffectiveCalendarEvents().find(item => item.eventId === latest.eventId)
+        const current = cache.getEffectiveCalendarEvent(latest.eventId)
         const changedCheckout = !canReuseCalendarWorktree(automation, latest)
         const changedAgent = latest.agentTool !== automation.agentTool ||
           latest.agentModel !== automation.agentModel || latest.agentEffort !== automation.agentEffort
@@ -945,7 +949,7 @@ export class CalendarSessionScheduler {
       const completedPrerequisites: Array<{ title: string }> = []
       if (automation.dependsOnEventIds && automation.dependsOnEventIds.length > 0) {
         const eventsById = new Map(
-          cache.getEffectiveCalendarEvents().map((item) => [item.eventId, item])
+          cache.getEffectiveCalendarEvents(new Set(automation.dependsOnEventIds)).map((item) => [item.eventId, item])
         )
         for (const depId of automation.dependsOnEventIds) {
           const depTitle = eventsById.get(depId)?.title?.trim()
@@ -993,7 +997,7 @@ export class CalendarSessionScheduler {
       if (!savedId) return { ok: false, error: t('会话已启动，但对应的日程自动化配置已删除') }
       const { sessionId } = launched
       const latest = cache.getCalendarAutomation(savedId)
-      const saved = cache.getEffectiveCalendarEvents().find(item => item.eventId === savedId)
+      const saved = cache.getEffectiveCalendarEvent(savedId)
       // A stale launch is still recorded as created by the catch below. Never
       // leave it in the recoverable "running + receipt" state under a new owner.
       if (!saved || launched.tool !== automation.agentTool || latest?.agentTool !== launched.tool ||

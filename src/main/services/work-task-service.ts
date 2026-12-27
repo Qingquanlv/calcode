@@ -246,7 +246,7 @@ export class WorkTaskService {
 
     // Subtask has not launched a CLI session yet: fold follow-up directly into its calendar notes
     if (!automation.createdSessionId) {
-      const ev = cache.getEffectiveCalendarEvents().find((item) => item.eventId === eventId)
+      const ev = cache.getEffectiveCalendarEvent(eventId)
       if (!ev) {
         return { ok: false, code: 'NOT_FOUND', error: t('未找到对应的日程记录') }
       }
@@ -321,7 +321,7 @@ export class WorkTaskService {
     // Fallback: if the original Worktree still exists on disk, spawn a fresh continuation session in the same Worktree
     const continuationTool = opts?.fallbackTool ?? automation.agentTool
     if (workingDir && existsSync(workingDir) && continuationTool && this.deps.launchSession) {
-      const ev = cache.getEffectiveCalendarEvents().find((item) => item.eventId === eventId)
+      const ev = cache.getEffectiveCalendarEvent(eventId)
       const contextLines = [
         t('【续作上下文 · 复用已有 Worktree】'),
         ev ? t('任务标题：{0}', ev.title) : null,

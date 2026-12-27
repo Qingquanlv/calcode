@@ -75,6 +75,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     return res
   }))
 
+  handle('getCalendarRevision', () => cache.getCalendarRevision())
   handle('getCalendarCache', () => ({
     ...cache.getLocalCalendarCache(),
     defaultWriteCalendar: settingsStore.getDefaultWriteCalendar(),
@@ -101,15 +102,42 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     }
   })
 
-  const enrichProject = async (item: ReturnType<AppCacheDb['listProjects']>[number]) => {
-    const isGitRepo = await isGitRepository(item.rootPath)
-    const remoteSource = isGitRepo ? await resolveProjectRemoteSource(item.rootPath) : null
-    return { ...item, isGitRepo, remoteSource }
+  // Calendar and automation can request the same paths concurrently. Share
+  // only pending Git probes, never the caller's project metadata or settled results.
+  const pending = new Map<string, ReturnType<typeof inspectGit>>()
+  const waiting: Array<() => void> = []
+  let available = 4
+  async function inspectGit(path: string, includeRemote: boolean, key: string) {
+    if (available) available--
+    else await new Promise<void>(resolve => waiting.push(resolve))
+    try {
+      const isGitRepo = await isGitRepository(path)
+      const remoteSource = isGitRepo && includeRemote ? await resolveProjectRemoteSource(path) : null
+      return { isGitRepo, remoteSource }
+    } finally {
+      pending.delete(key)
+      const next = waiting.shift()
+      if (next) next()
+      else available++
+    }
   }
 
-  handle('listProjects', async () => {
+  const enrichProject = async (item: ReturnType<AppCacheDb['listProjects']>[number], includeRemote = true) => {
+    const path = item.rootPath
+    // A full check can satisfy the calendar's local-only request, never vice versa.
+    const key = includeRemote ? path : 'local\0' + path
+    let probe = pending.get(path) ?? pending.get(key)
+    if (!probe) {
+      probe = inspectGit(path, includeRemote, key)
+      pending.set(key, probe)
+    }
+    return { ...item, ...(await probe) }
+  }
+
+  handle('listProjects', async options => {
     const items = cache.listProjects()
-    return Promise.all(items.map(enrichProject))
+    if (options?.metadataOnly === true) return items
+    return Promise.all(items.map(item => enrichProject(item, options?.includeRemote !== false)))
   })
 
   handle('pickProjectFolder', async () => {

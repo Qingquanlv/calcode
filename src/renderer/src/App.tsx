@@ -23,7 +23,7 @@ import { getAppModalState } from './utils/dialog-focus'
 import { calendarPeriodForGantt, computeCalendarRange, type CalendarPeriod } from './utils/calendar-range'
 import { customTimeWindow, shiftTimeRange, type TimeRange } from './utils/time-range'
 import { DashboardView } from './components/DashboardView'
-import { GanttBoard } from './components/GanttBoard'
+import { GanttBoard, type GanttViewport } from './components/GanttBoard'
 import { SettingsModal } from './components/SettingsModal'
 import { useWorkspaceGuide } from './components/useWorkspaceGuide'
 import { TaskRightPanel } from './components/TaskRightPanel'
@@ -149,6 +149,7 @@ export function App() {
   )
   const [calendarSlot, setCalendarSlot] = useState<HTMLDivElement | null>(null)
   const center = useRef<HTMLDivElement>(null)
+  const ganttViewport = useRef<GanttViewport | null>(null)
   const [room, setRoom] = useState(() => sidebarRoom(window.innerWidth))
   useLayoutEffect(() => {
     const pane = center.current
@@ -1072,6 +1073,7 @@ export function App() {
                 />
 
                 <GanttBoard
+                  lastViewport={ganttViewport}
                   sidebar={showMonth ? calendarSlot : null}
                   refreshTick={calendarRefreshTick}
                   onToast={showToast}

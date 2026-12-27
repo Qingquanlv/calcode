@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { HTMLButtonElement, HTMLInputElement, HTMLTextAreaElement, Window } from 'happy-dom'
+import type { HTMLButtonElement, HTMLElement, HTMLInputElement, HTMLSelectElement, HTMLTextAreaElement, Window } from 'happy-dom'
 import { act, createElement, type ComponentType } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -322,4 +322,223 @@ it('sorts recent manual runs by actual trigger time, keeps future blocked tasks 
   expect(expandedRecent).toHaveLength(12)
   expect(expandedRecent.at(-1)?.textContent).toContain('明日提前启动任务')
   expect(expandedRecent.at(-1)?.textContent).toContain('待验收')
+})
+
+it('windows both Gantt panes and reveals distant selections without losing keyboard order', async () => {
+  vi.stubGlobal('api', { listGanttPlans: async () => [] })
+  const lastViewport = { current: null }
+  const disconnect = vi.fn()
+  let measure!: () => void
+  vi.stubGlobal('ResizeObserver', class {
+    constructor(callback: () => void) { measure = callback }
+    observe() {}
+    disconnect = disconnect
+  })
+  const rows = Array.from({ length: 1000 }, (_, i) => ({
+    rowId: String(i), taskKey: String(i), projectName: 'Demo', taskTitle: 'Task #' + i,
+    status: 'unlinked', tool: null, sessionId: null, startedAt: null, endedAt: null, turns: [],
+    plannedBlocks: [{ eventId: String(i), startAt: nowMs, endAt: nowMs + 1000, calendarName: 'Work' }]
+  }))
+  const onSelectRow = vi.fn()
+  const props = {
+    lastViewport, rows, allRows: rows, nowMs, anchorDate: nowMs, onSelectRow, scale: 'day',
+    timeWindow: { rangeStart: nowMs - 3600000, rangeEnd: nowMs + 3600000, label: 'Today' }
+  }
+  await render('GanttBoard', { ...props, selectedRowId: null })
+  const timeline = document.querySelector('[aria-label="任务时间轴"]')!
+  const pane = timeline.parentElement!
+  Object.defineProperty(pane, 'clientHeight', { value: 600 })
+  Object.defineProperty(document.querySelector('main')!, 'clientWidth', { value: 1200 })
+  Object.defineProperty(timeline, 'clientWidth', { value: 700, configurable: true })
+  act(() => measure())
+  expect(lastViewport.current).toEqual({ boardWidth: 1200, viewportHeight: 600, viewportWidth: 700 })
+  Object.defineProperty(timeline, 'clientWidth', { value: 600 })
+  const left = timeline.scrollLeft
+  act(() => measure())
+  expect(timeline.scrollLeft).toBe(left + 50)
+  expect(lastViewport.current).toMatchObject({ viewportWidth: 600 })
+  expect(pane.textContent).toContain('Task #0')
+  expect(pane.textContent).not.toContain('Task #999')
+  expect(pane.textContent).toContain('1000 项')
+  expect(timeline.querySelectorAll('[style*="height: 40px"]').length).toBeLessThan(50)
+  act(() => {
+    pane.scrollTop = 20000
+    pane.dispatchEvent(new window.Event('scroll'))
+  })
+  expect(pane.textContent).toContain('Task #500')
+  expect(pane.textContent).not.toContain('Task #0')
+  await render('GanttBoard', { ...props, selectedRowId: '999' })
+  expect(pane.scrollTop).toBeGreaterThan(39000)
+  expect(pane.textContent).toContain('Task #999')
+  expect(timeline.querySelector('[data-gantt-selected]')).not.toBeNull()
+  act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true })) })
+  expect(onSelectRow).toHaveBeenCalledWith(rows[0])
+  await render('GanttBoard', { ...props, selectedRowId: '0' })
+  expect(pane.textContent).toContain('Task #0')
+  act(() => pane.querySelector<HTMLButtonElement>('[data-gantt-group-kind]')!.click())
+  expect(pane.textContent).not.toContain('Task #0')
+  expect(timeline.querySelector('[data-gantt-selected]')).toBeNull()
+  act(() => root.render(null))
+  expect(disconnect).toHaveBeenCalled()
+  window.localStorage.removeItem('calcode:gantt-collapsed-groups')
+})
+
+it('pages session Markdown while preserving numbering, earlier turns and newly appended replies', async () => {
+  const turn = (i: number) => ({
+    turnIndex: i, userSentAt: nowMs + i, assistantReplyAt: nowMs + i + 1,
+    userText: 'Prompt ' + i, assistantText: '**Answer** ' + i, userPreview: '', assistantPreview: ''
+  })
+  const turns = Array.from({ length: 65 }, (_, i) => turn(i))
+  const row = {
+    rowId: 'long', tool: 'codex', sessionId: 'synthetic', projectName: 'Demo', taskTitle: 'Long',
+    status: 'answered', startedAt: nowMs, endedAt: nowMs + 65, turns, plannedBlocks: []
+  }
+  vi.stubGlobal('api', {
+    getSettings: async () => ({}), getSessionDetail: async () => ({ state: { turns } }),
+    onSessionChatStream: () => () => {}
+  })
+  const props = { visible: true, drafts: new Map(), row, nowMs }
+  await render('SessionDetailDrawer', props)
+  const messages = () => document.querySelectorAll('.chat-message-item')
+  const earlier = () => [...document.querySelectorAll('button')].find(b => b.textContent === '加载更早历史记录')
+  expect(messages()).toHaveLength(30)
+  expect(messages()[0].textContent).toContain('Prompt 35')
+  expect(messages()[29].textContent).toContain('第 65 轮')
+  const viewport = earlier()!.closest('.overflow-y-auto')!
+  Object.defineProperties(viewport, { clientHeight: { value: 600 }, scrollHeight: { value: 5000 } })
+  act(() => {
+    viewport.scrollTop = 500
+    viewport.dispatchEvent(new window.Event('scroll'))
+    viewport.scrollTop = 40
+    viewport.dispatchEvent(new window.Event('scroll'))
+  })
+  expect(messages()).toHaveLength(60)
+  await render('SessionDetailDrawer', { ...props, row: { ...row, turns: [...turns, turn(65)] } })
+  expect(messages()[0].textContent).toContain('Prompt 5')
+  expect(messages()[60].textContent).toContain('Prompt 65')
+  act(() => earlier()!.click())
+  expect(messages()).toHaveLength(66)
+  expect(earlier()).toBeUndefined()
+})
+
+it('reuses unchanged timed cards during search, refreshes status and keeps editor actions isolated', async () => {
+  const range = computeCalendarRange(nowMs, 'week')
+  const events = Array.from({ length: 105 }, (_, i) => ({
+    eventId: 'plan-' + i, baseEventId: 'plan-' + i, title: 'Task ' + i,
+    startAt: nowMs + i * 60_000, endAt: nowMs + (i + 10) * 60_000,
+    projectName: i === 1 ? 'Orchid' : '', notes: i === 0 ? 'Special' : '', calendarName: 'Work'
+  }))
+  let publish!: (auto: { eventId: string; runState: string }) => void
+  const unsubscribe = vi.fn()
+  const onToast = vi.fn()
+  const listProjects = vi.fn().mockResolvedValueOnce([project]).mockResolvedValue([{ ...project, isGitRepo: true }])
+  vi.stubGlobal('api', {
+    getCalendarCache: async () => ({ events, calendars: [], pendingOps: [] }),
+    listCalendarAutomations: async () => [], listTags: async () => [],
+    listProjects, getAgentLaunchOptions: async () => [],
+    onCalendarAutomationUpdated: (handler: typeof publish) => { publish = handler; return unsubscribe }
+  })
+  const labels = vi.spyOn(await import('../src/renderer/src/utils/calendar-task-status'), 'calendarTaskStatusLabel')
+  try {
+    await render('CalendarView', {
+      range, nowMs, anchorMs: nowMs, calendarPullDecision: 'skipped', onToast, onBoardChanged: vi.fn()
+    })
+    const search = document.querySelector<HTMLInputElement>('input[aria-label="搜索日程或项目"]')!
+    const cards = () => [...document.querySelectorAll<HTMLElement>('[data-calendar-event]')]
+    const query = (value: string) => act(() => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(search), 'value')!.set!.call(search, value)
+      search.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    expect(cards()).toHaveLength(events.length)
+    const first = cards().find(card => card.getAttribute('aria-label') === 'Task 0')!
+    const width = first.style.width
+    const edit = first.querySelector<HTMLButtonElement>('[aria-label="编辑日程 Task 0"]')!
+    expect(labels).toHaveBeenCalled()
+    labels.mockClear()
+    query('Task')
+    query(' task ')
+    expect(labels).not.toHaveBeenCalled()
+    query('ORCHID')
+    expect(cards().map(c => c.getAttribute('aria-label'))).toEqual(['Task 1'])
+    expect(first.isConnected).toBe(true)
+    expect(first.getAttribute('aria-hidden')).toBe('true')
+    expect(first.style.visibility).toBe('hidden')
+    expect(first.hasAttribute('data-calendar-event')).toBe(false)
+    act(() => edit.click())
+    expect(document.querySelector('[aria-label="日程标题"]')).toBeNull()
+    query('special')
+    expect(cards()[0]).toBe(first)
+    expect(first.style.width).not.toBe(width)
+    const bounds = () => new window.DOMRect(0, 0, 100, 24)
+    first.closest('.overflow-y-auto')!.getBoundingClientRect = bounds
+    first.parentElement!.getBoundingClientRect = bounds
+    first.getBoundingClientRect = bounds
+    act(() => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', metaKey: true, bubbles: true })) })
+    expect(onToast).toHaveBeenCalledWith('已全选当前视图 1 条日程', 'info')
+    query('')
+    expect(first.style.width).toBe(width)
+    expect(first.hasAttribute('aria-hidden')).toBe(false)
+    expect(cards()).toHaveLength(events.length)
+    query('special')
+    expect(cards().map(c => c.getAttribute('aria-label'))).toEqual(['Task 0'])
+    act(() => publish({ eventId: 'plan-0', runState: 'completed' }))
+    expect(cards()[0].getAttribute('data-task-status')).toBe('completed')
+    expect(listProjects).toHaveBeenCalledOnce()
+    expect(listProjects).toHaveBeenCalledWith({ metadataOnly: true })
+    act(() => edit.focus())
+    expect(edit.querySelector('svg')).toBeTruthy()
+    labels.mockClear()
+    await act(async () => edit.click())
+    expect(listProjects).toHaveBeenLastCalledWith({ includeRemote: false })
+    const title = () => document.querySelector<HTMLInputElement>('[aria-label="日程标题"]')
+    expect(title()?.value).toBe('Task 0')
+    expect(search.closest('[aria-hidden="true"]')).toBeTruthy()
+    act(() => {
+      title()!.focus()
+      search.focus()
+      document.querySelector<HTMLButtonElement>('[aria-label="新建日程"]')!.click()
+    })
+    expect(document.activeElement).toBe(title())
+    expect(title()?.value).toBe('Task 0')
+    const picker = document.querySelector<HTMLSelectElement>('select[aria-label="添加前置依赖"]')!
+    expect(picker.querySelectorAll('option')).toHaveLength(1)
+    act(() => picker.focus())
+    expect(picker.querySelectorAll('option')).toHaveLength(events.length)
+    expect(picker.querySelector('option[value="plan-0"]')).toBeNull()
+    act(() => {
+      picker.value = 'plan-1'
+      picker.dispatchEvent(new window.Event('change', { bubbles: true }))
+    })
+    expect(document.querySelector('[data-prerequisite-chip="plan-1"]')).toBeTruthy()
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="关闭日程弹框"]')!.click())
+    expect(title()).toBeNull()
+    expect(search.closest('[aria-hidden="true"]')).toBeNull()
+    expect(labels).not.toHaveBeenCalled()
+    act(() => edit.click())
+    expect(document.querySelector('[data-prerequisite-chip="plan-1"]')).toBeNull()
+    expect(listProjects).toHaveBeenCalledTimes(2)
+    act(() => root.render(null))
+    expect(unsubscribe).toHaveBeenCalledOnce()
+  } finally {
+    labels.mockRestore()
+  }
+})
+
+it('preserves a saved worktree while Git is loading and applies the selected project result', async () => {
+  let resolve!: (result: { isGitRepo: boolean; branches: string[]; defaultBranch: null }) => void
+  const listProjectGitBranches = vi.fn(() => new Promise(done => { resolve = done }))
+  vi.stubGlobal('api', { listProjectGitBranches })
+  await render('CalendarEventModal', {
+    isOpen: true, mode: 'edit', calendars: [], defaultWriteCalendar: '', projects: [project],
+    initialEvent: { eventId: 'demo', title: 'Preserve', startAt: nowMs, endAt: nowMs + 60000, calendarName: 'Work' },
+    initialAutomation: { projectId: project.id, agentTool: 'codex', createWorktree: true, baseBranch: 'main' },
+    agentLaunchOptions: [{ tool: 'codex', label: 'Codex', enabled: true, detected: true, models: [] }]
+  })
+  expect(listProjectGitBranches).toHaveBeenCalledWith(project.id)
+  const worktree = [...document.querySelectorAll('label')].find(label => label.textContent.includes('新增 Worktree'))!
+    .querySelector<HTMLInputElement>('input')!
+  expect(worktree.checked).toBe(true)
+  await act(async () => resolve({ isGitRepo: false, branches: [], defaultBranch: null }))
+  expect(worktree.checked).toBe(false)
+  expect(worktree.disabled).toBe(true)
 })

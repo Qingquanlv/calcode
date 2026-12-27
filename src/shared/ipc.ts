@@ -32,6 +32,7 @@ export const IPC_REQUESTS = {
   discoverLlmModels: 'llm-providers:discover-models',
   listCalendars: 'calendar:list',
   listCalendarEvents: 'calendar:events-list',
+  getCalendarRevision: 'calendar:revision',
   getCalendarCache: 'calendar:cache-get',
   saveCalendarDrafts: 'calendar:drafts-save',
   pushCalendarChanges: 'calendar:push',

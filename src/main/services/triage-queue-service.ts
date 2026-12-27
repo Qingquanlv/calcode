@@ -499,10 +499,12 @@ export class TriageQueueService {
         .map((b) => b.projectId)
         .filter((id): id is string => Boolean(id))
     )
-    const automations = this.deps.cache.listCalendarAutomations()
+    const eventIds = new Set(rows.flatMap(row => row.plannedBlocks.map(block => block.eventId)))
+    const automations = this.deps.cache.listCalendarAutomations({ eventIds: [...eventIds], includeOpen: 'all' })
     const automationsByEventId = new Map(automations.map((a) => [a.eventId, a]))
     const automationsBySessionKey = new Map<string, CalendarEventAutomation>()
     for (const auto of automations) {
+      eventIds.add(auto.eventId)
       if (isSubtaskClosed(auto) || !auto.agentTool || !auto.createdSessionId) continue
       const sk = sessionKey(auto.agentTool, auto.createdSessionId)
       const prev = automationsBySessionKey.get(sk)
@@ -511,7 +513,7 @@ export class TriageQueueService {
       }
     }
     const calendarEventsById = new Map<string, CalendarEventItem>(
-      this.deps.cache.getEffectiveCalendarEvents().map((ev) => [ev.eventId, ev])
+      this.deps.cache.getEffectiveCalendarEvents(eventIds).map((ev) => [ev.eventId, ev])
     )
 
     // Group busy-parked observing PR/Issue comments chronologically per subtask eventId
@@ -875,7 +877,10 @@ export class TriageQueueService {
           r.sessionId === item.sessionId
       )
       if (!row) return false
-      const automations = this.deps.cache.listCalendarAutomations()
+      const automations = this.deps.cache.listCalendarAutomations({
+        eventIds: row.plannedBlocks.map(block => block.eventId),
+        includeOpen: 'sessions'
+      })
       const byEvent = new Map(automations.map((a) => [a.eventId, a]))
       const bySession = new Map<string, CalendarEventAutomation>()
       for (const a of automations) {
@@ -1315,9 +1320,7 @@ export class TriageQueueService {
         this.deps.cache.updateCalendarAutomationPriority(input.eventId, p)
         updatedLinkedRecord = true
       } else {
-        const calEvent = this.deps.cache
-          .getEffectiveCalendarEvents()
-          .find((ev) => ev.eventId === input.eventId)
+        const calEvent = this.deps.cache.getEffectiveCalendarEvent(input.eventId)
         if (calEvent) {
           this.deps.cache.upsertCalendarAutomation(input.eventId, {
             projectId: null,

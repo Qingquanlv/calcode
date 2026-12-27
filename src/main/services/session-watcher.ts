@@ -200,6 +200,7 @@ export class SessionWatcher {
       }
     }
     this.walGroupsByDb.clear()
+    this.walLastRunAtByDb.clear()
   }
 
   private teardownWatchersAndTimers(): void {
@@ -330,6 +331,7 @@ export class SessionWatcher {
           group.throttleTimer = null
         }
         this.walGroupsByDb.delete(dbPathKey)
+        this.walLastRunAtByDb.delete(dbPathKey)
       } else {
         group.keys = desired.keys
       }
