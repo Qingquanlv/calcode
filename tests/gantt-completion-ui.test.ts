@@ -482,6 +482,17 @@ describe('Gantt completion controls', () => {
       sessionMode: 'cli',
       desktopAppInstalled: true
     }
+    const codexCollapsedHtml = renderToStaticMarkup(
+      createElement(ExternalOpenSplitButton, {
+        row: codexCliRow,
+        onOpenNative: vi.fn(),
+        initialOpen: false
+      })
+    )
+    expect(codexCollapsedHtml).toContain('打开桌面端')
+    expect(codexCollapsedHtml).not.toContain('打开终端')
+    expect(codexCollapsedHtml).toContain('aria-haspopup="menu"')
+
     const codexMenuHtml = renderToStaticMarkup(
       createElement(ExternalOpenSplitButton, {
         row: codexCliRow,
@@ -492,6 +503,9 @@ describe('Gantt completion controls', () => {
     expect(codexMenuHtml).toContain('打开终端')
     expect(codexMenuHtml).toContain('打开桌面端')
     expect(codexMenuHtml).not.toContain('disabled=""')
+    // Desktop client option should be marked default ahead of Terminal
+    expect(codexMenuHtml.indexOf('打开桌面端')).toBeLessThan(codexMenuHtml.indexOf('打开终端'))
+    expect(codexMenuHtml.indexOf('默认')).toBeLessThan(codexMenuHtml.indexOf('打开终端'))
   })
 
   it('routes SessionDetailDrawer follow-up strictly to the currently opened tool+session and handles same-worktree continuation without spinning forever (#40)', async () => {

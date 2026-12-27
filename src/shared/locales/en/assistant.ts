@@ -382,15 +382,18 @@ export default {
     'Microphone permission denied. Allow CalCode in System Settings → Privacy & Security → Microphone.',
   '未获得语音识别权限，请在「系统设置 → 隐私与安全性 → 语音识别」允许 CalCode':
     'Speech Recognition permission denied. Allow CalCode in System Settings → Privacy & Security → Speech Recognition.',
+  '系统听写未开启或离线语音包不可用，请在「系统设置 → 键盘 → 听写」中开启':
+    'Dictation is turned off or unavailable. Enable it in System Settings → Keyboard → Dictation.',
+  '未检测到语音输入，请靠近麦克风重试': 'No speech detected. Move closer to the microphone and try again.',
   '当前系统语音识别暂不可用，请检查网络连接或系统听写设置':
     'macOS speech recognition is currently unavailable. Check your connection or Dictation settings.',
   '无法打开麦克风录音，请检查音频输入设备': 'Could not start microphone recording. Check your audio input device.',
+  '语音识别异常中断：{0}': 'Speech recognition stopped unexpectedly: {0}',
   '语音识别异常中断，请重试': 'Speech recognition stopped unexpectedly. Please try again.',
   '未找到语音识别辅助程序，请重新构建应用': 'Speech helper binary not found. Please rebuild the app.',
   '无法启动语音识别程序': 'Could not start the speech helper.',
   '语音输入服务未初始化': 'Voice input service is not initialized.',
   '无法启动语音输入': 'Could not start voice input.',
-  '未检测到语音输入，请靠近麦克风重试': 'No speech detected. Move closer to the microphone and try again.',
   '启动语音…': 'Starting mic…',
   '聆听中…': 'Listening…',
   '语音输入': 'Voice input',

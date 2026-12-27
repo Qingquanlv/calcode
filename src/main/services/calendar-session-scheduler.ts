@@ -158,11 +158,23 @@ export class CalendarSessionScheduler {
       if (!attached) continue
 
       const eventId = automation.eventId
+      const activeRunId = automation.activeRunId
       const tool = automation.agentTool
+      const trackByRow =
+        automation.triggeredAt != null
+          ? cache.trackCalendarLaunch(eventId, automation.triggeredAt)
+          : null
+      const resolveCurrentEventId = (): string | null => {
+        const tracked = trackByRow?.()
+        if (tracked) return tracked
+        const byRun = cache.listCalendarAutomations().find((a) => a.activeRunId === activeRunId)
+        if (byRun) return byRun.eventId
+        return cache.getCalendarAutomation(eventId)?.eventId ?? null
+      }
       reattachedEventIds.add(eventId)
       reattachedCount += 1
       this.backgroundRepos.set(eventId, workDirKeyOf(automation))
-      this.reattachedRunsByEventId.set(eventId, automation.activeRunId)
+      this.reattachedRunsByEventId.set(eventId, activeRunId)
 
       let trackedKey: string | null = null
       let resolveDonePromise!: () => void
@@ -175,7 +187,7 @@ export class CalendarSessionScheduler {
         this.startingSessions.add(trackedKey)
         this.activeTurnSessions.set(trackedKey, {
           initialEventId: eventId,
-          currentId: () => eventId,
+          currentId: resolveCurrentEventId,
           tool,
           sessionId: sid
         })
@@ -193,16 +205,17 @@ export class CalendarSessionScheduler {
       } else {
         void attached.sessionIdPromise.then((harvestedId) => {
           if (this.stopped || !harvestedId) return
+          const currentEventId = resolveCurrentEventId() ?? eventId
           registerSessionKey(harvestedId)
-          const saved = cache.getEffectiveCalendarEvent(eventId)
-          const receipt = cache.updateCalendarAutomationRuntime(eventId, {
+          const saved = cache.getEffectiveCalendarEvent(currentEventId)
+          const receipt = cache.updateCalendarAutomationRuntime(currentEventId, {
             status: 'running',
             runState: 'running',
             createdSessionId: harvestedId
           })
           const created = cache.runInTransaction(() => {
             if (saved && receipt) cache.bindCalendarLaunch(saved, receipt)
-            return cache.updateCalendarAutomationRuntime(eventId, {
+            return cache.updateCalendarAutomationRuntime(currentEventId, {
               status: 'created',
               runState: 'running',
               lastError: null
@@ -218,18 +231,19 @@ export class CalendarSessionScheduler {
       const release = async (outcome?: FirstTurnOutcome) => {
         try {
           const harvestedId = await attached.sessionIdPromise.catch(() => null)
+          const currentEventId = resolveCurrentEventId() ?? eventId
           if (!this.stopped && harvestedId) {
-            const cur = cache.getCalendarAutomation(eventId)
-            if (cur && !cur.createdSessionId) {
-              const saved = cache.getEffectiveCalendarEvent(eventId)
-              const receipt = cache.updateCalendarAutomationRuntime(eventId, {
+            const cur = cache.getCalendarAutomation(currentEventId)
+            if (cur && !cur.createdSessionId && cur.runState !== 'stopping' && !isSubtaskClosed(cur)) {
+              const saved = cache.getEffectiveCalendarEvent(currentEventId)
+              const receipt = cache.updateCalendarAutomationRuntime(currentEventId, {
                 status: 'running',
                 runState: 'running',
                 createdSessionId: harvestedId
               })
               cache.runInTransaction(() => {
                 if (saved && receipt) cache.bindCalendarLaunch(saved, receipt)
-                cache.updateCalendarAutomationRuntime(eventId, {
+                cache.updateCalendarAutomationRuntime(currentEventId, {
                   status: 'created',
                   runState: 'running',
                   lastError: null
@@ -242,10 +256,35 @@ export class CalendarSessionScheduler {
             this.activeTurnSessions.delete(trackedKey)
           }
           this.backgroundRepos.delete(eventId)
+          if (currentEventId !== eventId) this.backgroundRepos.delete(currentEventId)
           this.reattachedRunsByEventId.delete(eventId)
+          if (currentEventId !== eventId) this.reattachedRunsByEventId.delete(currentEventId)
           if (this.stopped) return
 
-          const beforeClear = cache.getCalendarAutomation(eventId)
+          const beforeClear = cache.getCalendarAutomation(currentEventId)
+          if (beforeClear && (beforeClear.runState === 'stopping' || isSubtaskClosed(beforeClear))) {
+            const nowMs = (this.deps.now ?? Date.now)()
+            const stopPatch: Parameters<AppCacheDb['updateCalendarAutomationRuntime']>[1] = isSubtaskClosed(beforeClear)
+              ? { activeRunId: null }
+              : {
+                  ...(beforeClear.status === 'running' || beforeClear.status === 'preparing' || beforeClear.status === 'queued'
+                    ? { status: beforeClear.createdSessionId ? 'created' : 'pending' }
+                    : {}),
+                  runState: 'cancelled',
+                  autoCreateSession: false,
+                  activeRunId: null,
+                  closedReason: beforeClear.closedReason ?? 'stopped',
+                  closedAt: beforeClear.closedAt ?? nowMs,
+                  lastError: null
+                }
+            const cleared = cache.updateCalendarAutomationRuntime(currentEventId, stopPatch)
+            const current = cleared ?? beforeClear
+            this.deps.onAutomationUpdated?.(current)
+            this.deps.onSubtaskStateChanged?.(current.tagId)
+            if (this.timer) void this.tick()
+            return
+          }
+
           const exitedWithoutSession =
             !harvestedId &&
             Boolean(
@@ -264,8 +303,8 @@ export class CalendarSessionScheduler {
               }
             : { activeRunId: null }
 
-          const cleared = cache.updateCalendarAutomationRuntime(eventId, patch)
-          const current = cleared ?? cache.getCalendarAutomation(eventId)
+          const cleared = cache.updateCalendarAutomationRuntime(currentEventId, patch)
+          const current = cleared ?? cache.getCalendarAutomation(currentEventId)
           if (current) {
             this.deps.onAutomationUpdated?.(current)
             if (exitedWithoutSession) {

@@ -32,6 +32,8 @@ export const registerBoardAndSettingsIpc: IpcRegistrar = ({ deps, handle }) => {
   })
   handle('setGanttCompletion', async input => {
     const res = await orchestrator.setGanttCompletion(input)
+    calendarSessionScheduler?.requestTick?.()
+    deps.onAutomationMutated?.()
     triageQueueService?.notifyBoardUpdated()
     return res
   })

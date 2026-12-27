@@ -31,7 +31,9 @@ function resolveExternalOpenState(
     ? t('AGY CLI 会话独立存储，请使用终端或本页继续对话')
     : t('桌面端未安装，请先安装 {0} 应用', toolLabel)
   const desktopDisabledBadge = isAgyCli ? t('不支持') : t('未安装')
-  const defaultToDesktop = isDesktopOnly ? !desktopMissing : !desktopDisabled && row.sessionMode !== 'cli'
+  // Whenever both desktop client and CLI are available, default to opening the desktop client
+  // and keep the CLI terminal action collapsed inside the dropdown menu.
+  const defaultToDesktop = !desktopDisabled
   return {
     isDesktopOnly,
     isCliOnly,
@@ -178,8 +180,7 @@ export const ExternalOpenSplitButton = memo(function ExternalOpenSplitButton({
   }
 
   const isMd = size === 'md'
-  // Use `'default'` when desktop app is available so BoardOrchestrator respects per-agent `agentModes[tool] === 'cli'`.
-  const primaryMode: ExternalOpenMode = defaultToDesktop ? 'default' : 'terminal'
+  const primaryMode: ExternalOpenMode = defaultToDesktop ? 'desktop' : 'terminal'
   const primaryTitle = defaultToDesktop ? t('在 {0} 中打开', toolLabel) : t('在终端 CLI 中打开 {0}', toolLabel)
   const primaryLabel = defaultToDesktop ? t('打开桌面端') : t('打开终端')
 

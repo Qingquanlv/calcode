@@ -294,7 +294,7 @@ export function App() {
     if (completing.current) return
     completing.current = true
     try {
-      await executeRowCompletionToggle(row, {
+      const outcome = await executeRowCompletionToggle(row, {
         setGanttCompletion: input => window.api.setGanttCompletion(input),
         confirmQuestioning: message => window.confirm(message),
         updateRows: setRows,
@@ -302,10 +302,13 @@ export function App() {
         invalidateBoard,
         setPendingCompletionId
       })
+      if (outcome.kind === 'completed' || outcome.kind === 'reopened') {
+        bumpCalendarRefresh()
+      }
     } finally {
       completing.current = false
     }
-  }, [invalidateBoard, setRows, showToast])
+  }, [bumpCalendarRefresh, invalidateBoard, setRows, showToast])
 
   const applySnapshot = useCallback((snapshot: BoardSnapshot) => {
     applyBoardSnapshot(snapshot)
@@ -346,7 +349,11 @@ export function App() {
     const triageTargetRowId = triageJumpTarget.current
     if (triageTargetRowId) {
       triageJumpTarget.current = null
-      const match = snapshot.rows.find((row) => row.rowId === triageTargetRowId)
+      const match =
+        snapshot.rows.find((row) => row.rowId === triageTargetRowId) ??
+        snapshot.rows.find(
+          (row) => row.tool && row.sessionId && `${row.tool}:${row.sessionId}` === triageTargetRowId
+        )
       if (match) {
         handleSelectRow(match)
         revealRowInFilters(match)

@@ -629,6 +629,26 @@ export class WorkTaskService {
       return { ok: false, error: t('未找到对应的任务记录') }
     }
 
+    if (this.deps.isSubtaskDelivering?.(eventId)) {
+      const updated = cache.runInTransaction(() => {
+        return cache.updateCalendarAutomationRuntime(eventId, {
+          runState: 'stopping',
+          autoCreateSession: false,
+          closedReason: reason,
+          closedAt: null
+        })
+      })
+      if (updated) this.deps.onAutomationUpdated?.(updated)
+      this.deps.onAutomationMutated?.()
+      this.deps.onBoardChanged?.()
+      return {
+        ok: true,
+        state: 'stopping',
+        cancelRequested: true,
+        confirmed: false
+      }
+    }
+
     const isStartingWithoutSession =
       !existing.createdSessionId &&
       (existing.status === 'preparing' ||

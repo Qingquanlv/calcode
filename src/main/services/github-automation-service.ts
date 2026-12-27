@@ -627,7 +627,7 @@ export class GithubAutomationService {
 
   async dispatchEventToChat(
     eventId: string, confirmInterrupted = false
-  ): Promise<{ ok: boolean; error?: string }> {
+  ): Promise<{ ok: boolean; error?: string; dispatchedEventIds?: string[] }> {
     const { signal } = this.lifecycle
     if (signal.aborted) return { ok: false, error: stoppedMessage() }
     const { cache } = this.deps
@@ -677,7 +677,9 @@ export class GithubAutomationService {
       if (claim.blocked) return { ok: false, ...claim.blocked }
       const result = await this.dispatch(claim, claim.preserveObserving)
       if (!signal.aborted) this.deps.onUpdated?.()
-      return result.ok ? { ok: true } : { ok: false, error: result.error }
+      return result.ok
+        ? { ok: true, dispatchedEventIds: claim.events.map((e) => e.id) }
+        : { ok: false, error: result.error }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }

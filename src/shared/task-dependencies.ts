@@ -1,3 +1,4 @@
+import { isSubtaskClosed } from './calendar-events'
 import { t } from './i18n'
 import type { CalendarEventAutomation, CalendarEventItem } from './types'
 
@@ -126,6 +127,7 @@ export function evaluateTaskDependencies(
         }
         continue
       }
+      if (!isSubtaskClosed(auto) && ctx.completedManualEventIds.has(depId)) continue
       waitingIds.push(depId)
       continue
     }

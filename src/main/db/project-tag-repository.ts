@@ -158,6 +158,26 @@ export class ProjectTagRepository {
           WHERE project_id = ?
         `)
           .run(nextName, nextRootPath, now, projectId)
+        this.db
+          .prepare(`
+          UPDATE tags
+          SET project_name = ?, updated_at = ?
+          WHERE project_id = ?
+        `)
+          .run(nextName, now, projectId)
+        const affectedEvents = this.db
+          .prepare(`SELECT event_id FROM calendar_event_automation WHERE project_id = ?`)
+          .all(projectId) as Array<{ event_id: string }>
+        this.db
+          .prepare(`
+          UPDATE calendar_event_automation
+          SET project_name = ?, project_path = ?, updated_at = ?
+          WHERE project_id = ?
+        `)
+          .run(nextName, nextRootPath, now, projectId)
+        for (const row of affectedEvents) {
+          this.deps.refreshCalendarTask(row.event_id)
+        }
       }
       return this.getProjectById(projectId)
     })
@@ -166,11 +186,24 @@ export class ProjectTagRepository {
   deleteProject(projectId: string): boolean {
     const existing = this.getProjectById(projectId)
     if (!existing) return false
+    const now = Date.now()
     return this.deps.runInTransaction(() => {
       this.db
         .prepare(`UPDATE github_trigger_bindings SET project_id = NULL, updated_at = ? WHERE project_id = ?`)
-        .run(Date.now(), projectId)
+        .run(now, projectId)
+      this.db
+        .prepare(`UPDATE tags SET project_id = NULL, updated_at = ? WHERE project_id = ?`)
+        .run(now, projectId)
+      const affectedEvents = this.db
+        .prepare(`SELECT event_id FROM calendar_event_automation WHERE project_id = ?`)
+        .all(projectId) as Array<{ event_id: string }>
+      this.db
+        .prepare(`UPDATE calendar_event_automation SET project_id = NULL, updated_at = ? WHERE project_id = ?`)
+        .run(now, projectId)
       const res = this.db.prepare(`DELETE FROM projects WHERE id = ?`).run(projectId)
+      for (const row of affectedEvents) {
+        this.deps.refreshCalendarTask(row.event_id)
+      }
       return res.changes > 0
     })
   }

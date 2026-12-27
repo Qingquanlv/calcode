@@ -146,6 +146,8 @@ export interface TriageQueueServiceDeps {
   }) => { ok: boolean; error?: string }
   onUpdated?: () => void
   onBoardChanged?: () => void
+  onAutomationUpdated?: (automation: CalendarEventAutomation) => void
+  onAutomationMutated?: () => void
   recordMainChatReceipt?: (receipt: HandoffDecisionReceipt) => { ok: boolean; messageId?: string }
   updateMainChatReceiptStatus?: (
     messageId: string,
@@ -565,10 +567,23 @@ export class TriageQueueService {
         automationsByEventId,
         automationsBySessionKey
       )
+      if (matchedAuto && isSubtaskClosed(matchedAuto)) {
+        coveredEventIds.add(matchedAuto.eventId)
+        continue
+      }
       const openAuto = matchedAuto && !isSubtaskClosed(matchedAuto) ? matchedAuto : null
       if (openAuto) {
         // Mark covered before snooze/dismiss checks so hidden session items never re-emit as duplicates.
         coveredEventIds.add(openAuto.eventId)
+        if (
+          openAuto.runState === 'running' ||
+          openAuto.runState === 'stopping' ||
+          openAuto.status === 'preparing' ||
+          openAuto.status === 'running'
+        ) {
+          runningSessionKeys.add(key)
+          continue
+        }
       }
 
       const itemState = stateByKey.get(key) ?? null
@@ -763,9 +778,10 @@ export class TriageQueueService {
           ? this.deps.cache.getTriageAnalysis(tool as ToolType, sessionId, lastMessageTs)
           : null
 
+      const rowId = hasSession && taskKey !== key ? `${taskKey}::${tool}::${sessionId}` : key
       items.push({
         itemId: key,
-        rowId: key,
+        rowId,
         taskKey,
         eventId: auto.eventId,
         tagId: auto.tagId ?? null,
@@ -884,7 +900,21 @@ export class TriageQueueService {
           r.tool === itemTool &&
           r.sessionId === item.sessionId
       )
-      if (!row) return false
+      if (!row) {
+        const auto = this.deps.cache
+          .listCalendarAutomationsForSession(itemTool, item.sessionId)
+          .find((a) => !isSubtaskClosed(a) && isAutomationStopState(a))
+        if (!auto) return false
+        const pendingCommentsByEventId = this.collectPendingCommentsByEventId()
+        const fallbackStatus: 'error' | 'answered' =
+          auto.runState === 'ready' || auto.runState === 'in_review' ? 'answered' : 'error'
+        const status = categoryToQueueStatus(resolveCategory(auto, fallbackStatus))
+        const currentLastMessageTs = Math.max(
+          auto.updatedAt,
+          this.getLatestPendingCommentTs(auto.eventId, pendingCommentsByEventId)
+        )
+        return status === item.status && currentLastMessageTs === item.lastMessageTs
+      }
       const automations = this.deps.cache.listCalendarAutomations({
         eventIds: row.plannedBlocks.map(block => block.eventId),
         includeOpen: 'sessions'
@@ -1245,6 +1275,7 @@ export class TriageQueueService {
     tool: TriageStateTool
     sessionId: string
     lastMessageTs: number
+    eventId?: string | null
     rowId?: string
     projectName?: string
     taskKey?: string
@@ -1265,7 +1296,56 @@ export class TriageQueueService {
 
     let receiptMessageId: string | undefined
     if (input.markCompleted && input.taskKey && input.tool !== 'event') {
-      this.deps.cache.setLocalCompletion(input.taskKey, input.tool, input.sessionId, this.now())
+      const completedAt = this.now()
+      this.deps.cache.setLocalCompletion(input.taskKey, input.tool, input.sessionId, completedAt)
+      const calTask = this.deps.cache.getCalendarTask(input.taskKey)
+      const linkedEventIds = Array.from(
+        new Set(
+          [input.eventId, ...(calTask?.plannedBlocks ?? []).map((b) => b.eventId)].filter(
+            (id): id is string => Boolean(id)
+          )
+        )
+      )
+      const linkedAutos = linkedEventIds
+        .map((evId) => ({ evId, auto: this.deps.cache.getCalendarAutomation(evId) }))
+        .filter((entry): entry is { evId: string; auto: CalendarEventAutomation } => Boolean(entry.auto))
+      const bindings = this.deps.cache.getBindingsForTask(input.taskKey)
+      const hasUnfinishedSibling = (() => {
+        const seenKeys = new Set<string>()
+        const isOpenSibling = (tTool: ToolType, sId: string) => {
+          const sk = sessionKey(tTool, sId)
+          if (seenKeys.has(sk)) return false
+          seenKeys.add(sk)
+          if (tTool === input.tool && sId === input.sessionId) return false
+          return this.deps.cache.getLocalCompletion(input.taskKey!, tTool, sId) === undefined
+        }
+        for (const b of bindings) {
+          if (isOpenSibling(b.tool, b.sessionId)) return true
+        }
+        for (const { auto } of linkedAutos) {
+          if (auto.agentTool && auto.createdSessionId) {
+            if (isOpenSibling(auto.agentTool, auto.createdSessionId)) return true
+          }
+        }
+        return false
+      })()
+      if (!hasUnfinishedSibling) {
+        if (bindings.length === 0) {
+          this.deps.cache.setLocalCompletion(input.taskKey, null, null, completedAt)
+        }
+        for (const { evId, auto } of linkedAutos) {
+          if (isSubtaskClosed(auto)) continue
+          const closedAuto = this.deps.cache.updateCalendarAutomationRuntime(evId, {
+            ...(auto.status === 'queued' ? { status: 'pending' } : {}),
+            runState: 'completed',
+            autoCreateSession: false,
+            closedReason: auto.closedReason ?? 'manual_accept',
+            closedAt: auto.closedAt ?? completedAt
+          })
+          if (closedAuto) this.deps.onAutomationUpdated?.(closedAuto)
+        }
+      }
+      this.deps.onAutomationMutated?.()
       this.appendDailyAuditLine(
         `[待决策验收] [${input.priority ?? 'P1'}] ${input.taskTitle || input.taskKey} (${TOOL_LABELS[input.tool]}): 已验收完成`
       )

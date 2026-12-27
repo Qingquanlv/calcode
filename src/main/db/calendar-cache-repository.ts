@@ -1208,9 +1208,22 @@ export class CalendarCacheRepository {
     if (!oldEventId || !newEventId || oldEventId === newEventId) return
     const migrate = () => {
       if (this.hasCalendarEventLinks(newEventId)) return
+      // Preserve updated_at so EventKit key migration does not invalidate dismissed/snoozed triage timestamps.
       this.db
-        .prepare('UPDATE calendar_event_automation SET event_id = ?, updated_at = ? WHERE event_id = ?')
-        .run(newEventId, Date.now(), oldEventId)
+        .prepare('UPDATE calendar_event_automation SET event_id = ? WHERE event_id = ?')
+        .run(newEventId, oldEventId)
+      const existingTriage = this.db
+        .prepare("SELECT 1 FROM triage_item_state WHERE tool = 'event' AND session_id = ?")
+        .get(newEventId)
+      if (!existingTriage) {
+        this.db
+          .prepare("UPDATE triage_item_state SET session_id = ? WHERE tool = 'event' AND session_id = ?")
+          .run(newEventId, oldEventId)
+      } else {
+        this.db
+          .prepare("DELETE FROM triage_item_state WHERE tool = 'event' AND session_id = ?")
+          .run(oldEventId)
+      }
       this.db
         .prepare('UPDATE automation_outbox SET calendar_event_id = ?, updated_at = ? WHERE calendar_event_id = ?')
         .run(newEventId, Date.now(), oldEventId)

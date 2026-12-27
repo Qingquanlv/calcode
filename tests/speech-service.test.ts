@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VoiceInputEvent } from '../src/shared/types'
-import { SpeechService } from '../src/main/services/speech-service'
+import { SpeechService, VoiceTranscriptAccumulator } from '../src/main/services/speech-service'
 
 describe('SpeechService', () => {
   let tempDir: string
@@ -49,7 +49,7 @@ describe('SpeechService', () => {
         'echo "{\\"type\\":\\"ready\\"}"',
         'echo "{\\"type\\":\\"partial\\",\\"text\\":\\"args:$*\\"}"',
         'cat >/dev/null',
-        'echo "{\\"type\\":\\"final\\",\\"text\\":\\"你好世界\\"}"'
+        'echo "{\\"type\\":\\"final\\",\\"text\\":\\"args:$* 你好世界\\"}"'
       ].join('\n') + '\n',
       'utf8'
     )
@@ -84,7 +84,7 @@ describe('SpeechService', () => {
 
     expect(events[0]).toEqual({ type: 'ready' })
     expect(events[1]).toEqual({ type: 'partial', text: 'args:--locale en-US' })
-    expect(events[2]).toEqual({ type: 'final', text: '你好世界' })
+    expect(events[2]).toEqual({ type: 'final', text: 'args:--locale en-US 你好世界' })
   })
 
   it('maps helper permission error codes cleanly and sanitizes invalid locales', async () => {
@@ -119,49 +119,133 @@ describe('SpeechService', () => {
     expect(events[1].error).toContain('语音识别权限')
   })
 
-  it('reports an error when the helper crashes by signal (e.g. SIGKILL) and maps NO_SPEECH cleanly', async () => {
-    const abortHelper = join(tempDir, 'fake-speech-abort.sh')
-    writeFileSync(abortHelper, '#!/bin/sh\nkill -9 $$\n', 'utf8')
-    chmodSync(abortHelper, 0o755)
-
-    const abortEvents: VoiceInputEvent[] = []
-    await new Promise<void>((resolve) => {
-      const service = new SpeechService({
-        helperPath: abortHelper,
-        onEvent: (ev) => {
-          abortEvents.push(ev)
-          if (ev.type === 'error' || ev.type === 'stopped') resolve()
-        }
-      })
-      void service.start('zh-CN')
-    })
-    expect(abortEvents).toHaveLength(1)
-    expect(abortEvents[0].type).toBe('error')
-    expect(abortEvents[0].error).toContain('语音识别异常中断')
-
-    const noSpeechHelper = join(tempDir, 'fake-no-speech.sh')
+  it('maps NO_SPEECH, DICTATION_DISABLED, detailed RECOGNITION_FAILED, and unexpected signal exits cleanly', async () => {
+    const helper = join(tempDir, 'fake-speech-cases.sh')
     writeFileSync(
-      noSpeechHelper,
-      '#!/bin/sh\necho "{\\"type\\":\\"error\\",\\"code\\":\\"NO_SPEECH\\"}"\nexit 1\n',
+      helper,
+      [
+        '#!/bin/sh',
+        'case "$2" in',
+        '  en-nospeech) echo \'{"type":"error","code":"NO_SPEECH"}\'; exit 1 ;;',
+        '  en-dict) echo \'{"type":"error","code":"DICTATION_DISABLED"}\'; exit 1 ;;',
+        '  en-detail) echo \'{"type":"error","code":"RECOGNITION_FAILED","detail":"kAFAssistantErrorDomain (1101): asset missing"}\'; exit 1 ;;',
+        '  en-sigterm) kill -TERM $$ ;;',
+        '  en-sigkill) kill -9 $$ ;;',
+        'esac'
+      ].join('\n') + '\n',
       'utf8'
     )
-    chmodSync(noSpeechHelper, 0o755)
+    chmodSync(helper, 0o755)
 
-    const noSpeechEvents: VoiceInputEvent[] = []
+    const runCase = async (locale: string): Promise<VoiceInputEvent[]> => {
+      const events: VoiceInputEvent[] = []
+      await new Promise<void>((resolve) => {
+        const service = new SpeechService({
+          helperPath: helper,
+          onEvent: (ev) => {
+            events.push(ev)
+            if (ev.type === 'error' || ev.type === 'stopped' || ev.type === 'final') resolve()
+          }
+        })
+        void service.start(locale)
+      })
+      return events
+    }
+
+    const [noSpeech, dictationOff, detailedFail, sigTerm, sigKill] = await Promise.all([
+      runCase('en-nospeech'),
+      runCase('en-dict'),
+      runCase('en-detail'),
+      runCase('en-sigterm'),
+      runCase('en-sigkill')
+    ])
+
+    expect(noSpeech[0]?.type).toBe('error')
+    expect(noSpeech[0]?.error).toContain('未检测到语音')
+
+    expect(dictationOff[0]?.type).toBe('error')
+    expect(dictationOff[0]?.error).toContain('系统听写')
+
+    expect(detailedFail[0]?.type).toBe('error')
+    expect(detailedFail[0]?.error).toContain('kAFAssistantErrorDomain (1101)')
+
+    expect(sigTerm[0]?.type).toBe('error')
+    expect(sigTerm[0]?.error).toContain('SIGTERM')
+
+    expect(sigKill[0]?.type).toBe('error')
+    expect(sigKill[0]?.error).toContain('SIGKILL')
+  }, 15_000)
+
+  it('preserves pre-pause speech across recognizer resets without duplicating normal revisions', () => {
+    let clock = 1_000
+    const acc = new VoiceTranscriptAccumulator(() => clock)
+
+    // Utterance 1 with mid-sentence phonetic & punctuation revisions (must NOT duplicate)
+    expect(acc.ingest('帮我修')).toBe('帮我修')
+    clock += 150
+    expect(acc.ingest('帮我修复与音问题')).toBe('帮我修复与音问题')
+    clock += 200
+    expect(acc.ingest('帮我修复语音问题。')).toBe('帮我修复语音问题。')
+
+    // Pause 1.2s, recognizer resets bestTranscription to only the new short utterance
+    clock += 1_200
+    expect(acc.ingest('然后')).toBe('帮我修复语音问题。然后')
+    clock += 200
+    expect(acc.ingest('然后再看一下日历')).toBe('帮我修复语音问题。然后再看一下日历')
+
+    // Second pause 1.5s, recognizer resets again to same-length unrelated utterance
+    clock += 1_500
+    expect(acc.ingest('顺便把颜色调深一点')).toBe('帮我修复语音问题。然后再看一下日历 顺便把颜色调深一点')
+  })
+
+  it('avoids duplicating when recognizer self-heals and re-emits the prior utterance', () => {
+    let clock = 1_000
+    const acc = new VoiceTranscriptAccumulator(() => clock)
+
+    expect(acc.ingest('先看一下今天日历')).toBe('先看一下今天日历')
+    clock += 1_000
+    // Temporary reset to only the second clause
+    expect(acc.ingest('再修语音')).toBe('先看一下今天日历 再修语音')
+    clock += 200
+    // Recognizer self-heals and sends the full combined string
+    expect(acc.ingest('先看一下今天日历，再修语音问题')).toBe('先看一下今天日历，再修语音问题')
+  })
+
+  it('accumulates multi-pause transcripts emitted by a resetting speech helper end-to-end', async () => {
+    const fakeHelper = join(tempDir, 'fake-speech-pause-reset.sh')
+    writeFileSync(
+      fakeHelper,
+      [
+        '#!/bin/sh',
+        'echo "{\\"type\\":\\"ready\\"}"',
+        'echo "{\\"type\\":\\"partial\\",\\"text\\":\\"先检查一下今天的日历任务\\"}"',
+        'echo "{\\"type\\":\\"partial\\",\\"text\\":\\"然后\\"}"',
+        'echo "{\\"type\\":\\"partial\\",\\"text\\":\\"然后再修一下语音停顿\\"}"',
+        'echo "{\\"type\\":\\"final\\",\\"text\\":\\"然后再修一下语音停顿。\\"}"'
+      ].join('\n') + '\n',
+      'utf8'
+    )
+    chmodSync(fakeHelper, 0o755)
+
+    const events: VoiceInputEvent[] = []
     await new Promise<void>((resolve) => {
       const service = new SpeechService({
-        helperPath: noSpeechHelper,
+        helperPath: fakeHelper,
         onEvent: (ev) => {
-          noSpeechEvents.push(ev)
-          if (ev.type === 'error') resolve()
+          events.push(ev)
+          if (ev.type === 'final' || ev.type === 'error') resolve()
         }
       })
       void service.start('zh-CN')
     })
-    expect(noSpeechEvents[0]).toEqual({
-      type: 'error',
-      error: '未检测到语音输入，请靠近麦克风重试'
-    })
+
+    expect(events).toEqual([
+      { type: 'ready' },
+      { type: 'partial', text: '先检查一下今天的日历任务' },
+      { type: 'partial', text: '先检查一下今天的日历任务 然后' },
+      { type: 'partial', text: '先检查一下今天的日历任务 然后再修一下语音停顿' },
+      { type: 'final', text: '先检查一下今天的日历任务 然后再修一下语音停顿。' }
+    ])
   })
 
   it('embeds Info.plist privacy usage descriptions into speech-helper during native build', () => {

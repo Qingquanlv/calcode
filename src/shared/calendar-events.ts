@@ -4,7 +4,8 @@ import type {
   CalendarEventAutomationInput,
   CalendarEventItem,
   CalendarMeta,
-  CalendarTask
+  CalendarTask,
+  SubtaskRunState
 } from './types'
 
 // EventKit truncates longer queries. Split explicit pulls and avoid queuing multiple automatic reads.
@@ -76,6 +77,17 @@ export function isSubtaskClosed(
       automation.runState === 'cancelled' ||
       automation.runState === 'dropped'
   )
+}
+
+/** Computes the appropriate non-terminal runState when reopening a completed task/subtask. */
+export function resolveReopenedRunState(
+  automation: Pick<CalendarEventAutomation, 'createdSessionId' | 'prNumber' | 'status'>
+): SubtaskRunState | null {
+  if (automation.createdSessionId) {
+    return automation.prNumber ? 'in_review' : 'ready'
+  }
+  if (automation.status === 'queued') return 'queued'
+  return null
 }
 
 export function canReuseCalendarWorktree(

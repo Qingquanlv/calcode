@@ -11,22 +11,146 @@ export interface SpeechServiceDeps {
   helperPath: string
   onEvent: (event: VoiceInputEvent) => void
   requestMicrophoneAccess?: () => Promise<boolean>
+  now?: () => number
 }
 
-function mapSpeechError(code: unknown): string {
+const FULL_WIDTH_PUNCTUATION = new Set(['。', '！', '？', '，', '、', '；', '：'])
+
+function joinTranscriptSegments(leftRaw: string, rightRaw: string): string {
+  const left = leftRaw.trim()
+  const right = rightRaw.trim()
+  if (!left) return right
+  if (!right) return left
+  const lastChar = left[left.length - 1]
+  if (lastChar && FULL_WIDTH_PUNCTUATION.has(lastChar)) {
+    return `${left}${right}`
+  }
+  return `${left} ${right}`
+}
+
+function normalizeForCompare(text: string): string[] {
+  return [...text.toLowerCase()].filter((ch) => /[\p{L}\p{N}]/u.test(ch))
+}
+
+function hasPrefixChars(full: string[], prefix: string[]): boolean {
+  if (prefix.length === 0 || full.length < prefix.length) return false
+  for (let i = 0; i < prefix.length; i += 1) {
+    if (full[i] !== prefix[i]) return false
+  }
+  return true
+}
+
+function commonPrefixCount(a: string[], b: string[]): number {
+  const limit = Math.min(a.length, b.length)
+  let count = 0
+  while (count < limit && a[count] === b[count]) count += 1
+  return count
+}
+
+function diceCharSimilarity(a: string[], b: string[]): number {
+  if (a.length === 0 || b.length === 0) return 0
+  const counts = new Map<string, number>()
+  for (const ch of a) counts.set(ch, (counts.get(ch) ?? 0) + 1)
+  let shared = 0
+  for (const ch of b) {
+    const remaining = counts.get(ch) ?? 0
+    if (remaining > 0) {
+      shared += 1
+      counts.set(ch, remaining - 1)
+    }
+  }
+  return (2 * shared) / (a.length + b.length)
+}
+
+/**
+ * Defense-in-depth accumulator that protects against SFSpeechRecognizer
+ * resetting `bestTranscription` to only the new utterance after a pause.
+ */
+export class VoiceTranscriptAccumulator {
+  private committedText = ''
+  private activeText = ''
+  private lastUpdateAtMs: number | null = null
+  private readonly now: () => number
+
+  constructor(now: () => number = Date.now) {
+    this.now = now
+  }
+
+  ingest(rawText: string): string {
+    const text = rawText.trim()
+    if (!text) return this.currentText()
+
+    const nowMs = this.now()
+    const newNorm = normalizeForCompare(text)
+
+    if (this.committedText) {
+      const committedNorm = normalizeForCompare(this.committedText)
+      if (hasPrefixChars(newNorm, committedNorm) && newNorm.length >= committedNorm.length) {
+        this.committedText = ''
+        this.activeText = text
+        this.lastUpdateAtMs = nowMs
+        return this.currentText()
+      }
+    }
+
+    if (!this.activeText) {
+      this.activeText = text
+      this.lastUpdateAtMs = nowMs
+      return this.currentText()
+    }
+
+    const prevNorm = normalizeForCompare(this.activeText)
+    const isExtension = hasPrefixChars(newNorm, prevNorm)
+    const commonPrefix = commonPrefixCount(prevNorm, newNorm)
+    const minLen = Math.min(prevNorm.length, newNorm.length)
+    const prefixRatio = minLen > 0 ? commonPrefix / minLen : 0
+    const similarity = diceCharSimilarity(prevNorm, newNorm)
+    const elapsedMs = this.lastUpdateAtMs !== null ? nowMs - this.lastUpdateAtMs : 0
+
+    const sharpDropReset = prevNorm.length >= 4 && newNorm.length * 2 <= prevNorm.length && prefixRatio < 0.5
+    const pauseDivergenceReset =
+      elapsedMs >= 700 &&
+      prevNorm.length >= 2 &&
+      !isExtension &&
+      prefixRatio < 0.4 &&
+      similarity < 0.5
+
+    if (sharpDropReset || pauseDivergenceReset) {
+      this.committedText = joinTranscriptSegments(this.committedText, this.activeText)
+    }
+
+    this.activeText = text
+    this.lastUpdateAtMs = nowMs
+    return this.currentText()
+  }
+
+  currentText(): string {
+    return joinTranscriptSegments(this.committedText, this.activeText)
+  }
+}
+
+function mapSpeechError(code: unknown, detail?: unknown): string {
+  const cleanDetail =
+    typeof detail === 'string'
+      ? detail.replace(/\s+/g, ' ').trim().slice(0, 160)
+      : ''
   switch (code) {
     case 'MIC_DENIED':
       return t('未获得麦克风权限，请在「系统设置 → 隐私与安全性 → 麦克风」允许 CalCode')
     case 'SPEECH_DENIED':
       return t('未获得语音识别权限，请在「系统设置 → 隐私与安全性 → 语音识别」允许 CalCode')
+    case 'DICTATION_DISABLED':
+      return t('系统听写未开启或离线语音包不可用，请在「系统设置 → 键盘 → 听写」中开启')
+    case 'NO_SPEECH':
+      return t('未检测到语音输入，请靠近麦克风重试')
     case 'UNAVAILABLE':
       return t('当前系统语音识别暂不可用，请检查网络连接或系统听写设置')
     case 'AUDIO_FAILED':
       return t('无法打开麦克风录音，请检查音频输入设备')
-    case 'NO_SPEECH':
-      return t('未检测到语音输入，请靠近麦克风重试')
     default:
-      return t('语音识别异常中断，请重试')
+      return cleanDetail
+        ? t('语音识别异常中断：{0}', cleanDetail)
+        : t('语音识别异常中断，请重试')
   }
 }
 
@@ -94,7 +218,9 @@ export class SpeechService {
     this.activeChild = child
     this.stopping = false
     let stdoutBuf = ''
+    let stderrBuf = ''
     let receivedTerminal = false
+    const accumulator = new VoiceTranscriptAccumulator(this.deps.now)
 
     const clearTimers = () => {
       if (this.autoStopTimer) {
@@ -115,26 +241,36 @@ export class SpeechService {
           type?: unknown
           text?: unknown
           code?: unknown
+          detail?: unknown
         }
         if (parsed.type === 'ready') {
           this.deps.onEvent({ type: 'ready' })
           return
         }
         if (parsed.type === 'partial' && typeof parsed.text === 'string') {
-          this.deps.onEvent({ type: 'partial', text: parsed.text })
+          const merged = accumulator.ingest(parsed.text)
+          if (merged) {
+            this.deps.onEvent({ type: 'partial', text: merged })
+          }
           return
         }
         if (parsed.type === 'final') {
           receivedTerminal = true
+          const merged = typeof parsed.text === 'string'
+            ? accumulator.ingest(parsed.text)
+            : accumulator.currentText()
           this.deps.onEvent({
             type: 'final',
-            text: typeof parsed.text === 'string' ? parsed.text : ''
+            text: merged
           })
           return
         }
         if (parsed.type === 'error') {
           receivedTerminal = true
-          this.deps.onEvent({ type: 'error', error: mapSpeechError(parsed.code) })
+          if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+            console.warn(`[calcode] speech-helper error (${String(parsed.code ?? 'UNKNOWN')}): ${parsed.detail.trim()}`)
+          }
+          this.deps.onEvent({ type: 'error', error: mapSpeechError(parsed.code, parsed.detail) })
         }
       } catch {
         // Ignore malformed NDJSON lines
@@ -160,7 +296,12 @@ export class SpeechService {
       }
     })
 
-    child.stderr?.resume()
+    child.stderr?.setEncoding('utf8')
+    child.stderr?.on('data', (chunk: string) => {
+      if (stderrBuf.length < 1024) {
+        stderrBuf += chunk.slice(0, 1024 - stderrBuf.length)
+      }
+    })
     child.stdin?.on('error', () => {
       // Ignore EPIPE when helper exits early
     })
@@ -187,8 +328,16 @@ export class SpeechService {
       const wasStopping = this.stopping
       this.stopping = false
       if (!receivedTerminal) {
-        if (!wasStopping && ((code !== null && code !== 0) || signal !== null)) {
-          this.deps.onEvent({ type: 'error', error: mapSpeechError('RECOGNITION_FAILED') })
+        const abnormalExit = !wasStopping && ((code !== null && code !== 0) || Boolean(signal))
+        if (abnormalExit) {
+          const stderrDetail = stderrBuf.replace(/\s+/g, ' ').trim()
+          const detail = signal
+            ? (stderrDetail ? `${signal}: ${stderrDetail}` : signal)
+            : stderrDetail || undefined
+          if (detail) {
+            console.warn(`[calcode] speech-helper exited abnormally (code=${String(code)}, signal=${String(signal)}): ${detail}`)
+          }
+          this.deps.onEvent({ type: 'error', error: mapSpeechError('RECOGNITION_FAILED', detail) })
         } else {
           this.deps.onEvent({ type: 'stopped' })
         }

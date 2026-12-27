@@ -370,7 +370,10 @@ app.whenReady().then(async () => {
   const orchestrator = new BoardOrchestrator({
     cache, settingsStore, adapters, watcher, notifier,
     isSessionBusy: (tool, id) => sessionChatService.isSending(tool, id) || calendarSessionScheduler.isStartingSession(tool, id),
-    isSubtaskDelivering: (eventId) => Boolean(taskDeliveryVerifierRef?.isDelivering(eventId))
+    isSubtaskDelivering: (eventId) => Boolean(taskDeliveryVerifierRef?.isDelivering(eventId)),
+    onAutomationUpdated: automation => {
+      send('onCalendarAutomationUpdated', automation)
+    }
   })
 
   function markAutomationSessionAnswering(automation: CalendarEventAutomation) {
@@ -529,13 +532,29 @@ app.whenReady().then(async () => {
     onTurnCancelled: (tool, sessionId) => {
       const matched = cache
         .listCalendarAutomationsForSession(tool, sessionId)
-        .find((a) => !isSubtaskClosed(a) && a.runState === 'running')
+        .find((a) => !isSubtaskClosed(a) && (a.runState === 'running' || a.runState === 'stopping'))
       if (matched) {
-        const settled = cache.updateCalendarAutomationRuntime(matched.eventId, {
-          runState: matched.prNumber ? 'in_review' : 'ready',
-          activeRunId: null,
-          lastError: null
-        })
+        const isStopping = matched.runState === 'stopping'
+        const settled = cache.updateCalendarAutomationRuntime(
+          matched.eventId,
+          isStopping
+            ? {
+                ...(matched.status === 'running' || matched.status === 'preparing' || matched.status === 'queued'
+                  ? { status: matched.createdSessionId ? 'created' : 'pending' }
+                  : {}),
+                runState: 'cancelled',
+                autoCreateSession: false,
+                activeRunId: null,
+                closedReason: matched.closedReason ?? 'stopped',
+                closedAt: matched.closedAt ?? Date.now(),
+                lastError: null
+              }
+            : {
+                runState: matched.prNumber ? 'in_review' : 'ready',
+                activeRunId: null,
+                lastError: null
+              }
+        )
         if (settled) {
           triageQueueService?.notifyBoardUpdated()
           send('onCalendarAutomationUpdated', settled)
@@ -555,6 +574,10 @@ app.whenReady().then(async () => {
       ? { ok: false, error: t('正在更新会话完成状态，请稍后再发') }
       : sessionChatService.sendMessage({ ...input, origin: 'manual_chat' }),
     onUpdated: () => send('onTriageUpdated'),
+    onAutomationUpdated: automation => {
+      send('onCalendarAutomationUpdated', automation)
+    },
+    onAutomationMutated: calendarMutated,
     recordMainChatReceipt: receipt => taskChatService.recordHandoffReceipt(receipt),
     updateMainChatReceiptStatus: (messageId, patch) =>
       taskChatService.updateHandoffReceiptStatus(messageId, patch),
@@ -607,6 +630,7 @@ app.whenReady().then(async () => {
     onAutomationMutated: calendarMutated,
     onAutomationUpdated: automation => {
       markAutomationSessionAnswering(automation)
+      triageQueueService?.notifyBoardUpdated()
       send('onCalendarAutomationUpdated', automation)
     },
     onBoardChanged: () => {
@@ -663,6 +687,11 @@ app.whenReady().then(async () => {
     },
     onFirstTurnCompleted: (automation, outcome) => {
       if (automation.agentTool && automation.createdSessionId) {
+        send('onSessionChatStream', {
+          tool: automation.agentTool,
+          sessionId: automation.createdSessionId,
+          done: true
+        })
         void syncTurnFinishedNotification(automation.agentTool, automation.createdSessionId, outcome)
       }
       void taskDeliveryVerifier.verifySubtaskAfterTurn(automation.eventId, outcome)
@@ -735,6 +764,10 @@ app.whenReady().then(async () => {
         })
         .catch(() => undefined)
     },
+    onAutomationUpdated: automation => {
+      send('onCalendarAutomationUpdated', automation)
+    },
+    onAutomationMutated: calendarMutated,
     pickProjectFolder: async () => {
       const targetWin =
         mainWindow && !mainWindow.isDestroyed() ? mainWindow : BrowserWindow.getFocusedWindow()

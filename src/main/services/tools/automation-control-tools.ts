@@ -580,18 +580,38 @@ export async function executeAutomationControlTool(
       }
       if (action === 'retry') {
         const auto = cache.getCalendarAutomation(eventId)
+        if (auto?.runState === 'stopping') {
+          return {
+            ok: false,
+            result: { error: t('该任务正在停止中，请等待停止确认后再操作') }
+          }
+        }
+        if (auto && (auto.runState === 'completed' || auto.runState === 'dropped')) {
+          return {
+            ok: false,
+            result: { error: t('该任务已关闭或 PR 已合并回收，不再复活旧会话') }
+          }
+        }
         if (auto && auto.status === 'created' && auto.createdSessionId) {
+          if (isSubtaskClosed(auto)) {
+            return {
+              ok: false,
+              result: { error: t('该任务已关闭或 PR 已合并回收，不再复活旧会话') }
+            }
+          }
           if (!ctx.workTaskService) {
             return { ok: false, result: { error: t('任务生命周期服务未初始化') } }
           }
-          cache.updateCalendarAutomationRuntime(eventId, {
-            retryCount: 0,
-            lastError: null
-          })
           const retryRes = await ctx.workTaskService.attachToSubtask(
             eventId,
             t('用户手动触发重试，请先检查当前 Worktree 状态和上次错误后继续完成任务。')
           )
+          if (retryRes.ok) {
+            cache.updateCalendarAutomationRuntime(eventId, {
+              retryCount: 0,
+              lastError: null
+            })
+          }
           return { ok: retryRes.ok, result: retryRes }
         }
         if (auto && (auto.status === 'failed' || auto.status === 'missed')) {
@@ -599,7 +619,10 @@ export async function executeAutomationControlTool(
             status: 'queued',
             runState: 'queued',
             retryCount: 0,
-            lastError: null
+            lastError: null,
+            ...(auto.runState === 'cancelled' || auto.closedAt != null
+              ? { closedAt: null, closedReason: null }
+              : {})
           })
         }
       }
