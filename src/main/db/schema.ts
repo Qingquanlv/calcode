@@ -427,6 +427,9 @@ export function initSchema(
     `)
 
   const events = db.prepare('PRAGMA table_info(calendar_events_cache)').all()
+  if (!events.some((c) => c.name === 'review_scope')) {
+    db.exec('ALTER TABLE calendar_events_cache ADD COLUMN review_scope TEXT')
+  }
   if (events.some((c) => c.name === 'display_title')) {
     db.exec('ALTER TABLE calendar_events_cache DROP COLUMN display_title')
   }
@@ -825,7 +828,77 @@ export function initSchema(
 
       CREATE INDEX IF NOT EXISTS idx_review_reports_range_generated
         ON review_reports(range, generated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS tag_plan_revisions (
+        id TEXT PRIMARY KEY,
+        tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        project_id TEXT,
+        revision INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        summary TEXT,
+        steps_json TEXT NOT NULL,
+        created_event_ids_json TEXT NOT NULL DEFAULT '[]',
+        source_message_id TEXT,
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tag_plan_revisions_tag
+        ON tag_plan_revisions(tag_id, revision DESC);
+
+      CREATE TABLE IF NOT EXISTS memory_entries_meta (
+        id TEXT PRIMARY KEY,
+        bucket TEXT NOT NULL,
+        target_bucket TEXT,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        provenance TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        source_thread_id TEXT,
+        source_message_id TEXT,
+        user_quote TEXT,
+        conflict_with_id TEXT,
+        expires_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_memory_entries_meta_status
+        ON memory_entries_meta(status, bucket, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS cos_briefing_runs (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        day_bucket TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        delivered INTEGER NOT NULL DEFAULT 0,
+        summary_markdown TEXT,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_cos_briefing_runs_kind_time
+        ON cos_briefing_runs(kind, delivered, created_at DESC);
     `)
+
+  // Backwards-compatible migrations for enhanced goal-bearing Tag columns
+  const tagCols = db.prepare(`PRAGMA table_info(tags)`).all() as unknown as Array<{ name: string }>
+  const tagColNames = new Set(tagCols.map((c) => c.name))
+  if (!tagColNames.has('goal')) db.exec(`ALTER TABLE tags ADD COLUMN goal TEXT;`)
+  if (!tagColNames.has('acceptance_criteria')) db.exec(`ALTER TABLE tags ADD COLUMN acceptance_criteria TEXT;`)
+  if (!tagColNames.has('constraints_text')) db.exec(`ALTER TABLE tags ADD COLUMN constraints_text TEXT;`)
+  if (!tagColNames.has('handoff_mode')) db.exec(`ALTER TABLE tags ADD COLUMN handoff_mode TEXT NOT NULL DEFAULT 'managed';`)
+  if (!tagColNames.has('orchestration_state')) db.exec(`ALTER TABLE tags ADD COLUMN orchestration_state TEXT NOT NULL DEFAULT 'idle';`)
+  if (!tagColNames.has('max_active_tasks')) db.exec(`ALTER TABLE tags ADD COLUMN max_active_tasks INTEGER NOT NULL DEFAULT 12;`)
+  if (!tagColNames.has('max_revisions')) db.exec(`ALTER TABLE tags ADD COLUMN max_revisions INTEGER NOT NULL DEFAULT 5;`)
+  if (!tagColNames.has('budget_usd')) db.exec(`ALTER TABLE tags ADD COLUMN budget_usd REAL;`)
+  if (!tagColNames.has('closed_at')) db.exec(`ALTER TABLE tags ADD COLUMN closed_at INTEGER;`)
+
+  const memMetaCols = db
+    .prepare(`PRAGMA table_info(memory_entries_meta)`)
+    .all() as unknown as Array<{ name: string }>
+  if (memMetaCols.length > 0 && !memMetaCols.some((c) => c.name === 'target_bucket')) {
+    db.exec(`ALTER TABLE memory_entries_meta ADD COLUMN target_bucket TEXT;`)
+  }
 
   return { ftsEnabled }
 }

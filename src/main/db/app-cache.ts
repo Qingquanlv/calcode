@@ -20,6 +20,7 @@ import type {
   GithubTriggerEvent,
   ListReviewReportsInput,
   LocalCalendarCache,
+  MemoryEntryMeta,
   ProjectRecord,
   RepositoryProvider,
   RestoreCalendarAutomationResult,
@@ -45,7 +46,9 @@ import {
 } from './chat-repository'
 import { AutomationRepository } from './automation-repository'
 import { TriageOutboxRepository } from './triage-outbox-repository'
+import { MemoryMetaRepository } from './memory-meta-repository'
 import { ReviewReportRepository } from './review-report-repository'
+import { TagPlanRepository, type TagPlanRevision } from './tag-plan-repository'
 import {
   SessionLinkRepository,
   type SessionLink,
@@ -74,7 +77,9 @@ export class AppCacheDb {
   private readonly chatRepo: ChatRepository
   private readonly automationRepo: AutomationRepository
   private readonly triageOutboxRepo: TriageOutboxRepository
+  private readonly memoryMetaRepo: MemoryMetaRepository
   private readonly reviewReportRepo: ReviewReportRepository
+  private readonly tagPlanRepo: TagPlanRepository
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -121,7 +126,9 @@ export class AppCacheDb {
       deleteCalendarAutomation: (eventId) => this.deleteCalendarAutomation(eventId)
     })
     this.triageOutboxRepo = new TriageOutboxRepository(this.db, runInTransaction)
+    this.memoryMetaRepo = new MemoryMetaRepository(this.db, runInTransaction)
     this.reviewReportRepo = new ReviewReportRepository(this.db, runInTransaction)
+    this.tagPlanRepo = new TagPlanRepository(this.db, runInTransaction)
   }
 
   /** Synchronous operations join the caller's transaction. Errors roll back the outer change. */
@@ -349,8 +356,76 @@ export class AppCacheDb {
   upsertTag(input: UpsertTagInput): TagRecord {
     return this.projectTagRepo.upsertTag(input)
   }
+  updateTagGoalState(
+    ...args: Parameters<ProjectTagRepository['updateTagGoalState']>
+  ): TagRecord | null {
+    return this.projectTagRepo.updateTagGoalState(...args)
+  }
   deleteTag(tagId: string): { deleted: boolean; detachedEventIds: string[] } {
     return this.projectTagRepo.deleteTag(tagId)
+  }
+  countTagPlanRevisions(tagId: string): number {
+    return this.tagPlanRepo.countRevisions(tagId)
+  }
+  getTagPlanRevision(id: string): TagPlanRevision | null {
+    return this.tagPlanRepo.getRevision(id)
+  }
+  getLatestTagPlanDraft(tagId: string): TagPlanRevision | null {
+    return this.tagPlanRepo.getLatestDraft(tagId)
+  }
+  listTagPlanRevisions(tagId: string): TagPlanRevision[] {
+    return this.tagPlanRepo.listRevisions(tagId)
+  }
+  createTagPlanDraftRevision(
+    input: Parameters<TagPlanRepository['createDraftRevision']>[0]
+  ): TagPlanRevision {
+    return this.tagPlanRepo.createDraftRevision(input)
+  }
+  markTagPlanRevisionDecided(
+    id: string,
+    status: 'confirmed' | 'discarded',
+    decidedAt: number,
+    createdEventIds?: readonly string[]
+  ): TagPlanRevision | null {
+    return this.tagPlanRepo.markRevisionDecided(id, status, decidedAt, createdEventIds)
+  }
+
+  // ==================== Chief of Staff Memory Provenance & Briefing Runs ====================
+
+  insertMemoryEntryMeta(entry: MemoryEntryMeta): MemoryEntryMeta {
+    return this.memoryMetaRepo.insert(entry)
+  }
+  getMemoryEntryMeta(id: string): MemoryEntryMeta | null {
+    return this.memoryMetaRepo.get(id)
+  }
+  listMemoryEntriesMeta(
+    filter?: Parameters<MemoryMetaRepository['list']>[0]
+  ): MemoryEntryMeta[] {
+    return this.memoryMetaRepo.list(filter)
+  }
+  findActiveMemoryByTitle(
+    bucket: 'user' | 'memory',
+    title: string,
+    nowMs: number
+  ): MemoryEntryMeta | null {
+    return this.memoryMetaRepo.findActiveByTitle(bucket, title, nowMs)
+  }
+  updateMemoryEntryMeta(
+    id: string,
+    patch: Parameters<MemoryMetaRepository['update']>[1]
+  ): MemoryEntryMeta | null {
+    return this.memoryMetaRepo.update(id, patch)
+  }
+  countPendingMemoryReviews(): number {
+    return this.memoryMetaRepo.countPendingReview()
+  }
+  recordCosBriefingRun(
+    input: Parameters<MemoryMetaRepository['recordCosBriefingRun']>[0]
+  ): void {
+    this.memoryMetaRepo.recordCosBriefingRun(input)
+  }
+  getLastDeliveredCosRun(kind?: string): { id: string; createdAt: number; fingerprint: string } | null {
+    return this.memoryMetaRepo.getLastDeliveredCosRun(kind)
   }
 
   // ==================== Calendar Event Automation & Local Calendar Cache ====================

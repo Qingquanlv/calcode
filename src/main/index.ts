@@ -31,6 +31,7 @@ import { BoardOrchestrator } from './services/board-orchestrator'
 import { CalendarSessionScheduler } from './services/calendar-session-scheduler'
 import { createChatStreamSender } from './services/chat-stream-sender'
 import { ChatAttachmentStore } from './services/chat-attachment-store'
+import { ChiefOfStaffService } from './services/chief-of-staff-service'
 import { createDeterministicTriggerDispatcher } from './services/deterministic-trigger-dispatcher'
 import { DetachedCliRunner } from './services/detached-cli-runner'
 import { GithubAutomationService } from './services/github-automation-service'
@@ -471,7 +472,7 @@ app.whenReady().then(async () => {
   })
   orchestrator.setAnalyticsService(analyticsService)
 
-  const sharedMemoryStore = new MemoryStore(join(app.getPath('userData'), 'memory'))
+  const sharedMemoryStore = new MemoryStore(join(app.getPath('userData'), 'memory'), cache)
   cache.cleanupOrphanEphemeralThreads()
   const chatAttachmentStore = new ChatAttachmentStore(join(app.getPath('userData'), 'chat-attachments'))
   try {
@@ -504,6 +505,7 @@ app.whenReady().then(async () => {
     getDashboardSnapshot: (input) => analyticsService.getDashboardSnapshot(input),
     listTriageQueue: () => triageQueueService?.listQueue() ?? [],
     onProgress: streams.progress,
+    onState: (thread, state) => send('onTaskChatState', thread, state),
     onChatUpdated: () => send('onTaskChatUpdated'),
     onAutomationSaved: calendarMutated,
     onReplyCompleted: payload => {
@@ -739,6 +741,11 @@ app.whenReady().then(async () => {
         : undefined
   })
 
+  const chiefOfStaffService = new ChiefOfStaffService({
+    cache,
+    listTriageItems: () => triageQueueService?.listQueue() ?? []
+  })
+
   if (isDesktopAppInstalled('antigravity')) {
     provisionProjectAntigravitySidecars(cache.listProjects())
   }
@@ -786,6 +793,7 @@ app.whenReady().then(async () => {
     taskDeliveryVerifier,
     outboxService,
     triageQueueService,
+    chiefOfStaffService,
     speechService,
     attachmentStore: chatAttachmentStore,
     remoteAccessService,

@@ -7,6 +7,7 @@ import type { AutomationOutboxService } from '../services/automation-outbox-serv
 import type { BoardOrchestrator } from '../services/board-orchestrator'
 import type { CalendarSessionScheduler } from '../services/calendar-session-scheduler'
 import type { ChatAttachmentStore } from '../services/chat-attachment-store'
+import type { ChiefOfStaffService } from '../services/chief-of-staff-service'
 import type { GithubAutomationService } from '../services/github-automation-service'
 import type { RemoteAccessService } from '../services/remote-access-service'
 import type { SessionChatService } from '../services/session-chat-service'
@@ -33,6 +34,7 @@ export interface RegisterIpcDeps {
   taskDeliveryVerifier?: TaskDeliveryVerifier
   outboxService?: AutomationOutboxService
   triageQueueService?: TriageQueueService
+  chiefOfStaffService?: ChiefOfStaffService
   speechService?: SpeechService
   attachmentStore?: ChatAttachmentStore
   remoteAccessService?: RemoteAccessService

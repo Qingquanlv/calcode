@@ -2,7 +2,7 @@ import { memo, useEffect, useState, useSyncExternalStore } from 'react'
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../../shared/i18n'
 import { WorkspaceSearch } from './WorkspaceSearch'
 import { useToolbarPopover } from './useToolbarPopover'
-import { AlertTriangle, ArrowUpDown, Check, ChevronDown, RefreshCw, Search, X } from 'lucide-react'
+import { Plus, SlidersHorizontal, AlertTriangle, ArrowUpDown, Check, ChevronDown, RefreshCw, Search, X } from 'lucide-react'
 import { TOOL_LABELS } from '../../../shared/agents'
 import type { BoardSnapshot, SessionStatus, TaskPriority, TaskSourceKind } from '../../../shared/types'
 import { PRIORITY_META, STATUS_META, TASK_SOURCE_META, TOOL_META } from '../utils/ui-tokens'
@@ -31,6 +31,11 @@ const SORT_LABELS: Record<TaskSortBy, string> = {
 }
 
 export interface TopToolbarProps {
+  needsMe?: number
+  attentionOnly?: boolean
+  onToggleAttention?: () => void
+  today?: boolean
+  onNewTask?: ()=>void
   toolFilter: ToolOption[]
   toolCounts: Partial<Record<ToolOption, number>>
   statusCounts: Partial<Record<SessionStatus, number>>
@@ -328,6 +333,7 @@ function SortMenu({
 }
 
 export const TopToolbar = memo(function TopToolbar({
+  needsMe, attentionOnly, onToggleAttention, today, onNewTask,
   toolFilter,
   toolCounts,
   onToolFilterChange,
@@ -355,6 +361,7 @@ export const TopToolbar = memo(function TopToolbar({
   onRefreshSessions
 }: TopToolbarProps) {
   useSyncExternalStore(subscribeLanguage, getLanguagePreference, getLanguagePreference)
+  const [advanced,setAdvanced] = useState(false)
   const syncTime = lastSyncedAt ? t('刷新于 {0}', new Date(lastSyncedAt).toLocaleTimeString(getLocale(), { hour12: false })) : t('尚未刷新')
   const warning = warnings.map(({ tool, reason }) => reason === 'missing'
     ? t('未找到 {0} 的本地会话数据', TOOL_LABELS[tool])
@@ -375,7 +382,7 @@ export const TopToolbar = memo(function TopToolbar({
   return (
     <header className="@container shrink-0 bg-white border-b border-[#EBEDF0]">
       <div className="min-h-12 py-2 px-3 flex flex-wrap items-center gap-x-3 @max-[800px]:gap-x-2 gap-y-1.5 select-none">
-        <h1 className="text-[15px] font-semibold tracking-tight shrink-0">{t('任务')}</h1>
+        <h1 className="text-[15px] font-semibold tracking-tight shrink-0">{today?t('今日任务'):t('任务')}</h1>
         {onSearchQueryChange && (
           <WorkspaceSearch
             className="flex-1 min-w-[136px] max-w-[220px]"
@@ -385,8 +392,22 @@ export const TopToolbar = memo(function TopToolbar({
             onChange={onSearchQueryChange}
           />
         )}
+        {onNewTask && <div className="flex items-center rounded-md bg-[#F1F3F6] p-0.5 text-xs text-text-secondary">
+          {([
+            [t('全部'),[...ALL_STATUS_VALUES]],
+            [t('需要我'),['questioning','error','answered']],
+            [t('执行中'),['answering']],
+            [t('有风险'),['error']]
+          ] as [string,SessionStatus[]][]).map(([name,values],i)=>
+            <button type="button" key={name} aria-pressed={i === 1 && onToggleAttention ? attentionOnly : !attentionOnly && statusFilter.length===values.length && values.every(s=>statusFilter.includes(s))}
+              className="cursor-pointer rounded px-2 py-1 hover:text-primary aria-pressed:bg-white aria-pressed:text-text-primary aria-pressed:font-medium aria-pressed:shadow-xs"
+              onClick={i === 1 && onToggleAttention ? onToggleAttention : ()=>onStatusFilterChange(values)}>{name}{i===1 ? ` ${needsMe}` : ''}</button>)}
+        </div>}
         <div className="flex flex-wrap items-center max-w-full ml-auto gap-0.5 @max-[800px]:gap-0 whitespace-nowrap @max-[620px]:w-full">
-          <FilterMenu
+          {onNewTask && <button type="button" aria-expanded={advanced} onClick={()=>setAdvanced(v=>!v)}
+            className="text-xs text-text-secondary hover:text-primary aria-expanded:text-primary cursor-pointer px-2 py-1">
+            <SlidersHorizontal size={14} className="inline mr-1"/>{t('筛选')}</button>}
+          {(!onNewTask || advanced) && <FilterMenu
             name={t('状态')}
             allLabel={t('全部状态')}
             values={ALL_STATUS_VALUES}
@@ -394,7 +415,7 @@ export const TopToolbar = memo(function TopToolbar({
             counts={statusCounts}
             meta={STATUS_META}
             onChange={onStatusFilterChange}
-          />
+          />}
           {showTagFilter && onTagFilterChange && (
             <TagFilterMenu
               options={tagOptions}
@@ -404,6 +425,7 @@ export const TopToolbar = memo(function TopToolbar({
             />
           )}
 
+          {(!onNewTask || advanced) && <>
           {onSourceFilterChange && (
             <FilterMenu
               name={t('来源')}
@@ -418,6 +440,7 @@ export const TopToolbar = memo(function TopToolbar({
           <FilterMenu name={t('优先级')} allLabel={t('全部优先级')} values={ALL_PRIORITY_VALUES} selected={priorityFilter} counts={priorityCounts} meta={PRIORITY_META} onChange={onPriorityFilterChange} />
           <FilterMenu name={t('工具')} allLabel={t('全部工具')} values={ALL_TOOL_VALUES} selected={toolFilter} counts={toolCounts} meta={toolOptions} onChange={onToolFilterChange} />
           {onSortByChange && <SortMenu value={sortBy} onChange={onSortByChange} />}
+          </>}
           {hasActiveFilters && (
             <button type="button" title={t('清除筛选条件')} aria-label={t('清除筛选条件')} onClick={onResetFilters}
               className="size-7 shrink-0 grid place-items-center rounded-md text-text-secondary hover:bg-canvas hover:text-primary cursor-pointer">
@@ -433,8 +456,10 @@ export const TopToolbar = memo(function TopToolbar({
             className="h-7 px-2 inline-flex items-center gap-1.5 text-text-secondary hover:bg-canvas hover:text-text-primary text-xs font-medium rounded-md cursor-pointer disabled:opacity-60"
           >
             <RefreshCw className={`size-3.5 ${isRefreshing ? 'animate-spin' : ''}`} />
-            <span className="@max-[800px]:sr-only">{isRefreshing ? t('刷新中…') : t('刷新会话')}</span>
+            <span className={onNewTask?"sr-only":"@max-[800px]:sr-only"}>{isRefreshing ? t('刷新中…') : t('刷新会话')}</span>
           </button>
+          {onNewTask && <button type="button" className="flex gap-1 items-center ml-1 rounded-md py-1.5 px-2.5 bg-primary text-white text-xs cursor-pointer"
+            onClick={onNewTask}><Plus size={14}/>{t('新建')}</button>}
         </div>
       </div>
       {warning && (

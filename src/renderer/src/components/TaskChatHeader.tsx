@@ -1,19 +1,45 @@
+import { useEffect, useState } from 'react'
 import { CheckCircle2, Loader2, Sparkles, XCircle } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import { CHAT_SKILLS, displaySlash } from '../../../shared/chat-commands'
+import type { DeterministicBriefing } from '../../../shared/types'
 import { isLlmConfigError } from '../utils/ui-tokens'
 import { MarkdownContent, STREAMDOWN_CLASS_NAME } from './MarkdownRenderer'
 import { STARTER_PROMPTS } from './TaskChatMessageList'
+import { useChatState } from '../stores/chat-state'
 
 interface TaskChatEmptyStateProps {
+  tagChat?: boolean
   sending: boolean
   onSelectStarter: (text: string) => void
 }
 
 export function TaskChatEmptyState({
+  tagChat,
   sending,
   onSelectStarter
-}: TaskChatEmptyStateProps) {
+ }: TaskChatEmptyStateProps) {
+  const [briefing, setBriefing] = useState<DeterministicBriefing | null>(null)
+  useEffect(() => {
+    if (tagChat) return
+    let active = true
+    void window.api
+      ?.getChiefOfStaffBriefing?.({ kind: 'morning' })
+      .then((res) => {
+        if (active && res) setBriefing(res)
+      })
+      .catch(() => {
+        // Optional deterministic briefing card
+      })
+    return () => {
+      active = false
+    }
+  }, [tagChat])
+  const starters: typeof STARTER_PROMPTS = tagChat ? [
+    { skill:'breakdown', text:t('根据本标签目标和验收标准生成拆解草案') },
+    { skill:'summary', text:t('核对本标签各任务的交付证据和未完成项') },
+    { skill:'planning', text:t('按集中验收时段倒排本标签任务，先给出建议') }
+  ] : STARTER_PROMPTS
   return (
     <div className="chat-starters pt-6 px-1 text-center space-y-3">
       <div className="w-9 h-9 mx-auto rounded-xl bg-[#F0F4FF] text-[#245BDB] flex items-center justify-center">
@@ -21,19 +47,36 @@ export function TaskChatEmptyState({
       </div>
       <div className="space-y-1">
         <div className="text-[14px] font-semibold text-[#1F2329]">
-          {t('主会话 · 参谋长助理')}
+          {tagChat ? t('标签主会话') : t('主会话 · 参谋长助理')}
         </div>
         <div className="text-[12px] text-[#8F959E]">
-          {t('模型按需调用本地工具与 Agent Skills，也可在输入框敲')} <code className="px-1 py-0.5 rounded bg-[#EAECEF] text-[#1F2329] font-mono">/</code> {t('手动指定')}
+          {tagChat ? t('本标签的目标、验收标准、任务进度和共享文件名会随消息提供给模型。') : <>{t('模型按需调用本地工具与 Agent Skills，也可在输入框敲')} <code className="px-1 py-0.5 rounded bg-[#EAECEF] text-[#1F2329] font-mono">/</code> {t('手动指定')}</>}
         </div>
       </div>
+      {!tagChat && briefing && (
+        <div className="text-left rounded-xl border border-[#DCE3F1] bg-[#FAFBFD] p-3 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#1F2329]">{t('幕僚长今日简报')}</span>
+            <span className="text-[11px] text-[#646A73] tabular-nums">
+              {t('待处理 {0} · 并发 {1} · 候选记忆 {2}', briefing.metrics.waitingCount, briefing.metrics.activeConcurrency, briefing.metrics.pendingMemories)}
+            </span>
+          </div>
+          <p className="text-[11.5px] text-[#4E5969]">{briefing.headline}</p>
+          {briefing.topActions.slice(0, 3).map((act) => (
+            <div key={act.targetKey} className="text-[11px] text-[#1F2329] flex items-center justify-between gap-2 bg-white rounded-md border border-[#EAEEF5] px-2 py-1">
+              <span className="truncate font-medium">{act.title}</span>
+              <span className="shrink-0 text-[#245BDB]">{act.reason}</span>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="space-y-1.5 text-left">
-        {STARTER_PROMPTS.map((item) => (
+        {starters.map((item) => (
           <button
             key={item.skill}
             type="button"
             disabled={sending}
-            onClick={() => onSelectStarter(item.text)}
+            onClick={() => onSelectStarter(tagChat ? `${CHAT_SKILLS[item.skill].slash} ${item.text}` : item.text)}
             className="w-full text-left text-[13px] text-[#4E5969] hover:text-[#245BDB] bg-white hover:bg-[#F0F4FF] border border-[#EBEDF0] hover:border-[#C9DCFF] rounded-lg px-3 py-2 transition-colors cursor-pointer disabled:opacity-50 space-y-1"
           >
             <div className="inline-flex items-center gap-1 text-[11px] font-mono font-medium text-[#245BDB] bg-[#EBF2FF] px-1.5 py-0.5 rounded">
@@ -104,6 +147,7 @@ export function TaskChatHistoryControls({
 }
 
 interface TaskChatLiveStatusProps {
+  threadId?: string
   sending: boolean
   streamingText: string
   liveStage: 'compacting' | 'reading' | null
@@ -115,6 +159,7 @@ interface TaskChatLiveStatusProps {
 }
 
 export function TaskChatLiveStatus({
+  threadId,
   sending,
   streamingText,
   liveStage,
@@ -124,6 +169,7 @@ export function TaskChatLiveStatus({
   error,
   onOpenSettings
 }: TaskChatLiveStatusProps) {
+  const chatState = useChatState(threadId)
   return (
     <>
       {sending && streamingText && (
@@ -139,13 +185,16 @@ export function TaskChatLiveStatus({
           <div className="flex items-center gap-2 text-[#646A73]">
             <Loader2 className="w-3.5 h-3.5 animate-spin text-[#245BDB] shrink-0" />
             <span className="truncate">
-              {liveStage === 'compacting' ? t('正在总结较早的对话…')
+              {chatState === 'queued' ? t('已排队，等待上一轮处理完成…')
+                : chatState === 'compacting' || (liveStage === 'compacting' && chatState === 'idle') ? t('正在总结较早的对话…')
                 : liveStage === 'reading' ? t('正在读取本地会话…')
                 : <>
                   {liveSkill && t('「{0}」', t(CHAT_SKILLS[liveSkill].label))}
-                  {liveSteps.length > 0
-                    ? t('正在通过本地工具查询与执行...')
-                    : t('正在请求 {0} 规划工具调用...', apiModel || 'API')}
+                  {streamingText
+                    ? t('正在生成回复…')
+                    : liveSteps.some(step => step.status === 'running')
+                      ? t('正在通过本地工具查询与执行...')
+                      : t('正在请求 {0} 规划工具调用...', apiModel || 'API')}
                 </>}
             </span>
           </div>
@@ -160,7 +209,7 @@ export function TaskChatLiveStatus({
                   ) : (
                     <XCircle className="w-3.5 h-3.5 text-[#E53935] shrink-0" />
                   )}
-                  <span className="truncate">{step.label}</span>
+                  <span className="truncate" title={step.label}>{step.label}</span>
                 </div>
               ))}
             </div>

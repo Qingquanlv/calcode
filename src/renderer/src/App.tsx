@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
+import { ALL_REVIEWS, AttentionChips, useWorkbench } from './components/Workbench'
+import { CalendarDays, AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../shared/i18n'
 import type {
   AppSettings,
@@ -116,9 +117,11 @@ export function App() {
     }
     return 'tasks'
   })
+  const workspaceSection = useRef<'tasks'|'calendar'>('tasks')
+  if (activeSection === 'calendar' || activeSection === 'tasks') workspaceSection.current = activeSection
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === 'true'
+      return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) !== 'false'
     } catch {
       return false
     }
@@ -147,6 +150,7 @@ export function App() {
     () => computeCalendarRange(calendarAnchor, calendarPeriod),
     [calendarAnchor, calendarPeriod, locale]
   )
+  const [createOnOpen,setCreateOnOpen] = useState(false)
   const [calendarSlot, setCalendarSlot] = useState<HTMLDivElement | null>(null)
   const center = useRef<HTMLDivElement>(null)
   const ganttViewport = useRef<GanttViewport | null>(null)
@@ -201,6 +205,7 @@ export function App() {
 
   const toolFilter = useBoardStore((s) => s.toolFilter)
   const statusFilter = useBoardStore((s) => s.statusFilter)
+  const [attentionOnly, setAttentionOnly] = useState(false)
   const priorityFilter = useBoardStore((s) => s.priorityFilter)
   const sourceFilter = useBoardStore((s) => s.sourceFilter)
   const tagFilter = useBoardStore((s) => s.tagFilter)
@@ -211,7 +216,10 @@ export function App() {
   const applyBoardSnapshot = useBoardStore((s) => s.applySnapshot)
 
   const setToolFilter = useCallback((tools: ToolOption[]) => setBoardFilters({ toolFilter: tools }), [setBoardFilters])
-  const setStatusFilter = useCallback((statuses: SessionStatus[]) => setBoardFilters({ statusFilter: statuses }), [setBoardFilters])
+  const setStatusFilter = useCallback((statuses: SessionStatus[]) => {
+    setAttentionOnly(false)
+    setBoardFilters({ statusFilter: statuses })
+  }, [setBoardFilters])
   const setPriorityFilter = useCallback((priorities: TaskPriority[]) => setBoardFilters({ priorityFilter: priorities }), [setBoardFilters])
   const setSourceFilter = useCallback((sources: TaskSourceKind[]) => setBoardFilters({ sourceFilter: sources }), [setBoardFilters])
   const setTagFilter = useCallback((tags: string[]) => setBoardFilters({ tagFilter: tags }), [setBoardFilters])
@@ -312,6 +320,7 @@ export function App() {
 
   const applySnapshot = useCallback((snapshot: BoardSnapshot) => {
     applyBoardSnapshot(snapshot)
+    if (dashboardTarget.current || calendarJumpTarget.current || calendarSessionTarget.current) setAttentionOnly(false)
     const target = dashboardTarget.current
     if (target) {
       dashboardTarget.current = null
@@ -438,6 +447,7 @@ export function App() {
     [rows, toolFilter, statusFilter, priorityFilter, sourceFilter, taskSearchQuery, tagFilter]
   )
   const clearFilters = useCallback(() => {
+    setAttentionOnly(false)
     setBoardFilters({
       toolFilter: [...ALL_TOOL_VALUES],
       statusFilter: [...ALL_STATUS_VALUES],
@@ -469,7 +479,26 @@ export function App() {
       ? effectiveActiveTaskTabId
       : null
 
-  const isMainChatActive = isAssistantOpen && effectiveActiveTaskTabId === 'main'
+  const workbench = useWorkbench(boardRevision, calendarRefreshTick, triageItems, rows, minuteNowMs, showToast,
+    useCallback(() => {
+      setActiveTaskTabId('main')
+      setAssistantOpen(true)
+    }, [setActiveTaskTabId]))
+  const shownRows = useMemo(() => attentionOnly
+    ? filteredRows.filter(row => workbench.byRow.has(row.rowId))
+    : filteredRows, [attentionOnly, filteredRows, workbench.byRow])
+  const toggleAttention = useCallback(() => {
+    setBoardFilters({ statusFilter: [...ALL_STATUS_VALUES] })
+    setAttentionOnly(!attentionOnly)
+    if (!attentionOnly) workbench.open('review', ALL_REVIEWS)
+  }, [attentionOnly, setBoardFilters, workbench.open])
+  const openReviewWindow = useCallback((id: string, entry?: string) => {
+    workbench.open('review', id, entry)
+  }, [workbench.open])
+  useEffect(() => {
+    if (chatDraftInjection) workbench.open('main')
+  }, [chatDraftInjection, workbench.open])
+  const isMainChatActive = workbench.panel === 'main' && isAssistantOpen && effectiveActiveTaskTabId === 'main'
 
   // Keep attached row snapshots fresh whenever the board reloads, without dropping chips across date/page switches
   const resolvedAttachedChatRows = useMemo(() => {
@@ -495,10 +524,10 @@ export function App() {
         return
       }
       if (options?.openMainChat) {
-        setAssistantOpen(true)
+        workbench.open('main')
       }
     },
-    [setAssistantOpen, showToast, storeAttachRow]
+    [workbench.open, showToast, storeAttachRow]
   )
 
   const handleAttachEventToChat = useCallback(
@@ -509,10 +538,10 @@ export function App() {
         return
       }
       if (options?.openMainChat) {
-        setAssistantOpen(true)
+        workbench.open('main')
       }
     },
-    [setAssistantOpen, showToast, storeAttachEvent]
+    [workbench.open, showToast, storeAttachEvent]
   )
 
   const refreshTriageQueue = useCallback(() => {
@@ -765,10 +794,9 @@ export function App() {
         setPeriod('day')
         setAnchorDate(targetMs)
       }
-      handleSelectSection('tasks')
       invalidateBoard()
     },
-    [handleSelectRow, handleSelectSection, invalidateBoard]
+    [handleSelectRow, invalidateBoard]
   )
 
   const handleCalendarMutated = useCallback(() => {
@@ -936,15 +964,13 @@ export function App() {
   const handleOpenBindModalAdd = useCallback((row: GanttRow) => handleOpenBindModal(row, 'add'), [handleOpenBindModal])
 
   const handleOpenMainChatFromAutomation = () => {
-    setActiveTaskTabId('main')
-    setAssistantOpen(true)
+    workbench.open('main')
   }
 
   const handleOpenTriageInboxFromAutomation = useCallback(() => {
     refreshTriageQueue()
-    setActiveTaskTabId('main')
-    setAssistantOpen(true)
-  }, [refreshTriageQueue])
+    workbench.open('review')
+  }, [refreshTriageQueue,workbench.open])
 
   return (
     <div className="h-full w-full flex flex-col bg-[#F5F6F7] text-[#1F2329] overflow-hidden">
@@ -952,9 +978,20 @@ export function App() {
       <div
         inert={isAppModalOpen}
         aria-hidden={isAppModalOpen || undefined}
-        className="h-[40px] shrink-0 bg-[#F5F6F7] flex items-center justify-between pl-[max(18px,env(titlebar-area-x,0px))] pr-3 drag-region select-none"
+        className="h-[52px] shrink-0 bg-[#F5F7FA] border-b border-[#E1E4EA] flex items-center justify-between pl-[max(18px,env(titlebar-area-x,0px))] pr-3 drag-region select-none"
       >
-        <span className="text-[14px] font-bold tracking-tight text-[#1F2329]">CalCode</span>
+        <div className="flex items-center gap-2">
+          <CalendarDays size={23} className="bg-[#245BDB] rounded-md p-1 text-white" />
+          <span className="text-[14px] font-bold tracking-tight">CalCode</span>
+          <nav className="no-drag ml-2 inline-flex rounded-lg p-0.5 bg-[#E8EBF1] text-xs">
+            {(['calendar', 'tasks'] as const).map(id =>
+              <button type="button" key={id} data-nav-section={id} aria-pressed={activeSection===id}
+                onClick={() => handleSidebarSelect(id)}
+                className="cursor-pointer rounded-md px-3 py-1 text-[#646A73] aria-pressed:bg-white aria-pressed:text-[#1F2329] aria-pressed:font-semibold aria-pressed:shadow-xs">
+                {id === 'calendar' ? t('日历') : t('甘特图')}
+              </button>)}
+          </nav>
+        </div>
 
         {/* Right-side panel toggle button */}
         <div className="flex items-center gap-1 no-drag">
@@ -965,20 +1002,20 @@ export function App() {
             title={
               isAssistantOpen
                 ? t('收起右侧助手栏')
-                : triageItems.length > 0
-                  ? t('展开右侧助手栏（{0} 项待决策）', triageItems.length)
+                : workbench.count > 0
+                  ? t('展开右侧助手栏（{0} 项待决策）', workbench.count)
                   : t('展开右侧助手栏')
             }
             className={`h-7 rounded-lg flex items-center justify-center gap-1.5 transition-colors cursor-pointer border ${
               isAssistantOpen
-                ? 'w-7 bg-white text-[#1F2329] border-[#DEE0E3] shadow-2xs hover:bg-[#FAFBFD]'
+                ? 'px-2.5 text-xs text-primary border-transparent hover:bg-[#EAECEF]'
                 : 'px-2.5 text-xs font-medium whitespace-nowrap bg-transparent text-[#646A73] border-transparent hover:bg-[#EAECEF] hover:text-[#1F2329]'
             }`}
           >
-            {isAssistantOpen ? <PanelRightClose className="w-4 h-4" /> : t('打开会话')}
-            {!isAssistantOpen && triageItems.length > 0 && (
+            {isAssistantOpen ? <><PanelRightClose className="w-4 h-4" />{workbench.panel==='review' ? t('收起清单') : t('收起会话')}</> : t('打开会话')}
+            {!isAssistantOpen && workbench.count > 0 && (
               <span aria-hidden="true" className="min-w-[15px] h-[15px] px-1 rounded-full bg-[#245BDB] text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums shadow-xs">
-                {triageItems.length > 9 ? '9+' : triageItems.length}
+                {workbench.count > 9 ? '9+' : workbench.count}
               </span>
             )}
           </button>
@@ -992,12 +1029,13 @@ export function App() {
         className="flex-1 flex min-h-0 min-w-0 overflow-hidden"
       >
         <AppSidebar
+          workspaceSection={workspaceSection.current}
           activeSection={activeSection}
           onSelectSection={handleSidebarSelect}
           calendarSlot={showMonth ? setCalendarSlot : undefined}
           collapsed={isCollapsed}
           onToggleCollapse={autoCollapse ? handleToggleCompactLabels : handleToggleSidebar}
-          needsHumanCount={triageItems.length}
+          needsHumanCount={workbench.count}
           automationActionCount={automationActionCount}
           onOpenSettings={handleOpenSettings}
         />
@@ -1006,6 +1044,10 @@ export function App() {
           <div ref={center} className="flex-1 flex min-w-0 h-full overflow-hidden">
             {activeSection === 'calendar' ? (
               <CalendarView
+                reviewWindows={workbench.agenda.windows}
+                onReviewWindow={openReviewWindow}
+                createOnOpen={createOnOpen}
+                onCreateOpened={()=>setCreateOnOpen(false)}
                 sidebar={showMonth ? calendarSlot : null}
                 anchorMs={calendarAnchor}
                 onNavigate={handleCalendarNavigation}
@@ -1052,6 +1094,11 @@ export function App() {
             ) : (
               <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-white rounded-tl-xl border-t border-l border-[#E2E4E8]">
                 <TopToolbar
+                  needsMe={workbench.count}
+                  attentionOnly={attentionOnly}
+                  onToggleAttention={toggleAttention}
+                  today={new Date(anchorDate).toDateString() === new Date(nowMs).toDateString()}
+                  onNewTask={()=>{setCreateOnOpen(true);handleOpenCalendarFromGantt()}}
                   toolCounts={toolCounts}
                   statusCounts={statusCounts}
                   priorityCounts={priorityCounts}
@@ -1079,7 +1126,16 @@ export function App() {
                   onRefreshSessions={handleRefreshSessions}
                 />
 
+                {attentionOnly && workbench.index.standalone.length > 0 && (
+                  <div className="flex items-center shrink-0 px-3 py-2 gap-2 bg-white border-b border-[#E1E4EA]">
+                    <span className="text-xs shrink-0 font-medium text-text-secondary">{t('需要我')}</span>
+                    <AttentionChips entries={workbench.index.standalone} work={workbench} />
+                  </div>
+                )}
                 <GanttBoard
+                  attentionOnly={attentionOnly}
+                  workbench={workbench}
+                  onWorkEvent={handleOpenCalendarDateFromTriage}
                   lastViewport={ganttViewport}
                   sidebar={showMonth ? calendarSlot : null}
                   refreshTick={calendarRefreshTick}
@@ -1089,7 +1145,7 @@ export function App() {
                   onShowAll={clearFilters}
                   onOpenCalendar={handleOpenCalendarFromGantt}
                   onJumpToCalendar={handleJumpToCalendarFromGantt}
-                  rows={filteredRows}
+                  rows={shownRows}
                   sortBy={taskSortBy}
                   scale={scale}
                   onScaleChange={handleScaleChange}
@@ -1119,6 +1175,9 @@ export function App() {
 
           {/* Keep conversations mounted while the panel is collapsed. */}
           <TaskRightPanel
+            workbench={workbench}
+            onDeepDive={handleSendDraftToMainChat}
+            onOpenWorkCalendar={() => handleSidebarSelect('calendar')}
             chatGuide={guide.chat}
             visible={isAssistantOpen}
             activeSection={activeSection}

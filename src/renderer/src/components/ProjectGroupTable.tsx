@@ -1,5 +1,6 @@
+import type { Workbench } from './Workbench'
 import { ganttWindow, layoutGanttGroups, type GanttWindow } from '../utils/gantt-window'
-import { useId } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { t } from '../../../shared/i18n'
 import {
   AtSign,
@@ -9,14 +10,18 @@ import {
   ChevronRight,
   ChevronsLeft,
   ChevronsRight,
+  ExternalLink,
   Folder,
+  FolderOpen,
   Link2,
   Loader2,
   MessageSquareText,
   Tag
 } from 'lucide-react'
 import { isTaskPriority, resolveTaskSourceKind, type GanttRow } from '../../../shared/types'
-import { ExternalOpenSplitButton, type ExternalOpenMode } from './ExternalOpenSplitButton'
+import { deriveTagRollupStatus, type TagRollupStatus } from '../../../shared/workbench'
+import { type ExternalOpenMode } from './ExternalOpenSplitButton'
+import { ProviderBrandIcon, toolToBrandPreset } from './ProviderBrandIcon'
 import { TaskStatusBadge } from './TaskMetaBadges'
 import { useTaskRowClick } from './useTaskRowClick'
 import { resolveRowCompletionControl } from '../utils/gantt-completion'
@@ -32,6 +37,7 @@ import {
 } from '../utils/ui-tokens'
 
 const TIME_COLUMNS_MIN_WIDTH = 520
+export const COLLAPSED_LEFT_WIDTH = 46
 
 export interface ProjectTableHeaderProps {
   width: number
@@ -51,7 +57,7 @@ export function ProjectTableHeader({
   if (isCollapsed) {
     return (
       <div
-        style={{ width: 38, height: BOARD_HEADER_HEIGHT }}
+        style={{ width: COLLAPSED_LEFT_WIDTH, height: BOARD_HEADER_HEIGHT }}
         className="shrink-0 bg-white border-b border-[#DEE0E3] flex items-center justify-center"
       >
         <button
@@ -84,9 +90,9 @@ export function ProjectTableHeader({
             className="inline-flex items-center gap-1 hover:text-[#245BDB] cursor-pointer"
           >
             {allCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            {t('任务')}
+            {t('任务树')}
           </button>
-        ) : <span>{t('任务')}</span>}
+        ) : <span>{t('任务树')}</span>}
         <button
           type="button"
           onClick={onToggleCollapse}
@@ -111,6 +117,7 @@ export function ProjectTableHeader({
 }
 
 export interface ProjectGroupTableProps {
+  workbench?: Workbench
   groups: ProjectGroup[]
   rowWindow?: GanttWindow
   width: number
@@ -196,48 +203,144 @@ export function CompletionButton({ row, pendingCompletionId, onToggleCompletion 
   )
 }
 
-export function GroupHeader({ group, collapsed, onToggle }: {
+export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMenu }: {
+  workbench?: Workbench
   group: ProjectGroup
   collapsed: boolean
   onToggle: (key: string) => void
+  onContextMenu?: (e: React.MouseEvent) => void
 }) {
   const isTagGroup = group.groupKind === 'tag' || group.groupKey.startsWith('task:')
   const Icon = isTagGroup ? Tag : Folder
+  const tagId = isTagGroup && group.rows[0]?.tagId
+  const progress = tagId ? workbench?.index.tagProgress.get(tagId) : undefined
+  const completed = progress?.completed ?? group.completedCount ?? 0
+  const total = progress?.total ?? group.rows.length
+  const count = !group.isUnassigned && completed > 0
+    ? t('{0}/{1} 完成', completed, total)
+    : t('{0} 项', total)
+  const withChat = Boolean(workbench && tagId)
+  const waiting = tagId ? workbench?.index.byTag.get(tagId) : undefined
+  const tagRecord = tagId ? workbench?.snapshot.tags.find((item) => item.id === tagId) : undefined
+  const rollupBadge = (() => {
+    if (!withChat) return null
+    const childTasks = group.rows.map((r) => ({
+      status: r.status === 'answering' ? 'running' : r.status === 'error' ? 'failed' : r.status,
+      runState:
+        r.completion || r.status === 'completed'
+          ? 'completed'
+          : r.status === 'answering'
+            ? 'running'
+            : r.status === 'questioning'
+              ? 'waiting_human'
+              : r.status === 'error'
+                ? 'failed'
+                : undefined,
+      closedAt: r.completion ? 1 : null
+    }))
+    const rollup: TagRollupStatus = deriveTagRollupStatus(
+      tagRecord ?? {},
+      childTasks,
+      waiting ?? []
+    )
+    const waitingCount = waiting?.length ?? 0
+    const waitingTitle = waiting?.map((entry) => entry.title).join('\n')
+    switch (rollup) {
+      case 'closed':
+        return (
+          <span data-tag-rollup-status="closed" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-[#646A73]">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-[#8F959E]" />
+            {t('已收口')}
+          </span>
+        )
+      case 'plan_pending':
+        return (
+          <span data-tag-rollup-status="plan_pending" title={waitingTitle} className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-amber-700">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
+            {t('草案待确认')}
+          </span>
+        )
+      case 'waiting_reply':
+      case 'waiting_review':
+        return (
+          <span data-tag-rollup-status={rollup} title={waitingTitle} className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-amber-700">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
+            {waitingCount > 0 ? t('{0} 项待处理', waitingCount) : rollup === 'waiting_reply' ? t('待答复') : t('待验收')}
+          </span>
+        )
+      case 'error':
+        return (
+          <span data-tag-rollup-status="error" title={waitingTitle} className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-red-700">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-red-500" />
+            {waitingCount > 0 ? t('{0} 项待处理', waitingCount) : t('已报错')}
+          </span>
+        )
+      case 'ready_to_close':
+        return (
+          <span data-tag-rollup-status="ready_to_close" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-emerald-700">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
+            {t('待整单收口')}
+          </span>
+        )
+      case 'running':
+        return (
+          <span data-tag-rollup-status="running" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-[#245BDB]">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-[#245BDB]" />
+            {count}
+          </span>
+        )
+      default:
+        return (
+          <span data-tag-rollup-status="idle" className="shrink-0 text-[11px] text-text-secondary tabular-nums">
+            {count}
+          </span>
+        )
+    }
+  })()
+
   return (
-    <button
-      type="button"
-      aria-expanded={!collapsed}
-      data-gantt-group-kind={isTagGroup ? 'tag' : 'project'}
-      title={group.projectName}
-      onClick={() => onToggle(group.groupKey)}
+    <div
+      onContextMenu={onContextMenu}
       style={{ height: GROUP_HEADER_HEIGHT }}
-      className="w-full pl-2.5 pr-3 flex items-center gap-1.5 hover:bg-black/5 transition-colors cursor-pointer text-left focus-visible:-outline-offset-2 focus-visible:outline-primary"
+      className="@container/group flex items-center bg-[#F6F8FC] pl-2 pr-2.5 gap-1"
     >
-      {collapsed ? (
-        <ChevronRight className="w-4 h-4 text-[#8F959E] shrink-0" />
-      ) : (
-        <ChevronDown className="w-4 h-4 text-[#8F959E] shrink-0" />
-      )}
-      <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-text-primary">
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        aria-label={collapsed ? t('展开分组') : t('收起分组')}
+        onClick={() => onToggle(group.groupKey)}
+        className="size-5 shrink-0 inline-flex items-center justify-center rounded hover:bg-black/5 text-[#8F959E] cursor-pointer"
+      >
+        {collapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+      </button>
+      <button
+        type="button"
+        data-gantt-group-kind={isTagGroup ? 'tag' : 'project'}
+        title={withChat ? t('点击打开「{0}」主会话（右键更多操作）', group.projectName) : group.projectName}
+        onClick={() => (withChat && tagId ? workbench!.open(`tag:${tagId}`) : onToggle(group.groupKey))}
+        className="min-w-0 flex-1 h-full flex items-center gap-1.5 hover:bg-black/5 rounded px-1 transition-colors cursor-pointer text-left focus-visible:-outline-offset-2 focus-visible:outline-primary"
+      >
         <Icon aria-hidden="true" className="size-4 shrink-0" style={{ color: group.pillStyle.text }} />
-        <span className="truncate">{group.projectName}</span>
-      </span>
-      {group.taskProjectName && (
-        <span title={group.taskProjectName} className="truncate max-w-[40%] border-l border-border pl-2 ml-0.5 text-[11px] text-text-secondary">
-          {group.taskProjectName}
+        <span className="min-w-0 flex-1 truncate text-sm font-semibold leading-[18px] text-text-primary">
+          {workbench && group.isUnassigned ? t('独立任务') : group.projectName}
         </span>
-      )}
-      {group.hint && <span className="text-[11px] text-text-secondary shrink-0">{group.hint}</span>}
-      <span className="ml-auto text-[11px] text-text-secondary tabular-nums shrink-0 whitespace-nowrap">
-        {!group.isUnassigned && group.completedCount && group.completedCount > 0
-          ? t('{0}/{1} 完成', group.completedCount, group.rows.length)
-          : t('{0} 项', group.rows.length)}
-      </span>
-    </button>
+        {group.taskProjectName && (
+          <span title={group.taskProjectName} className="truncate max-w-[30%] text-[11px] text-text-secondary">
+            {group.taskProjectName}
+          </span>
+        )}
+        {rollupBadge ?? (
+          <span className="ml-auto text-[11px] text-text-secondary tabular-nums shrink-0 whitespace-nowrap">
+            {count}
+          </span>
+        )}
+      </button>
+    </div>
   )
 }
 
 export function ProjectGroupTable({
+  workbench,
   groups,
   rowWindow,
   width,
@@ -268,21 +371,259 @@ export function ProjectGroupTable({
     onAttachRowToChat,
     onSelectRow
   })
+  const [contextMenu, setContextMenu] = useState<
+    | { kind: 'row'; x: number; y: number; row: GanttRow }
+    | { kind: 'group'; x: number; y: number; group: ProjectGroup; tagId: string }
+    | null
+  >(null)
+  const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!contextMenu) return
+    const close = () => setContextMenu(null)
+    const onMouseDown = (e: MouseEvent) => {
+      if (menuRef.current?.contains(e.target as Node)) return
+      close()
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close()
+    }
+    document.addEventListener('mousedown', onMouseDown)
+    document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      document.removeEventListener('mousedown', onMouseDown)
+      document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [contextMenu])
+
+  const openRowMenu = (e: React.MouseEvent, row: GanttRow) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setContextMenu({ kind: 'row', x: e.clientX, y: e.clientY, row })
+  }
+
+  const openGroupMenu = (e: React.MouseEvent, group: ProjectGroup, tagId: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setContextMenu({ kind: 'group', x: e.clientX, y: e.clientY, group, tagId })
+  }
+
+  const renderContextMenu = () => {
+    if (!contextMenu) return null
+    const maxX = Math.max(8, (typeof window !== 'undefined' ? window.innerWidth : 1024) - 210)
+    const maxY = Math.max(8, (typeof window !== 'undefined' ? window.innerHeight : 800) - 240)
+    const left = Math.max(8, Math.min(contextMenu.x, maxX))
+    const top = Math.max(8, Math.min(contextMenu.y, maxY))
+    if (contextMenu.kind === 'group') {
+      const { tagId } = contextMenu
+      return (
+        <div
+          ref={menuRef}
+          role="menu"
+          style={{ left, top }}
+          className="fixed z-50 w-[196px] bg-white border border-[#DEE0E3] rounded-xl shadow-xl py-1.5 px-1 text-xs select-none"
+        >
+          {workbench && (
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null)
+                workbench.open(`tag:${tagId}`)
+              }}
+              className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center gap-2 text-[#1F2329] cursor-pointer"
+            >
+              <MessageSquareText className="w-3.5 h-3.5 text-[#646A73]" />
+              <span>{t('打开标签主会话')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null)
+              void window.api.openTagSharedDir(tagId).then((res) => {
+                if (!res.ok) workbench?.toast(res.error || t('无法打开共享目录'), 'error')
+              }).catch((err) => workbench?.toast(String(err), 'error'))
+            }}
+            className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center gap-2 text-[#1F2329] cursor-pointer"
+          >
+            <FolderOpen className="w-3.5 h-3.5 text-[#646A73]" />
+            <span>{t('打开共享目录')}</span>
+          </button>
+        </div>
+      )
+    }
+    const { row } = contextMenu
+    const isLinked = row.tool !== null && row.sessionId !== null
+    const isAttached = Boolean(attachedRowIds?.has(row.rowId))
+    const completion = resolveRowCompletionControl(row)
+    return (
+      <div
+        ref={menuRef}
+        role="menu"
+        style={{ left, top }}
+        className="fixed z-50 w-[196px] bg-white border border-[#DEE0E3] rounded-xl shadow-xl py-1.5 px-1 text-xs select-none"
+      >
+        <button
+          type="button"
+          onClick={() => {
+            setContextMenu(null)
+            onSelectRow(row)
+          }}
+          className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center gap-2 text-[#1F2329] cursor-pointer"
+        >
+          <MessageSquareText className="w-3.5 h-3.5 text-[#646A73]" />
+          <span>{t('打开子会话')}</span>
+        </button>
+        {canOpenNativeSession(row) && (
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null)
+              onOpenNative(row, 'default')
+            }}
+            className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center gap-2 text-[#1F2329] cursor-pointer"
+          >
+            <ExternalLink className="w-3.5 h-3.5 text-[#646A73]" />
+            <span>{t('在外部客户端打开')}</span>
+          </button>
+        )}
+        {!isLinked && (
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null)
+              onOpenBindModal(row)
+            }}
+            className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center gap-2 text-[#1F2329] cursor-pointer"
+          >
+            <Link2 className="w-3.5 h-3.5 text-[#646A73]" />
+            <span>{t('绑定会话')}</span>
+          </button>
+        )}
+        {onAttachRowToChat && (
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null)
+              onAttachRowToChat(row, { openMainChat: true, toggle: true })
+            }}
+            className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center gap-2 text-[#1F2329] cursor-pointer"
+          >
+            <AtSign className="w-3.5 h-3.5 text-[#646A73]" />
+            <span>{isAttached ? t('移出主会话引用') : t('引入到主会话')}</span>
+          </button>
+        )}
+        {onJumpToCalendar && row.plannedBlocks.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setContextMenu(null)
+              onJumpToCalendar(row)
+            }}
+            className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center gap-2 text-[#1F2329] cursor-pointer"
+          >
+            <Calendar className="w-3.5 h-3.5 text-[#646A73]" />
+            <span>{t('在日历中查看')}</span>
+          </button>
+        )}
+        {!completion.disabled && (completion.canCompleteLocally || completion.canReopenLocally) && (
+          <>
+            <div className="my-1 border-t border-[#EBEDF0]" />
+            <button
+              type="button"
+              onClick={() => {
+                setContextMenu(null)
+                onToggleCompletion(row)
+              }}
+              className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center gap-2 text-[#1F2329] cursor-pointer"
+            >
+              <Check className="w-3.5 h-3.5 text-[#646A73]" />
+              <span>{completion.completed ? t('重新打开任务') : t('标记完成')}</span>
+            </button>
+          </>
+        )}
+      </div>
+    )
+  }
 
   if (isCollapsed) {
     return (
       <div
-        style={{ width: 38 }}
-        className="shrink-0 flex flex-col items-center pt-3 pb-6 select-none"
+        style={{ width: COLLAPSED_LEFT_WIDTH }}
+        className="shrink-0 px-1 pt-3 pb-6 select-none"
       >
-        <button
-          type="button"
-          onClick={onToggleExpandPanel}
-          className="px-1.5 py-3 rounded-md bg-white border border-[#DEE0E3] text-[#646A73] hover:text-[#245BDB] hover:border-[#B8C7F0] text-xs shadow-2xs cursor-pointer"
-          style={{ writingMode: 'vertical-rl' }}
-        >
-          {t('展开任务表 ({0})', groups.reduce((acc, g) => acc + g.rows.length, 0))}
-        </button>
+        {visible.before > 0 && <div style={{ height: visible.before }} />}
+        {visible.cards.map(({ group, rows, beforeRows, afterRows }) => {
+          const isGroupCollapsed = group.hasHeader && collapsedProjects.has(group.groupKey)
+          const isTagGroup = group.groupKind === 'tag' || group.groupKey.startsWith('task:')
+          const GroupIcon = isTagGroup ? Tag : Folder
+          const tagId = isTagGroup ? group.rows[0]?.tagId : null
+          return (
+            <div
+              key={group.groupKey}
+              style={{ marginBottom: CARD_GAP_PX, paddingBottom: afterRows }}
+              className="bg-muted border border-[#DEE0E3] rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(31,35,41,0.03)]"
+            >
+              {group.hasHeader && (
+                <button
+                  type="button"
+                  data-collapsed-group={group.groupKey}
+                  title={group.projectName}
+                  aria-label={group.projectName}
+                  onClick={() => (workbench && tagId ? workbench.open(`tag:${tagId}`) : onToggleProject(group.groupKey))}
+                  onContextMenu={tagId ? (e) => openGroupMenu(e, group, tagId) : undefined}
+                  style={{ height: GROUP_HEADER_HEIGHT }}
+                  className="w-full bg-[#F6F8FC] hover:bg-black/5 flex items-center justify-center cursor-pointer transition-colors"
+                >
+                  <GroupIcon aria-hidden="true" className="size-4 shrink-0" style={{ color: group.pillStyle.text }} />
+                </button>
+              )}
+              {beforeRows > 0 && <div style={{ height: beforeRows }} />}
+              {!isGroupCollapsed &&
+                rows.map((row) => {
+                  const isSelected =
+                    selectedRowId === row.rowId ||
+                    (workbench?.panel === 'review' && workbench.selected?.item?.rowId === row.rowId)
+                  const brandPreset = toolToBrandPreset(row.tool)
+                  const toolMeta = row.tool ? TOOL_META[row.tool] : null
+                  return (
+                    <button
+                      key={row.rowId}
+                      type="button"
+                      data-collapsed-row={row.rowId}
+                      title={`${row.taskTitle}${toolMeta ? ` · ${toolMeta.label}` : ''}`}
+                      aria-label={row.taskTitle}
+                      onMouseEnter={() => onHoverRow(row.rowId)}
+                      onMouseLeave={() => onHoverRow(null)}
+                      onClick={(e) => rowClick.handleClick(row, e.detail)}
+                      onDoubleClick={() => rowClick.handleDoubleClick(row)}
+                      onContextMenu={(e) => openRowMenu(e, row)}
+                      style={{ height: TASK_ROW_HEIGHT }}
+                      className={`w-full border-t first:border-t-0 border-[#F0F1F4] flex items-center justify-center transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'bg-[#EDF3FF] shadow-[inset_3px_0_0_#245BDB] text-[#1F2329]'
+                          : hoveredRowId === row.rowId
+                            ? 'bg-[#F7F9FC] text-[#1F2329]'
+                            : 'bg-white text-[#4E5969]'
+                      }`}
+                    >
+                      {brandPreset ? (
+                        <ProviderBrandIcon presetId={brandPreset} className="size-4" />
+                      ) : (
+                        <Calendar aria-hidden="true" className="size-3.5 text-[#8F959E]" />
+                      )}
+                    </button>
+                  )
+                })}
+            </div>
+          )
+        })}
+        {visible.after > 0 && <div style={{ height: visible.after }} />}
+        {renderContextMenu()}
       </div>
     )
   }
@@ -305,7 +646,17 @@ export function ProjectGroupTable({
           >
             {/* Group Header Row */}
             {group.hasHeader && (
-              <GroupHeader group={group} collapsed={isGroupCollapsed} onToggle={onToggleProject} />
+              <GroupHeader
+                workbench={workbench}
+                group={group}
+                collapsed={isGroupCollapsed}
+                onToggle={onToggleProject}
+                onContextMenu={
+                  (group.groupKind === 'tag' || group.groupKey.startsWith('task:')) && group.rows[0]?.tagId
+                    ? (e) => openGroupMenu(e, group, group.rows[0].tagId!)
+                    : undefined
+                }
+              />
             )}
 
             {beforeRows > 0 && <div style={{ height: beforeRows }} />}
@@ -315,7 +666,8 @@ export function ProjectGroupTable({
                 const source = resolveTaskSourceKind(row.sourceKind)
                 const priority = isTaskPriority(row.priority) ? row.priority : 'P1'
                 const toolMeta = row.tool ? TOOL_META[row.tool] : null
-                const isSelected = selectedRowId === row.rowId
+                const isSelected = selectedRowId === row.rowId || (workbench?.panel==='review' && workbench.selected?.item?.rowId===row.rowId)
+                const affected = workbench && row.plannedBlocks.some(b=>workbench.affected.has(b.eventId))
                 const isLinked = row.tool !== null && row.sessionId !== null
                 const project = rowProjectName(row)
                 const isTagGroup = group.groupKind === 'tag' || group.groupKey.startsWith('task:')
@@ -348,6 +700,7 @@ export function ProjectGroupTable({
                     : row.endedAt
 
                 const isAttached = Boolean(attachedRowIds?.has(row.rowId))
+                const brandPreset = toolToBrandPreset(row.tool)
                 return (
                   <div
                     key={row.rowId}
@@ -355,13 +708,14 @@ export function ProjectGroupTable({
                     onMouseLeave={() => onHoverRow(null)}
                     onClick={(e) => rowClick.handleClick(row, e.detail)}
                     onDoubleClick={() => rowClick.handleDoubleClick(row)}
+                    onContextMenu={(e) => openRowMenu(e, row)}
                     style={{ height: TASK_ROW_HEIGHT }}
                     className={`group ${rowPadding} border-t first:border-t-0 border-[#F0F1F4] flex items-center transition-colors cursor-pointer ${
                       locatedRows?.has(row.rowId)
                         ? 'bg-[#78A6FF]'
                         : isSelected
-                          ? 'bg-[#93B8FF] shadow-[inset_4px_0_0_#1E40AF]'
-                          : isAttached
+                          ? 'bg-[#EDF3FF] shadow-[inset_3px_0_0_#245BDB]'
+                          : affected ? 'bg-amber-50' : isAttached
                             ? 'bg-[#E2ECFF] shadow-[inset_2px_0_0_#60A5FA]'
                             : hoveredRowId === row.rowId
                               ? 'bg-[#F7F9FC]'
@@ -388,11 +742,13 @@ export function ProjectGroupTable({
                             …{row.sessionId.slice(-5)}
                           </span>
                         )}
-                        <TaskStatusBadge
+                        {workbench && ['ready_review','answered'].includes(workbench.byRow.get(row.rowId)?.category ?? '')
+                          ? <span className="text-[10px] text-emerald-700">{t('待验收')}</span>
+                          : <TaskStatusBadge
                           status={row.status}
                           unavailable={row.bindingSource === 'unavailable'}
                           size={compact ? 'xs' : 'sm'}
-                        />
+                        />}
                         {row.dependencyState === 'waiting' && (
                           <span
                             data-dependency-badge="waiting"
@@ -432,7 +788,12 @@ export function ProjectGroupTable({
                             {TASK_SOURCE_META[source].shortLabel}
                           </span>
                           {toolMeta && (
-                            <span title={toolMeta.label} className="truncate">{toolMeta.shortLabel}</span>
+                            <span title={toolMeta.label} className="inline-flex min-w-0 items-center gap-1">
+                              {brandPreset && (
+                                <ProviderBrandIcon presetId={brandPreset} className="size-3 shrink-0 text-[#1F2329]" />
+                              )}
+                              <span className="truncate">{toolMeta.shortLabel}</span>
+                            </span>
                           )}
                           {showProjectSubtitle && (
                             <span title={project} className="truncate">{project}</span>
@@ -449,86 +810,6 @@ export function ProjectGroupTable({
                             {sessionHint}
                             {clickHint}
                           </span>
-                        </div>
-
-                        {onJumpToCalendar && row.plannedBlocks.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              onJumpToCalendar(row)
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                            title={t('在日历中查看')}
-                            aria-label={t('在日历中查看')}
-                            className="shrink-0 h-5 w-0 overflow-hidden group-hover:w-6 group-focus-within:w-6 inline-flex items-center justify-center rounded text-text-secondary hover:text-primary hover:bg-black/5 cursor-pointer"
-                          >
-                            <Calendar className="w-3 h-3" />
-                          </button>
-                        )}
-
-                        {onAttachRowToChat && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              rowClick.cancel(row.rowId)
-                              onAttachRowToChat(row, { openMainChat: true, toggle: true })
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                            title={isAttached ? t('已引入主会话（点击移出）') : t('引入到主会话')}
-                            aria-label={isAttached ? t('移出主会话引用') : t('引入到主会话')}
-                            className={`shrink-0 inline-flex items-center justify-center h-5 rounded cursor-pointer ${
-                              isAttached
-                                ? 'w-6 bg-[#EBF2FF] text-primary'
-                                : 'w-0 overflow-hidden group-hover:w-6 group-focus-within:w-6 text-text-secondary hover:text-primary hover:bg-black/5'
-                            }`}
-                          >
-                            <AtSign className="w-3 h-3" />
-                          </button>
-                        )}
-
-                        <div className="shrink-0 inline-flex items-center [&>div]:h-5 [&_button:not([role])]:h-5 [&_button:not([role])]:border-transparent [&_button:not([role])]:bg-transparent [&_button:not([role]):hover]:bg-black/5">
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              rowClick.cancel()
-                              onSelectRow(row)
-                            }}
-                            onDoubleClick={(e) => e.stopPropagation()}
-                            title={t('打开子会话')}
-                            aria-label={t('打开子会话')}
-                            className="w-6 inline-flex items-center justify-center rounded text-text-secondary hover:text-primary cursor-pointer"
-                          >
-                            <MessageSquareText className="w-3 h-3" />
-                            <span className="sr-only">{t('打开子会话')}</span>
-                          </button>
-
-                          {canOpenNativeSession(row) && (
-                            <ExternalOpenSplitButton
-                              row={row}
-                              onOpenNative={onOpenNative}
-                              size="sm"
-                              hideLabel
-                            />
-                          )}
-                          {!isLinked && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                onOpenBindModal(row)
-                              }}
-                              onDoubleClick={(e) => e.stopPropagation()}
-                              title={t('绑定')}
-                              aria-label={t('绑定')}
-                              className="px-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-primary rounded cursor-pointer"
-                            >
-                              <Link2 className="w-3 h-3" />
-                              <span className={compact ? 'sr-only' : undefined}>{t('绑定')}</span>
-                            </button>
-                          )}
                         </div>
                       </div>
                     </div>
@@ -583,6 +864,7 @@ export function ProjectGroupTable({
         )
       })}
       {visible.after > 0 && <div style={{ height: visible.after }} />}
+      {renderContextMenu()}
     </div>
   )
 }

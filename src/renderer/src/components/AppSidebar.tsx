@@ -15,6 +15,7 @@ import type { AppSection } from '../../../shared/types'
 export type { AppSection }
 
 export interface AppSidebarProps {
+  workspaceSection?: 'tasks' | 'calendar'
   activeSection: AppSection
   onSelectSection: (section: AppSection) => void
   collapsed: boolean
@@ -26,6 +27,7 @@ export interface AppSidebarProps {
 }
 
 export const AppSidebar = memo(function AppSidebar({
+  workspaceSection,
   activeSection,
   onSelectSection,
   collapsed,
@@ -42,8 +44,7 @@ export const AppSidebar = memo(function AppSidebar({
     icon: typeof CalendarDays
     badge?: number
   }> = [
-    { id: 'calendar', label: t('日历'), icon: CalendarDays },
-    { id: 'tasks', label: t('任务'), icon: GanttChartSquare, badge: needsHumanCount },
+    { id: workspaceSection ?? (activeSection === 'calendar' ? 'calendar' : 'tasks'), label: t('工作台'), icon: GanttChartSquare, badge: needsHumanCount },
     { id: 'dashboard', label: t('效能'), icon: BarChart3 },
     { id: 'automation', label: t('自动化'), icon: Zap, badge: automationActionCount }
   ]
@@ -52,7 +53,7 @@ export const AppSidebar = memo(function AppSidebar({
   return (
     <aside
       className={`shrink-0 h-full bg-[#F5F6F7] flex flex-col select-none overflow-hidden ${
-        collapsed ? 'w-[54px]' : wide ? 'w-[240px]' : 'w-[144px]'
+        collapsed ? 'w-[68px]' : wide ? 'w-[240px]' : 'w-[144px]'
       }`}
     >
       {/* Navigation Tree */}
@@ -71,18 +72,18 @@ export const AppSidebar = memo(function AppSidebar({
               onClick={() => onSelectSection(item.id)}
               title={item.badge ? `${item.label} · ${item.badge}` : item.label}
               aria-description={item.badge ? t('共 {0} 条', item.badge) : undefined}
-              className={`w-full h-[36px] px-2.5 rounded-lg flex items-center gap-2.5 text-[13px] transition-colors cursor-pointer relative ${
+              className={`w-full rounded-lg flex items-center text-[13px] transition-colors cursor-pointer relative ${
                 active
                   ? 'bg-[#E6EAF2] text-[#245BDB] font-semibold'
                   : 'text-[#4E5969] hover:bg-[#EAECEF] hover:text-[#1F2329] font-medium'
-              } ${collapsed ? 'justify-center px-0' : ''}`}
+              } ${collapsed ? 'justify-center flex-col h-[56px] gap-1' : 'h-[36px] px-2.5 gap-2.5'}`}
             >
               <Icon
                 className={`w-4 h-4 shrink-0 ${
                   active ? 'text-[#245BDB]' : 'text-[#646A73]'
                 }`}
               />
-              {!collapsed && <span className="truncate flex-1 text-left">{item.label}</span>}
+              <span className={collapsed?'text-[11px] truncate max-w-full':'truncate flex-1 text-left'}>{item.label}</span>
               {item.badge !== undefined && item.badge > 0 && (
                 <span
                   className={
@@ -110,11 +111,11 @@ export const AppSidebar = memo(function AppSidebar({
           onClick={onOpenSettings}
           title={collapsed ? t('应用设置') : undefined}
           className={`w-full h-[34px] px-2.5 rounded-lg flex items-center gap-2.5 text-xs font-medium text-[#4E5969] hover:bg-[#EBEDF0] hover:text-[#1F2329] transition-colors cursor-pointer ${
-            collapsed ? 'justify-center px-0' : ''
+            collapsed ? 'justify-center flex-col gap-1 h-11 px-0' : ''
           }`}
         >
           <Settings className="w-4 h-4 shrink-0 text-[#646A73]" />
-          {!collapsed && <span className="truncate">{t('设置')}</span>}
+          <span className="truncate text-[11px]">{t('设置')}</span>
         </button>
 
         <button

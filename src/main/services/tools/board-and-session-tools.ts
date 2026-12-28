@@ -3,8 +3,7 @@ import type {
   DashboardSnapshot,
   RepositoryProvider,
   ReviewRange,
-  SessionStatus,
-  ToolType
+  SessionStatus
 } from '../../../shared/types'
 import { t } from '../../../shared/i18n'
 import { SESSION_STATUS_LABELS, UNAVAILABLE_SESSION_LABEL } from '../../../shared/session-status'
@@ -15,6 +14,8 @@ import { getRepoWorkItem, listRepoWorkItems } from '../repo-work-items'
 import { summarizeDashboardBottlenecks } from '../review-facts-service'
 import { redactSecrets } from '../secret-redaction'
 import {
+  CHAT_AGENT_PARAMETER,
+  resolveChatAgent,
   clipText,
   formatLocalIso,
   parseTimestampArg,
@@ -57,11 +58,7 @@ export const BOARD_AND_SESSION_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          tool: {
-            type: 'string',
-            enum: ['codex', 'antigravity', 'agy', 'opencode', 'claude-code', 'deepseek-harness'],
-            description: '智能体工具类型'
-          },
+          tool: CHAT_AGENT_PARAMETER,
           sessionId: {
             type: 'string',
             description: '会话 ID'
@@ -87,11 +84,7 @@ export const BOARD_AND_SESSION_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '搜索关键词（可为空字符串以列出最近会话）'
           },
-          tool: {
-            type: 'string',
-            enum: ['codex', 'antigravity', 'agy', 'opencode', 'claude-code', 'deepseek-harness'],
-            description: '可选，限定智能体工具'
-          }
+          tool: CHAT_AGENT_PARAMETER
         },
         required: ['query']
       }
@@ -309,6 +302,7 @@ export async function executeBoardAndSessionTool(
 
           return {
             rowId: r.rowId,
+            taskKey: r.taskKey,
             projectName: r.projectName,
             taskTitle: r.taskTitle,
             priority: r.priority ?? 'P1',
@@ -325,6 +319,7 @@ export async function executeBoardAndSessionTool(
             aiActiveMinutes: Math.round(aiActiveMs / 60_000),
             waitingForHumanMinutes,
             plannedBlocks: r.plannedBlocks.map((b) => ({
+              eventId: b.eventId,
               startAt: formatLocalIso(b.startAt),
               endAt: formatLocalIso(b.endAt),
               durationMinutes: Math.max(0, Math.round((b.endAt - b.startAt) / 60_000))
@@ -350,7 +345,7 @@ export async function executeBoardAndSessionTool(
   }
 
   if (name === 'get_session_turns') {
-    const tool = rawArgs.tool as ToolType
+    const tool = resolveChatAgent(rawArgs.tool)
     const sessionId = String(rawArgs.sessionId ?? '').trim()
     if (!tool || !sessionId) {
       return { ok: false, result: { error: '缺少 tool 或 sessionId' } }
@@ -394,7 +389,7 @@ export async function executeBoardAndSessionTool(
 
   if (name === 'search_sessions') {
     const query = String(rawArgs.query ?? '')
-    const tool = typeof rawArgs.tool === 'string' ? (rawArgs.tool as ToolType) : undefined
+    const tool = resolveChatAgent(rawArgs.tool) ?? undefined
     const items = await ctx.searchSessions(query, tool)
     return {
       ok: true,
@@ -421,6 +416,7 @@ export async function executeBoardAndSessionTool(
       return { ok: false, result: { error: '请提供检索关键词或要展开的 turnOfSeq' } }
     }
     const hits = ctx.cache.searchChatTranscript(query, {
+      tagId: ctx.tagId,
       turnOfSeq,
       limit: Math.min(25, Number(rawArgs.limit) || 10),
       includeTools: rawArgs.includeTools === true

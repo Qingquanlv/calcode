@@ -1,4 +1,5 @@
 import { t } from '../../../shared/i18n'
+import { CHAT_SKILLS } from '../../../shared/chat-commands'
 import { getSkillDefinition } from '../calcode-skills'
 import type { MemoryStore } from '../memory-store'
 import type { OpenAiToolDefinition } from '../openai-client'
@@ -16,8 +17,8 @@ export const MEMORY_AND_SKILL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
         properties: {
           skill: {
             type: 'string',
-            description:
-              '内置或本地自定义技能 ID'
+            enum: Object.keys(CHAT_SKILLS),
+            description: '目录中的技能 ID，例如 planning'
           }
         },
         required: ['skill']
@@ -97,10 +98,15 @@ export const MEMORY_AND_SKILL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
   }
 ]
 
+function readSkillId(args: Record<string, unknown>): string {
+  const id = args.skill ?? args.skillId ?? args.skill_id ?? args.name ?? args.id
+  return typeof id === 'string' ? id.trim().toLowerCase() : ''
+}
+
 export function formatMemoryAndSkillToolLabel(name: string, args: Record<string, unknown>): string {
   switch (name) {
     case 'load_skill': {
-      const def = getSkillDefinition(String(args.skill ?? ''))
+      const def = getSkillDefinition(readSkillId(args))
       return def ? t('加载 Skill「{0}」', t(def.label)) : t('加载专业 Skill')
     }
     case 'memory_search':
@@ -140,7 +146,7 @@ function executeMemoryTool(
   }
 
   if (name !== 'memory_write') return fail('不支持此记忆工具')
-  const { target, content, mode, dateStr } = args
+  const { target, content, mode, dateStr, title, explicitUserCommand, userQuote } = args
   if (target !== 'memory' && target !== 'user' && target !== 'daily') {
     return fail('target 必须为 memory、user 或 daily 之一')
   }
@@ -148,6 +154,22 @@ function executeMemoryTool(
   if (mode !== undefined && mode !== 'append' && mode !== 'replace') return fail('mode 必须为 append 或 replace')
   if (dateStr !== undefined && (typeof dateStr !== 'string' || target !== 'daily')) {
     return fail('仅 daily 可指定 YYYY-MM-DD 格式的日期')
+  }
+  if (store.hasMetadataCache() && (target === 'memory' || target === 'user')) {
+    try {
+      const tracked = store.proposeOrWriteTrackedMemory({
+        target,
+        title: typeof title === 'string' && title.trim() ? title.trim() : content.trim().slice(0, 24),
+        content: content.trim(),
+        provenance: explicitUserCommand === true ? 'user_confirmed' : 'agent_candidate',
+        explicitUserCommand: explicitUserCommand === true,
+        userQuote: typeof userQuote === 'string' ? userQuote : null,
+        nowMs
+      })
+      return { ok: tracked.ok, result: tracked }
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err))
+    }
   }
   const result = store.writeMemory({ target, content, mode, dateStr, nowMs })
   return { ok: result.ok, result }
@@ -159,13 +181,13 @@ export function executeMemoryAndSkillTool(
   ctx: ToolExecutionContext
 ): { ok: boolean; result: unknown } {
   if (name === 'load_skill') {
-    const skillId = String(rawArgs.skill ?? '').trim()
+    const skillId = readSkillId(rawArgs)
     const def = getSkillDefinition(skillId)
     if (!def) {
       return {
         ok: false,
         result: {
-          error: `未知 Skill「${skillId}」，内置支持：summary、planning、breakdown`
+          error: `未知 Skill「${skillId}」，请传入 {"skill":"planning"}，支持：${Object.keys(CHAT_SKILLS).join("、")}`
         }
       }
     }

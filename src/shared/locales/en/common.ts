@@ -638,5 +638,8 @@ export default {
   '重置筛选': 'Reset filters',
   '验收': 'Review',
   '高级甘特图': 'Advanced Gantt',
-  '确认执行此敏感操作？': 'Confirm this sensitive action?'
+  '确认执行此敏感操作？': 'Confirm this sensitive action?',
+  '确认收口该标签目标并清理干净 Worktree？': 'Close this tag goal and remove clean worktrees?',
+  '确认执行本次单次授权？': 'Approve this single-run execution?',
+  '记忆治理': 'Memory review'
 } as const

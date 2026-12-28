@@ -37,6 +37,7 @@ import {
 import { STATUS_META, TOOL_META } from '../utils/ui-tokens'
 
 export interface TriageInboxPanelProps {
+  embedded?: boolean
   visible: boolean
   items: TriageQueueItem[]
   onRefresh: () => void
@@ -44,6 +45,7 @@ export interface TriageInboxPanelProps {
   onOpenCalendarDate?: (startAt: number, eventId: string) => void
   onOpenNativeByRowId: (rowId: string, options?: { preserveClipboard?: boolean }) => void
   onDeepDiveInMainChat?: (prefillText: string) => void
+  onResolved?: (item: TriageQueueItem, action: string, receipt: { ok: boolean }) => void
   onBoardChanged: () => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
@@ -132,12 +134,14 @@ function getCategoryMeta(item: TriageQueueItem): { label: string; color: string;
  *   and records a compact 1-line audit receipt in Main Chat history.
  */
 export function TriageInboxPanel({
+  embedded = false,
   visible,
   items,
   onRefresh,
   onOpenTaskTab,
   onOpenCalendarDate,
   onOpenNativeByRowId,
+  onResolved,
   onBoardChanged,
   onToast
 }: TriageInboxPanelProps) {
@@ -223,7 +227,7 @@ export function TriageInboxPanel({
     setCustomText('')
     setConfirmInterruptedId(null)
     setConfirmCreatePrEventId(null)
-  }, [activeItem?.itemId])
+  }, [activeItem?.itemId, activeItem?.lastMessageTs])
 
   // When AI pre-analysis finishes for the focused item, keep default selection on recommended option
   // unless the user is already typing custom instructions.
@@ -402,7 +406,15 @@ export function TriageInboxPanel({
         optionKey: optionMeta.optionKey,
         optionLabel: optionMeta.optionLabel,
         action: 'reply',
-        decidedBy: 'human'
+        decidedBy: 'human',
+        expectedVersion: {
+          itemId: item.itemId,
+          eventId: item.eventId ?? null,
+          rowId: item.rowId ?? null,
+          lastMessageTs: item.lastMessageTs,
+          runVersion: item.automation?.updatedAt ?? item.lastMessageTs
+        },
+        idempotencyKey: `reply:${item.itemId}:${item.lastMessageTs}:${optionMeta.optionKey}`
       })
       if (!res.ok) {
         onToast(res.error || t('发送回复失败'), 'error')
@@ -410,6 +422,7 @@ export function TriageInboxPanel({
         return
       }
       advanceToNext(item)
+      onResolved?.(item, 'reply', { ok: true })
       onToast(t('已直发给 {0} · {1}', toolInfo.label, item.taskTitle), 'success')
     } catch (err) {
       onToast(t('发送失败：{0}', err instanceof Error ? err.message : String(err)), 'error')
@@ -419,13 +432,14 @@ export function TriageInboxPanel({
   }
 
   const handleSnooze = async (item: TriageQueueItem, minutes = 30) => {
-    advanceToNext(item)
     try {
       await window.api.snoozeTriageItem({
         tool: item.tool,
         sessionId: item.sessionId,
         minutes
       })
+      advanceToNext(item)
+      onResolved?.(item, 'snooze', { ok: true })
       onToast(t('已延后 {0} 分钟：{1}', minutes, item.taskTitle), 'info')
     } catch (err) {
       rollbackOptimistic(item)
@@ -438,7 +452,6 @@ export function TriageInboxPanel({
     markCompleted = false,
     optionMeta?: { optionKey: string; optionLabel: string }
   ) => {
-    advanceToNext(item)
     try {
       await window.api.dismissTriageItem({
         tool: item.tool,
@@ -456,6 +469,8 @@ export function TriageInboxPanel({
         action: markCompleted ? 'complete' : 'dismiss',
         decidedBy: 'human'
       })
+      advanceToNext(item)
+      onResolved?.(item, markCompleted ? 'complete' : 'dismiss', { ok: true })
       if (markCompleted) {
         onBoardChanged()
         onToast(t('已验收完成：{0}', item.taskTitle), 'success')
@@ -838,10 +853,10 @@ export function TriageInboxPanel({
   })()
 
   return (
-    <div className="px-3 pt-2 bg-[#FAFBFD] border-t border-[#EBEDF0] shrink-0">
+    <div className={embedded ? "w-full" : "px-3 pt-2 bg-[#FAFBFD] border-t border-[#EBEDF0] shrink-0"}>
       <div className="rounded-xl border border-[#DCE2EC] bg-white shadow-[0_2px_10px_rgba(15,23,42,0.05)] overflow-hidden">
         {/* Ultra-compact Header / 34px Collapsed Dock */}
-        <div
+        {!embedded && <div
           className={`min-h-[34px] px-3 py-1.5 bg-[#F7F9FC] flex items-center justify-between gap-2 ${
             !collapsed ? 'border-b border-[#EEF0F4]' : ''
           }`}
@@ -972,11 +987,11 @@ export function TriageInboxPanel({
               )}
             </button>
           </div>
-        </div>
+        </div>}
 
         {/* Expanded Cursor-Style Option Card */}
         {!collapsed && (
-          <div className="max-h-[52vh] overflow-y-auto divide-y divide-[#F0F1F4]">
+          <div className={embedded ? "" : "max-h-[52vh] overflow-y-auto divide-y divide-[#F0F1F4]"}>
             {/* Optional Queue Quick-Jump List */}
             {showQueueList && visibleItems.length > 0 && (
               <div className="max-h-[132px] overflow-y-auto bg-[#FAFBFD] divide-y divide-[#F0F1F4]">

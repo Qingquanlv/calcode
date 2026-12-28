@@ -34,7 +34,9 @@ import type {
   AttachedCalendarEventRef,
   CalendarEventAutomation,
   CalendarEventItem,
+  DeterministicBriefing,
   GanttRow,
+  MemoryEntryMeta,
   ProjectRecord,
   TagRecord,
   TaskPriority,
@@ -116,7 +118,9 @@ const SENSITIVE_LABELS: Record<string, string> = {
   [IPC_REQUESTS.publishSubtaskAction]: '确认向远程仓库提交/发布该任务的变更？',
   [IPC_REQUESTS.approveOutboxItem]: '确认批准并发送该外发评论/回复？',
   [IPC_REQUESTS.withdrawOutboxItem]: '确认撤回该外发草稿？',
-  [IPC_REQUESTS.discardTaskChatThread]: '确认清空当前主会话线程？'
+  [IPC_REQUESTS.discardTaskChatThread]: '确认清空当前主会话线程？',
+  [IPC_REQUESTS.closeTagGoal]: '确认收口该标签目标并清理干净 Worktree？',
+  [IPC_REQUESTS.submitSingleRunApproval]: '确认执行本次单次授权？'
 }
 
 export function MobileAppShell({ controller }: { controller: RemoteClientController }) {
@@ -130,6 +134,11 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [focusId, setFocusId] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState(0)
   const [mainChat, setMainChat] = useState(false)
+  const [activeTagChatId, setActiveTagChatId] = useState<string | null>(null)
+  const [briefing, setBriefing] = useState<DeterministicBriefing | null>(null)
+  const [memoryMeta, setMemoryMeta] = useState<MemoryEntryMeta[]>([])
+  const [memorySheetOpen, setMemorySheetOpen] = useState(false)
+  const [memoryBusyId, setMemoryBusyId] = useState<string | null>(null)
   const [showPairFlow, setShowPairFlow] = useState(false)
   const [pairPrefill, setPairPrefill] = useState<{ url?: string; code?: string; label?: string } | undefined>(
     undefined
@@ -193,6 +202,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const { taskEvents, eventById } = useMemo(() => {
     const eventById = new Map(calendarEvents.map((event) => [event.eventId, event]))
     const slots = new Map<string, CalendarEventItem>()
+    for (const ev of calendarEvents) {
+      if (ev.reviewScope) slots.set(ev.eventId, ev)
+    }
     for (const row of rows) {
       for (const { eventId, startAt, endAt, calendarName } of row.plannedBlocks) {
         if (!eventId || !Number.isFinite(startAt) || !Number.isFinite(endAt)) continue
@@ -255,8 +267,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         setShowPairFlow(false)
         return true
       }
-      if (activeTab === 'chat' && (selectedSessionRowId || mainChat)) {
+      if (activeTab === 'chat' && (selectedSessionRowId || mainChat || activeTagChatId)) {
         setMainChat(false)
+        setActiveTagChatId(null)
         setSelectedSessionRowId(null)
         return true
       }
@@ -269,7 +282,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     return () => {
       delete window.__calcodeHandleAndroidBack
     }
-  }, [showPairFlow, snapshot.hosts.length, activeTab, selectedSessionRowId, mainChat])
+  }, [showPairFlow, snapshot.hosts.length, activeTab, selectedSessionRowId, mainChat, activeTagChatId])
 
   const anchor = localDay(calendarJumpDateMs ?? nowMs)
   const today = localDay(nowMs)
@@ -297,6 +310,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setAttachedRows([])
     setAttachedEvents([])
     setMainChat(false)
+    setActiveTagChatId(null)
+    setBriefing(null)
+    setMemoryMeta([])
+    setMemorySheetOpen(false)
     setSelectedSessionRowId(null)
     setDetailKey(null)
     setFilters(emptyFilters)
@@ -313,7 +330,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     const hostIdAtStart = activeHostIdRef.current
     setIsLoading(true)
     try {
-      const [boardRes, triageRes, calCacheRes, autoRes, projRes, tagRes, agentRes] = await Promise.allSettled(
+      const [boardRes, triageRes, calCacheRes, autoRes, projRes, tagRes, agentRes, briefingRes, memoryMetaRes] = await Promise.allSettled(
         [
           window.api.getBoard(windowStart, windowEnd, { background: true }),
           window.api.listTriageQueue(),
@@ -321,7 +338,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
           window.api.listCalendarAutomations(),
           window.api.listProjects({ metadataOnly: true }),
           window.api.listTags(),
-          window.api.getAgentLaunchOptions()
+          window.api.getAgentLaunchOptions(),
+          window.api.getChiefOfStaffBriefing?.({ kind: 'morning' }) ?? Promise.resolve(null),
+          window.api.listMemoryEntriesMeta?.() ?? Promise.resolve([])
         ]
       )
 
@@ -342,6 +361,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       if (projRes.status === 'fulfilled' && Array.isArray(projRes.value)) setProjects(projRes.value)
       if (tagRes.status === 'fulfilled' && Array.isArray(tagRes.value)) setTags(tagRes.value)
       if (agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)) setAgentOptions(agentRes.value)
+      if (briefingRes.status === 'fulfilled') setBriefing(briefingRes.value ?? null)
+      if (memoryMetaRes.status === 'fulfilled' && Array.isArray(memoryMetaRes.value)) {
+        setMemoryMeta(memoryMetaRes.value)
+      }
     } catch (err) {
       if (request !== loadSequence.current || activeHostIdRef.current !== hostIdAtStart) return
       showToast(err instanceof Error ? err.message : t('同步桌面端数据失败'), 'error')
@@ -417,6 +440,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     () => buildHomeOverview(rows, triageItems, automations),
     [rows, triageItems, automations, language]
   )
+  const memoryPendingCount = useMemo(
+    () => memoryMeta.filter((entry) => entry.status === 'pending_review' || entry.status === 'conflict').length,
+    [memoryMeta]
+  )
 
   const isReadOnly = snapshot.activeHost?.scope === 'read' || snapshot.status === 'revoked'
   const homeAction = useHomeAction(
@@ -460,7 +487,15 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         priority: item.priority,
         optionLabel,
         action: 'reply',
-        decidedBy: 'human'
+        decidedBy: 'human',
+        expectedVersion: {
+          itemId: item.itemId,
+          eventId: item.eventId ?? null,
+          rowId: item.rowId ?? null,
+          lastMessageTs: item.lastMessageTs,
+          runVersion: item.automation?.updatedAt ?? item.lastMessageTs
+        },
+        idempotencyKey: `mobile-reply:${item.itemId}:${item.lastMessageTs}`
       })
       if (!res.ok) throw new Error(res.error || t('回复发送失败'))
       showToast(t('已回复智能体，任务继续执行'), 'success')
@@ -808,10 +843,45 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     </>
   )
 
+  const handleApproveMobileMemory = async (id: string) => {
+    if (isReadOnly) return
+    setMemoryBusyId(id)
+    try {
+      const res = await window.api.approveCandidateMemory?.(id)
+      if (!res?.ok) {
+        showToast(res?.error || t('更新记忆状态失败'), 'error')
+        return
+      }
+      showToast(t('已批准写入长期记忆'), 'success')
+      void loadWorkspaceData()
+    } finally {
+      setMemoryBusyId(null)
+    }
+  }
+
+  const handleResolveMobileMemoryConflict = async (entryId: string, resolution: 'keep_new' | 'keep_old') => {
+    if (isReadOnly) return
+    setMemoryBusyId(entryId)
+    try {
+      const res = await window.api.resolveMemoryConflict?.({ entryId, resolution })
+      if (!res?.ok) {
+        showToast(t('更新记忆状态失败'), 'error')
+        return
+      }
+      showToast(
+        resolution === 'keep_new' ? t('已采纳新记忆并替换冲突项') : t('已保留原记忆并关闭冲突'),
+        'success'
+      )
+      void loadWorkspaceData()
+    } finally {
+      setMemoryBusyId(null)
+    }
+  }
+
   // The toolbar scrolls with each workspace. Keep connection errors and chat details pinned.
   const toolbar = snapshot.status === 'connected' ? renderHeader() : null
   const inConversation =
-    activeTab === 'chat' && (mainChat || rows.some((row) => row.rowId === selectedSessionRowId))
+    activeTab === 'chat' && (mainChat || Boolean(activeTagChatId) || rows.some((row) => row.rowId === selectedSessionRowId))
   return (
     <div className="mobile-root mobile-safe-top flex flex-col overflow-hidden" data-mobile-shell="">
       {activeTab !== 'chat' && !toolbar && renderHeader()}
@@ -846,6 +916,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             onRetryTask={handleRetryTask}
             onStopTask={handleStopTask}
             onAcceptTask={handleAcceptTask}
+            briefing={briefing}
+            memoryPendingCount={memoryPendingCount}
+            onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
+            onToast={showToast}
           />
         )}
 
@@ -876,7 +950,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
               const ids = new Set(visible.flatMap((row) => row.plannedBlocks.map((b) => b.eventId)))
               return tasksSubView === 'calendar' ? (
                 <MobileCalendarView
-                  events={taskEvents.filter((e) => ids.has(e.eventId))}
+                  events={taskEvents.filter((e) => Boolean(e.reviewScope) || ids.has(e.eventId))}
                   rows={visible}
                   nowMs={nowMs}
                   isReadOnly={isReadOnly}
@@ -895,6 +969,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
                   day={anchor}
                   onDayChange={setCalendarJumpDateMs}
                   rows={visible}
+                  tags={tags}
                   nowMs={nowMs}
                   isReadOnly={isReadOnly}
                   onSelectRow={(row) => setDetailKey({ rowId: row.rowId })}
@@ -911,7 +986,18 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             toolbar={toolbar}
             hostId={snapshot.activeHost?.id}
             mainChat={mainChat}
-            onMainChat={setMainChat}
+            onMainChat={(open) => {
+              if (open) setActiveTagChatId(null)
+              setMainChat(open)
+            }}
+            tags={tags}
+            activeTagId={activeTagChatId}
+            onSelectTagId={(tagId) => {
+              if (tagId) setMainChat(false)
+              setActiveTagChatId(tagId)
+            }}
+            memoryPendingCount={memoryPendingCount}
+            onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
             onTask={(row) => setDetailKey({ rowId: row.rowId })}
             renderHeader={renderHeader}
             rows={rows}
@@ -1027,6 +1113,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
               onClick={() => {
                 setSelectedSessionRowId(null)
                 setMainChat(false)
+                setActiveTagChatId(null)
                 setActiveTab('chat')
               }}
             />
@@ -1099,6 +1186,108 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       )}
 
       {pairing}
+
+      {/* Mobile Memory Provenance & Conflict Governance Sheet */}
+      <MobileBottomSheet
+        isOpen={memorySheetOpen}
+        title={t('候选与冲突')}
+        onClose={() => setMemorySheetOpen(false)}
+      >
+        <div className="space-y-2.5 pb-2 text-xs">
+          {memoryMeta.length === 0 ? (
+            <p className="py-6 text-center" style={{ color: 'var(--m-text-secondary)' }}>
+              {t('暂无待审候选或冲突记忆，模型推测不会自动写入长期记忆。')}
+            </p>
+          ) : (
+            memoryMeta.map((entry) => {
+              const busy = memoryBusyId === entry.id
+              const bucketLabel = entry.targetBucket === 'user' ? 'USER.md' : 'MEMORY.md'
+              return (
+                <div
+                  key={entry.id}
+                  className="rounded-2xl p-3 space-y-1.5"
+                  style={{
+                    backgroundColor: 'var(--m-surface-elevated)',
+                    border: '1px solid var(--m-border)'
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className="px-2 py-0.5 rounded-full text-[11px] font-medium"
+                      style={{
+                        backgroundColor:
+                          entry.status === 'conflict'
+                            ? 'var(--m-danger-container, #FEE4E2)'
+                            : entry.status === 'pending_review'
+                              ? 'var(--m-warn-container)'
+                              : 'var(--m-ok-container, #ECFDF3)',
+                        color:
+                          entry.status === 'conflict'
+                            ? 'var(--m-danger, #B42318)'
+                            : entry.status === 'pending_review'
+                              ? 'var(--m-warn)'
+                              : 'var(--m-ok, #087354)'
+                      }}
+                    >
+                      {entry.status === 'conflict'
+                        ? t('存在冲突')
+                        : entry.status === 'pending_review'
+                          ? t('待审候选')
+                          : t('已生效')}
+                    </span>
+                    <span className="font-mono text-[11px]" style={{ color: 'var(--m-text-muted)' }}>
+                      {bucketLabel}
+                    </span>
+                  </div>
+                  <p className="leading-relaxed whitespace-pre-wrap break-words" style={{ color: 'var(--m-text-primary)' }}>
+                    {entry.content || entry.title}
+                  </p>
+                  {entry.userQuote && (
+                    <p className="text-[11px] pl-2 border-l-2 border-[var(--m-primary)]" style={{ color: 'var(--m-text-secondary)' }}>
+                      {t('来源原话：{0}', entry.userQuote)}
+                    </p>
+                  )}
+                  {!isReadOnly && entry.status === 'pending_review' && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleApproveMobileMemory(entry.id)}
+                        className="px-3 py-1.5 rounded-xl font-medium text-white cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--m-solid)' }}
+                      >
+                        {t('批准入库')}
+                      </button>
+                    </div>
+                  )}
+                  {!isReadOnly && entry.status === 'conflict' && (
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleResolveMobileMemoryConflict(entry.id, 'keep_new')}
+                        className="px-3 py-1.5 rounded-xl font-medium text-white cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--m-solid)' }}
+                      >
+                        {t('采纳新项')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void handleResolveMobileMemoryConflict(entry.id, 'keep_old')}
+                        className="px-3 py-1.5 rounded-xl font-medium cursor-pointer disabled:opacity-50"
+                        style={{ backgroundColor: 'var(--m-surface-variant)', color: 'var(--m-text-primary)' }}
+                      >
+                        {t('保留旧项')}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )
+            })
+          )}
+        </div>
+      </MobileBottomSheet>
 
       {/* Sensitive Action Explicit Confirmation Sheet */}
       <MobileBottomSheet

@@ -2,7 +2,9 @@ import { mobilePreviewText } from './MobileTaskSummary'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
+  Brain,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ChevronRight,
@@ -12,6 +14,7 @@ import {
   Lock,
   Search,
   MessageSquareText,
+  Tag,
   Zap
 } from 'lucide-react'
 import { t } from '../../../../shared/i18n'
@@ -20,9 +23,13 @@ import type {
   AttachedCalendarEventRef,
   CachedSummary,
   GanttRow,
+  TagClosePreview,
+  TagRecord,
   TaskChatImageAttachment,
   TriageQueueItem
 } from '../../../../shared/types'
+import { deriveTagRollupStatus, type Breakdown } from '../../../../shared/workbench'
+import { ProviderBrandIcon, toolToBrandPreset } from '../ProviderBrandIcon'
 import { MobileMast } from './MobileMast'
 import { clock, dayLabel, localDay, taskStyles, toolLabel } from './mobile-tasks'
 import type { ThreadQueueState } from '../../utils/chat-queue'
@@ -34,6 +41,11 @@ export interface MobileChatViewProps {
   mainChat: boolean
   onMainChat: (open: boolean) => void
   hostId?: string
+  tags?: TagRecord[]
+  activeTagId?: string | null
+  onSelectTagId?: (tagId: string | null) => void
+  memoryPendingCount?: number
+  onOpenMemoryGovernance?: () => void
   onTask: (row: GanttRow) => void
   renderHeader?: (heading?: ReactNode) => ReactNode
   rows: GanttRow[]
@@ -64,6 +76,11 @@ export function MobileChatView({
   mainChat,
   onMainChat,
   hostId,
+  tags = [],
+  activeTagId = null,
+  onSelectTagId,
+  memoryPendingCount = 0,
+  onOpenMemoryGovernance,
   onTask,
   renderHeader = (heading) => heading,
   rows,
@@ -142,9 +159,117 @@ export function MobileChatView({
   }, [baseline, storageKey, seen])
   const [searchQuery, setSearchQuery] = useState('')
   const [titleExpanded, setTitleExpanded] = useState(false)
+  const [tagPlan, setTagPlan] = useState<Breakdown | null>(null)
+  const [selectedStepIndices, setSelectedStepIndices] = useState<number[]>([])
+  const [tagClosePreview, setTagClosePreview] = useState<TagClosePreview | null>(null)
+  const [tagActionBusy, setTagActionBusy] = useState(false)
   const draftsRef = useRef(new Map<string, string>())
   const queuesRef = useRef(new Map<string, ThreadQueueState>())
   const imagesRef = useRef(new Map<string, TaskChatImageAttachment[]>())
+
+  const activeTag = useMemo(
+    () => (activeTagId ? (tags.find((item) => item.id === activeTagId) ?? null) : null),
+    [tags, activeTagId]
+  )
+
+  useEffect(() => {
+    setTagClosePreview(null)
+    if (!activeTag) {
+      setTagPlan(null)
+      setSelectedStepIndices([])
+      return
+    }
+    let alive = true
+    void window.api
+      ?.getTagPlan?.(activeTag.id)
+      .then((value) => {
+        if (!alive) return
+        setTagPlan(value ?? null)
+        setSelectedStepIndices(value ? value.steps.map((_, idx) => idx) : [])
+      })
+      .catch(() => {
+        if (alive) setTagPlan(null)
+      })
+    return () => {
+      alive = false
+    }
+  }, [activeTag?.id])
+
+  const refreshActiveTagPlan = () => {
+    if (!activeTag) return
+    void window.api
+      ?.getTagPlan?.(activeTag.id)
+      .then((value) => {
+        setTagPlan(value ?? null)
+        setSelectedStepIndices(value ? value.steps.map((_, idx) => idx) : [])
+      })
+      .catch(() => undefined)
+  }
+
+  const handleConfirmTagPlan = async (action: 'discard' | 'schedule' | 'launch') => {
+    if (!activeTag || !tagPlan || tagActionBusy || isReadOnly) return
+    setTagActionBusy(true)
+    try {
+      const ids = await window.api.confirmTagPlan({
+        tagId: activeTag.id,
+        id: tagPlan.id,
+        action,
+        selectedStepIndices: action === 'discard' ? undefined : selectedStepIndices,
+        idempotencyKey: `mobile-confirm:${activeTag.id}:${tagPlan.id}:${action}:${selectedStepIndices.join(',')}`
+      })
+      setTagPlan(null)
+      setSelectedStepIndices([])
+      if (ids.length) {
+        onCalendarMutated()
+        onToast(t('已排入 {0} 项任务', ids.length), 'success')
+      }
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error')
+      refreshActiveTagPlan()
+    } finally {
+      setTagActionBusy(false)
+    }
+  }
+
+  const handlePreviewCloseTag = async () => {
+    if (!activeTag || tagActionBusy) return
+    if (tagClosePreview) {
+      setTagClosePreview(null)
+      return
+    }
+    setTagActionBusy(true)
+    try {
+      const preview = await window.api?.previewCloseTagGoal?.(activeTag.id)
+      if (preview) setTagClosePreview(preview)
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setTagActionBusy(false)
+    }
+  }
+
+  const handleConfirmCloseTag = async () => {
+    if (!activeTag || tagActionBusy || isReadOnly) return
+    setTagActionBusy(true)
+    try {
+      const res = await window.api?.closeTagGoal?.({
+        tagId: activeTag.id,
+        cleanCleanWorktrees: true
+      })
+      if (!res?.ok) {
+        onToast(res?.error || t('关闭目标失败'), 'error')
+        return
+      }
+      setTagClosePreview(null)
+      onBoardChanged()
+      onCalendarMutated()
+      onToast(t('标签目标已收口'), 'success')
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setTagActionBusy(false)
+    }
+  }
 
   useEffect(() => {
     setTitleExpanded(false)
@@ -262,6 +387,213 @@ export function MobileChatView({
   const unread = (r: GanttRow) => (r.lastMessageTs ?? 0) > (seen[r.rowId] ?? baseline)
   const unreadCount = rows.filter((r) => r.sessionId && r.tool && unread(r)).length
   const visible = onlyUnread ? sessionRows.filter(unread) : sessionRows
+  if (activeTag)
+    return (
+      <>
+        {renderHeader(
+          <div className="conversation-heading">
+            <button className="square" onClick={() => onSelectTagId?.(null)} aria-label={t('返回会话列表')}>
+              <ArrowLeft size={20} />
+            </button>
+            <div className="conversation-title">
+              <strong className="text-base truncate">{activeTag.name}</strong>
+              <span className="conversation-meta">{t('标签主会话')}</span>
+            </div>
+            <button
+              type="button"
+              disabled={tagActionBusy}
+              onClick={() => void handlePreviewCloseTag()}
+              className="square"
+              aria-label={t('检查并收口目标')}
+              title={t('收口')}
+            >
+              <CheckCircle2 size={19} />
+            </button>
+          </div>
+        )}
+        <div
+          data-mobile-tag-chat={activeTag.id}
+          className={`flex-1 min-h-0 flex flex-col mobile-chat-surface overflow-hidden ${isReadOnly ? '[&_textarea]:pointer-events-none [&_textarea]:opacity-50 [&_button[type=submit]]:pointer-events-none [&_button[type=submit]]:opacity-45' : ''}`}
+          style={{ backgroundColor: 'var(--m-surface)' }}
+        >
+          {isReadOnly && (
+            <div
+              role="status"
+              className="px-3 py-1.5 text-mobile-meta flex items-center gap-1.5 shrink-0"
+              style={{ backgroundColor: 'var(--m-warn-container)', color: 'var(--m-warn)' }}
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" />
+              <span>{t('当前设备为只读权限，仅可查看主会话，无法发送消息。')}</span>
+            </div>
+          )}
+          {(activeTag.goal || tagClosePreview || tagPlan) && (
+            <div
+              className="px-3 py-2 space-y-2 text-xs shrink-0 max-h-[42%] overflow-y-auto"
+              style={{
+                backgroundColor: 'var(--m-surface-elevated)',
+                borderBottom: '1px solid var(--m-border)'
+              }}
+            >
+              {activeTag.goal && (
+                <p style={{ color: 'var(--m-text-secondary)' }}>{t('目标：{0}', activeTag.goal)}</p>
+              )}
+              {tagClosePreview && (
+                <div
+                  className="rounded-xl p-2.5 space-y-1.5"
+                  style={{ backgroundColor: 'var(--m-surface)', border: '1px solid var(--m-border)' }}
+                >
+                  <div className="font-semibold" style={{ color: 'var(--m-text-primary)' }}>
+                    {t(
+                      '目标收口检查 · 剩余 {0} 项未完成 · 共享文件 {1} 个',
+                      tagClosePreview.unfinishedTaskIds.length,
+                      tagClosePreview.sharedFileCount
+                    )}
+                  </div>
+                  {tagClosePreview.unfinishedTaskIds.length > 0 && (
+                    <p style={{ color: 'var(--m-warn)' }}>
+                      {t('仍有 {0} 项未完成任务，请先验收闭环后再关闭目标', tagClosePreview.unfinishedTaskIds.length)}
+                    </p>
+                  )}
+                  {tagClosePreview.dirtyWorktrees.length > 0 && (
+                    <p style={{ color: 'var(--m-warn)' }}>
+                      {t(
+                        '以下未提交 Worktree 将自动保留，不会删除：{0}',
+                        tagClosePreview.dirtyWorktrees.map((w) => w.path).join(', ')
+                      )}
+                    </p>
+                  )}
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      className="px-2.5 py-1 rounded-lg cursor-pointer"
+                      style={{ backgroundColor: 'var(--m-surface-variant)', color: 'var(--m-text-secondary)' }}
+                      onClick={() => setTagClosePreview(null)}
+                    >
+                      {t('取消')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isReadOnly || tagActionBusy || tagClosePreview.unfinishedTaskIds.length > 0}
+                      onClick={() => void handleConfirmCloseTag()}
+                      className="px-3 py-1 rounded-lg font-medium text-white cursor-pointer disabled:opacity-45"
+                      style={{ backgroundColor: 'var(--m-solid)' }}
+                    >
+                      {t('确认收口目标')}
+                    </button>
+                  </div>
+                </div>
+              )}
+              {tagPlan && (
+                <div
+                  className="rounded-xl p-2.5 space-y-2"
+                  style={{ backgroundColor: 'var(--m-surface)', border: '1px solid var(--m-border)' }}
+                >
+                  <strong style={{ color: 'var(--m-text-primary)' }}>
+                    {t('拆解草案 · {0} 项', tagPlan.steps.length)}
+                  </strong>
+                  <div className="space-y-1.5">
+                    {tagPlan.steps.map((step, idx) => {
+                      const checked = selectedStepIndices.includes(idx)
+                      const preset = toolToBrandPreset(step.agentTool ?? null)
+                      return (
+                        <label
+                          key={idx}
+                          className={`flex items-start gap-2 rounded-lg p-2 cursor-pointer ${checked ? '' : 'opacity-55'}`}
+                          style={{ backgroundColor: 'var(--m-surface-elevated)' }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={isReadOnly || tagActionBusy}
+                            onChange={() =>
+                              setSelectedStepIndices((prev) =>
+                                prev.includes(idx)
+                                  ? prev.filter((item) => item !== idx)
+                                  : [...prev, idx].sort((a, b) => a - b)
+                              )
+                            }
+                            className="mt-0.5 accent-[#245BDB]"
+                          />
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center justify-between gap-1.5">
+                              <span className="font-medium truncate" style={{ color: 'var(--m-text-primary)' }}>
+                                {idx + 1}. {step.title}
+                              </span>
+                              {preset && <ProviderBrandIcon presetId={preset} className="size-3.5 shrink-0" />}
+                            </div>
+                            <div className="text-[11px]" style={{ color: step.gate === 'human' ? 'var(--m-warn)' : 'var(--m-primary)' }}>
+                              {step.gate === 'human' ? t('关键节点·需人工确认') : t('托管串联·主会话自动放行')}
+                            </div>
+                          </div>
+                        </label>
+                      )
+                    })}
+                  </div>
+                  {!isReadOnly && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={tagActionBusy}
+                        onClick={() => void handleConfirmTagPlan('discard')}
+                        className="px-2.5 py-1.5 rounded-lg cursor-pointer"
+                        style={{ backgroundColor: 'var(--m-surface-variant)', color: 'var(--m-text-secondary)' }}
+                      >
+                        {t('丢弃草案')}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={tagActionBusy}
+                        onClick={() => void handleConfirmTagPlan('schedule')}
+                        className="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer"
+                        style={{ backgroundColor: 'var(--m-primary-container)', color: 'var(--m-on-primary-container)' }}
+                      >
+                        {t('仅排入日历')}
+                      </button>
+                      {tagPlan.steps.some((s) => s.agentTool) && (
+                        <button
+                          type="button"
+                          disabled={tagActionBusy}
+                          onClick={() => void handleConfirmTagPlan('launch')}
+                          className="px-3 py-1.5 rounded-lg font-medium text-white cursor-pointer"
+                          style={{ backgroundColor: 'var(--m-solid)' }}
+                        >
+                          {t('排期并定时启动')}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          <TaskChatPanel
+            visible
+            threadId={`tag:${activeTag.id}`}
+            threadTitle={activeTag.name}
+            hasPendingDecision={Boolean(tagPlan)}
+            onScopedTurn={refreshActiveTagPlan}
+            activeSection="tasks"
+            rows={rows}
+            attachedRows={attachedRows}
+            attachedEvents={attachedEvents}
+            maxAttachments={6}
+            onToggleAttachRow={onToggleAttachRow}
+            onRemoveAttachedRow={onRemoveAttachedRow}
+            onRemoveAttachedEvent={onRemoveAttachedEvent}
+            onClearChatAttachments={onClearChatAttachments}
+            windowStart={windowStart}
+            windowEnd={windowEnd}
+            onSelectRowById={onSelectRowById}
+            onOpenCalendarDate={onOpenCalendarDate}
+            onRefreshTriage={onRefreshTriage}
+            onBoardChanged={onBoardChanged}
+            onCalendarMutated={onCalendarMutated}
+            onOpenSettings={() => onToast(t('请在桌面端设置页管理 AI 提供商'), 'info')}
+            onToast={onToast}
+          />
+        </div>
+      </>
+    )
   if (mainChat)
     return (
       <>
@@ -270,10 +602,21 @@ export function MobileChatView({
             <button className="square" onClick={() => onMainChat(false)} aria-label={t('返回会话列表')}>
               <ArrowLeft size={20} />
             </button>
-            <div className="conversation-title mr-11">
+            <div className="conversation-title">
               <strong className="text-base">{t('主会话')}</strong>
               <span className="conversation-meta">{t('主会话助手')}</span>
             </div>
+            {onOpenMemoryGovernance && (
+              <button
+                type="button"
+                className="square"
+                onClick={onOpenMemoryGovernance}
+                aria-label={t('记忆治理')}
+                title={t('记忆治理')}
+              >
+                <Brain size={19} />
+              </button>
+            )}
           </div>
         )}
         <div
@@ -292,6 +635,8 @@ export function MobileChatView({
           )}
           <TaskChatPanel
             visible
+            threadTitle={t('全局主会话')}
+            hasPendingDecision={triageItems.length > 0}
             activeSection="tasks"
             rows={rows}
             triageItems={triageItems}
@@ -349,6 +694,82 @@ export function MobileChatView({
             </span>
             <ChevronRight size={16} />
           </button>
+          {onOpenMemoryGovernance && memoryPendingCount > 0 && (
+            <button
+              type="button"
+              onClick={onOpenMemoryGovernance}
+              className="w-full mt-2 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-medium cursor-pointer"
+              style={{ backgroundColor: 'var(--m-warn-container)', color: 'var(--m-warn)' }}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Brain size={15} />
+                {t('记忆治理')} · {memoryPendingCount}
+              </span>
+              <ChevronRight size={15} />
+            </button>
+          )}
+          {tags.length > 0 && onSelectTagId && (
+            <div className="mt-3 space-y-1.5" data-mobile-tag-list="">
+              <div className="heading">
+                <h2>
+                  {t('标签主会话')}
+                  <small>{tags.length}</small>
+                </h2>
+              </div>
+              {tags.map((tag) => {
+                const tagRows = rows.filter((r) => r.tagId === tag.id)
+                const rollup = deriveTagRollupStatus(
+                  tag,
+                  tagRows.map((r) => ({
+                    status: r.status === 'answering' ? 'running' : r.status === 'error' ? 'failed' : r.status,
+                    runState:
+                      r.completion || r.status === 'completed'
+                        ? 'completed'
+                        : r.status === 'answering'
+                          ? 'running'
+                          : r.status === 'questioning'
+                            ? 'waiting_human'
+                            : r.status === 'error'
+                              ? 'failed'
+                              : undefined,
+                    closedAt: r.completion ? 1 : null
+                  })),
+                  []
+                )
+                const statusText =
+                  rollup === 'closed'
+                    ? t('已收口')
+                    : rollup === 'plan_pending'
+                      ? t('草案待确认')
+                      : rollup === 'waiting_reply'
+                        ? t('待答复')
+                        : rollup === 'error'
+                          ? t('已报错')
+                          : rollup === 'waiting_review'
+                            ? t('待验收')
+                            : rollup === 'ready_to_close'
+                              ? t('待整单收口')
+                              : t('{0} 项', tagRows.length)
+                return (
+                  <button
+                    key={tag.id}
+                    type="button"
+                    className="thread"
+                    onClick={() => onSelectTagId(tag.id)}
+                  >
+                    <span data-tone="brand" className="avatar" aria-label={t('标签主会话')}>
+                      <Tag size={20} />
+                    </span>
+                    <span className="lines">
+                      <span className="ts">{statusText}</span>
+                      <b>{tag.name}</b>
+                      <small>{tag.goal || t('{0} 项', tagRows.length)}</small>
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          )}
           {isReadOnly && <p className="sub">{t('当前设备为只读权限，仅可查看会话历史，无法发送消息。')}</p>}
           <div className="heading">
             <h2>
@@ -373,6 +794,7 @@ export function MobileChatView({
               last?.waitingPrompt || last?.assistantPreview || last?.userPreview || row.summary?.progress
             const ts = row.lastMessageTs ?? row.startedAt
             const Icon = row.tool === 'codex' ? Code2 : row.tool === 'claude-code' ? Layers : Zap
+            const brandPreset = toolToBrandPreset(row.tool)
             return (
               <button key={row.rowId} className="thread" onClick={() => onSelectSessionRowId(row.rowId)}>
                 <span
@@ -380,7 +802,7 @@ export function MobileChatView({
                   className={'avatar' + (unread(row) ? ' unread' : '')}
                   aria-label={toolLabel(row)}
                 >
-                  <Icon size={22} />
+                  {brandPreset ? <ProviderBrandIcon presetId={brandPreset} className="size-5" /> : <Icon size={22} />}
                 </span>
                 <span className="lines">
                   <span className="ts">

@@ -6,6 +6,8 @@ import {
   isProjectDeliveryMode,
   type ProjectDeliveryMode,
   type ProjectRecord,
+  type TagHandoffMode,
+  type TagOrchestrationState,
   type TagRecord,
   type UpsertTagInput
 } from '../../shared/types'
@@ -25,6 +27,15 @@ interface TagRow {
   name: string
   project_id: string | null
   project_name: string | null
+  goal?: string | null
+  acceptance_criteria?: string | null
+  constraints_text?: string | null
+  handoff_mode?: string | null
+  orchestration_state?: string | null
+  max_active_tasks?: number | null
+  max_revisions?: number | null
+  budget_usd?: number | null
+  closed_at?: number | null
   created_at: number
   updated_at: number
 }
@@ -216,9 +227,59 @@ export class ProjectTagRepository {
       name: row.name,
       projectId: row.project_id,
       projectName: row.project_name,
+      goal: row.goal ?? null,
+      acceptanceCriteria: row.acceptance_criteria ?? null,
+      constraintsText: row.constraints_text ?? null,
+      handoffMode: row.handoff_mode === 'step_review' ? 'step_review' : 'managed',
+      orchestrationState: (row.orchestration_state as TagOrchestrationState) || 'idle',
+      maxActiveTasks: typeof row.max_active_tasks === 'number' ? row.max_active_tasks : 12,
+      maxRevisions: typeof row.max_revisions === 'number' ? row.max_revisions : 5,
+      budgetUsd: typeof row.budget_usd === 'number' ? row.budget_usd : null,
+      closedAt: typeof row.closed_at === 'number' ? row.closed_at : null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     }
+  }
+
+  updateTagGoalState(
+    tagId: string,
+    patch: {
+      goal?: string | null
+      acceptanceCriteria?: string | null
+      constraintsText?: string | null
+      handoffMode?: TagHandoffMode
+      orchestrationState?: TagOrchestrationState
+      maxActiveTasks?: number
+      maxRevisions?: number
+      budgetUsd?: number | null
+      closedAt?: number | null
+    }
+  ): TagRecord | null {
+    const existing = this.getTag(tagId)
+    if (!existing) return null
+    const now = Date.now()
+    this.db
+      .prepare(
+        `UPDATE tags
+         SET goal = ?, acceptance_criteria = ?, constraints_text = ?, handoff_mode = ?,
+             orchestration_state = ?, max_active_tasks = ?, max_revisions = ?,
+             budget_usd = ?, closed_at = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.goal !== undefined ? patch.goal : existing.goal ?? null,
+        patch.acceptanceCriteria !== undefined ? patch.acceptanceCriteria : existing.acceptanceCriteria ?? null,
+        patch.constraintsText !== undefined ? patch.constraintsText : existing.constraintsText ?? null,
+        patch.handoffMode !== undefined ? patch.handoffMode : existing.handoffMode ?? 'managed',
+        patch.orchestrationState !== undefined ? patch.orchestrationState : existing.orchestrationState ?? 'idle',
+        patch.maxActiveTasks !== undefined ? patch.maxActiveTasks : existing.maxActiveTasks ?? 12,
+        patch.maxRevisions !== undefined ? patch.maxRevisions : existing.maxRevisions ?? 5,
+        patch.budgetUsd !== undefined ? patch.budgetUsd : existing.budgetUsd ?? null,
+        patch.closedAt !== undefined ? patch.closedAt : existing.closedAt ?? null,
+        now,
+        tagId
+      )
+    return this.getTag(tagId)
   }
 
   listTags(): TagRecord[] {
@@ -293,19 +354,65 @@ export class ProjectTagRepository {
     }
 
     const createdAt = existing?.createdAt ?? now
+    const goal = input.goal !== undefined ? input.goal : (existing?.goal ?? null)
+    const acceptanceCriteria =
+      input.acceptanceCriteria !== undefined
+        ? input.acceptanceCriteria
+        : (existing?.acceptanceCriteria ?? null)
+    const constraintsText =
+      input.constraintsText !== undefined
+        ? input.constraintsText
+        : (existing?.constraintsText ?? null)
+    const handoffMode = input.handoffMode ?? existing?.handoffMode ?? 'managed'
+    const orchestrationState = input.orchestrationState ?? existing?.orchestrationState ?? 'idle'
+    const maxActiveTasks = input.maxActiveTasks ?? existing?.maxActiveTasks ?? 12
+    const maxRevisions = input.maxRevisions ?? existing?.maxRevisions ?? 5
+    const budgetUsd = input.budgetUsd !== undefined ? input.budgetUsd : (existing?.budgetUsd ?? null)
+    const closedAt = input.closedAt !== undefined ? input.closedAt : (existing?.closedAt ?? null)
+
     this.db
       .prepare(
         `
-        INSERT INTO tags (id, name, project_id, project_name, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO tags (
+          id, name, project_id, project_name,
+          goal, acceptance_criteria, constraints_text, handoff_mode,
+          orchestration_state, max_active_tasks, max_revisions, budget_usd, closed_at,
+          created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           project_id = excluded.project_id,
           project_name = excluded.project_name,
+          goal = excluded.goal,
+          acceptance_criteria = excluded.acceptance_criteria,
+          constraints_text = excluded.constraints_text,
+          handoff_mode = excluded.handoff_mode,
+          orchestration_state = excluded.orchestration_state,
+          max_active_tasks = excluded.max_active_tasks,
+          max_revisions = excluded.max_revisions,
+          budget_usd = excluded.budget_usd,
+          closed_at = excluded.closed_at,
           updated_at = excluded.updated_at
         `
       )
-      .run(id, name, projectId, projectName, createdAt, now)
+      .run(
+        id,
+        name,
+        projectId,
+        projectName,
+        goal,
+        acceptanceCriteria,
+        constraintsText,
+        handoffMode,
+        orchestrationState,
+        maxActiveTasks,
+        maxRevisions,
+        budgetUsd,
+        closedAt,
+        createdAt,
+        now
+      )
 
     if (existing && existing.name !== name) {
       this.db

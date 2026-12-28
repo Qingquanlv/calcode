@@ -12,9 +12,7 @@ export interface HandoffOptionCardItem {
 
 const OPTION_KEYS = ['A', 'B', 'C', 'D', 'E'] as const
 
-function assignKeys(
-  raw: Array<Omit<HandoffOptionCardItem, 'key'>>
-): HandoffOptionCardItem[] {
+function assignKeys(raw: Array<Omit<HandoffOptionCardItem, 'key'>>): HandoffOptionCardItem[] {
   const limited = raw.slice(0, OPTION_KEYS.length)
   const hasRecommended = limited.some((item) => item.recommended)
   return limited.map((item, idx) => ({
@@ -24,13 +22,16 @@ function assignKeys(
   }))
 }
 
+function isMissingDiff(item: TriageQueueItem) {
+  return (
+    item.category === 'waiting_human' &&
+    item.automation?.lastError === t('智能体已正常退出，但 Worktree 无新提交或文件改动，请人工核查会话输出')
+  )
+}
+
 export function shouldAutoAnalyzeTriageItem(item: TriageQueueItem): boolean {
   if (!item.hasSession || item.tool === 'event') return false
-  return (
-    item.category === 'questioning' ||
-    item.category === 'error' ||
-    item.category === 'waiting_human'
-  )
+  return item.category === 'questioning' || item.category === 'error' || item.category === 'waiting_human'
 }
 
 /**
@@ -45,10 +46,9 @@ export function resolveTriageDecisionQuestion(item: TriageQueueItem): string {
 
   switch (item.category) {
     case 'questioning':
-      return hasDistinctSnippet
-        ? snippet
-        : t('子智能体正在等待你的确认，请选择处理方式：')
+      return hasDistinctSnippet ? snippet : t('子智能体正在等待你的确认，请选择处理方式：')
     case 'waiting_human':
+      if (isMissingDiff(item)) return t('没有检测到代码变更。交付物是否在会话或共享目录中？')
       if (!item.automation?.lastError && hasDistinctSnippet) return snippet
       return t('该任务需要人工介入，请选择下一步处理方式：')
     case 'error':
@@ -111,20 +111,37 @@ export function buildTriageHandoffOptions(item: TriageQueueItem): HandoffOptionC
       })
     }
 
+    if (
+      auto?.worktreePath &&
+      !auto.pendingCommentCount &&
+      auto.prState !== 'merged' &&
+      (!auto.workerSummary || auto.prCiStatus === 'failing')
+    ) {
+      list.push({
+        label: t('核对交付物'),
+        description: t('请智能体列出结果、文件位置及尚未完成的验收项'),
+        action: 'reply',
+        replyText: t(
+          '请只核对本轮已有交付物，列出结果、文件位置、验证证据和未完成项。不要修改文件、重跑或推送。'
+        ),
+        recommended: true
+      })
+    }
     list.push({
-      label: auto ? t('验收完成并清理 Worktree') : t('验收完成'),
-      description: auto
+      label: auto?.worktreePath ? t('验收完成并清理 Worktree') : t('验收完成'),
+      description: auto?.worktreePath
         ? t('标记完成并自动清理干净的隔离 Worktree 与已合分支')
         : t('标记本轮任务已验收完成'),
       action: 'complete',
-      recommended: list.length === 0
+      recommended: list.length === 0 && (!auto?.worktreePath || auto.prState === 'merged')
     })
 
-    if (auto) {
+    if (auto?.worktreePath) {
       list.push({
         label: t('仅验收完成，保留 Worktree'),
         description: t('关闭子任务但保留本地分支与目录方便二次核对'),
-        action: 'complete_keep_worktree'
+        action: 'complete_keep_worktree',
+        recommended: list.length === 1 && auto.prState !== 'merged'
       })
     }
 
@@ -137,6 +154,25 @@ export function buildTriageHandoffOptions(item: TriageQueueItem): HandoffOptionC
     }
 
     return assignKeys(list)
+  }
+
+  if (isMissingDiff(item) && !item.analysis) {
+    return assignKeys([
+      {
+        label: t('核对交付物'),
+        description: t('请智能体列出结果、文件位置及尚未完成的验收项'),
+        action: 'reply',
+        replyText: t(
+          '请只核对本轮已有交付物，列出结果、文件位置、验证证据和未完成项。不要修改文件、重跑或推送。'
+        ),
+        recommended: true
+      },
+      {
+        label: t('暂不自动处理，保留现场'),
+        description: t('忽略本轮提醒，保留当前改动与子会话待人工接管'),
+        action: 'dismiss'
+      }
+    ])
   }
 
   // 3. Open blocker / questioning / error / waiting_human (AI-analyzed options first, deterministic fallback)
@@ -183,10 +219,10 @@ export function buildTriageHandoffOptions(item: TriageQueueItem): HandoffOptionC
     })
   } else if (list.length === 0) {
     list.push({
-      label: t('按推荐方案继续推进'),
-      description: t('指示子会话按当前最优方案继续完成并自检'),
+      label: t('请说明选择的影响'),
+      description: t('补充各方案的风险和建议依据，等待确认'),
       action: 'reply',
-      replyText: t('请继续按方案推进并完成验证。'),
+      replyText: t('请列出可选方案、各自影响和推荐依据，先等我确认，不执行变更。'),
       recommended: true
     })
   }

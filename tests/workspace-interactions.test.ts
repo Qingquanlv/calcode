@@ -452,7 +452,7 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
     expect(cards()).toHaveLength(events.length)
     const first = cards().find(card => card.getAttribute('aria-label') === 'Task 0')!
     const width = first.style.width
-    const edit = first.querySelector<HTMLButtonElement>('[aria-label="编辑日程 Task 0"]')!
+    expect(first.querySelector('[aria-label="编辑日程 Task 0"]')).toBeNull()
     expect(labels).toHaveBeenCalled()
     labels.mockClear()
     query('Task')
@@ -464,7 +464,7 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
     expect(first.getAttribute('aria-hidden')).toBe('true')
     expect(first.style.visibility).toBe('hidden')
     expect(first.hasAttribute('data-calendar-event')).toBe(false)
-    act(() => edit.click())
+    act(() => { first.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })) })
     expect(document.querySelector('[aria-label="日程标题"]')).toBeNull()
     query('special')
     expect(cards()[0]).toBe(first)
@@ -485,10 +485,8 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
     expect(cards()[0].getAttribute('data-task-status')).toBe('completed')
     expect(listProjects).toHaveBeenCalledOnce()
     expect(listProjects).toHaveBeenCalledWith({ metadataOnly: true })
-    act(() => edit.focus())
-    expect(edit.querySelector('svg')).toBeTruthy()
     labels.mockClear()
-    await act(async () => edit.click())
+    await act(async () => { first.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })) })
     expect(listProjects).toHaveBeenLastCalledWith({ includeRemote: false })
     const title = () => document.querySelector<HTMLInputElement>('[aria-label="日程标题"]')
     expect(title()?.value).toBe('Task 0')
@@ -514,7 +512,7 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
     expect(title()).toBeNull()
     expect(search.closest('[aria-hidden="true"]')).toBeNull()
     expect(labels).not.toHaveBeenCalled()
-    act(() => edit.click())
+    act(() => { first.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })) })
     expect(document.querySelector('[data-prerequisite-chip="plan-1"]')).toBeNull()
     expect(listProjects).toHaveBeenCalledTimes(2)
     act(() => root.render(null))

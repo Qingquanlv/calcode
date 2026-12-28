@@ -72,6 +72,11 @@ export interface TaskChatMentionedRow {
 
 export type TaskChatActiveSkill = 'general' | 'breakdown' | 'planning' | 'summary'
 
+/** One manual conversation, independent of the status of its scheduled tasks. */
+export type TaskChatState =
+  | 'idle' | 'queued' | 'thinking' | 'compacting' | 'tool' | 'streaming'
+  | 'question' | 'plan' | 'answered' | 'stopped' | 'error'
+
 export interface TaskChatToolStep {
   name: string
   label: string
@@ -89,6 +94,7 @@ export interface TaskChatProgressEvent {
     | 'done'
   skill?: TaskChatActiveSkill
   toolName?: string
+  callId?: string
   label?: string
   ok?: boolean
   delta?: string
@@ -134,6 +140,8 @@ export interface TaskChatTriggerSource {
 
 export interface TaskChatHistoryQuery {
   limit?: number
+  /** Text-only review cards do not need to read/encode images from disk. */
+  includeImagePreviews?: boolean
   /** Exclusive history cursor, including ties at the same millisecond. Takes precedence over beforeCreatedAt. */
   beforeMessageId?: string
   beforeCreatedAt?: number
@@ -206,4 +214,52 @@ export interface VoiceInputEvent {
   type: 'ready' | 'partial' | 'final' | 'error' | 'stopped'
   text?: string
   error?: string
+}
+
+export type MemoryProvenance = 'user_confirmed' | 'tool_fact' | 'agent_candidate'
+
+export type MemoryEntryStatus = 'active' | 'pending_review' | 'conflict' | 'expired' | 'deleted'
+
+export interface MemoryEntryMeta {
+  id: string
+  bucket: 'user' | 'memory' | 'daily' | 'candidate'
+  targetBucket?: 'user' | 'memory' | 'daily'
+  title: string
+  content: string
+  provenance: MemoryProvenance
+  status: MemoryEntryStatus
+  sourceThreadId: string | null
+  sourceMessageId: string | null
+  userQuote: string | null
+  conflictWithId: string | null
+  expiresAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export type ChiefOfStaffProactivity = 'silent' | 'briefings_only' | 'balanced' | 'proactive'
+
+export interface DeterministicBriefingAction {
+  rank: 1 | 2 | 3
+  kind: 'unblock' | 'permit' | 'plan' | 'review'
+  title: string
+  reason: string
+  targetKey: string
+}
+
+export interface DeterministicBriefing {
+  kind: 'morning' | 'nudge' | 'evening' | 'weekly'
+  dayBucket: string
+  generatedAt: number
+  headline: string
+  metrics: {
+    waitingCount: number
+    windowUsedMin: number
+    windowTotalMin: number
+    flowEfficiencyPct: number | null
+    activeConcurrency: number
+    pendingMemories: number
+  }
+  topActions: DeterministicBriefingAction[]
+  degradedWithoutLlm: boolean
 }

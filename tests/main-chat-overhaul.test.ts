@@ -103,6 +103,10 @@ describe('Main Chat P0 & P1 Architecture Overhaul', () => {
     })
     const day1SessionId = day1.assistantMessage.sessionId!
 
+    cache.updateChatSessionState(day1SessionId, {
+      compactionSummary: '摘要'.repeat(800) + ' 待办：测试登录 eventId=local-night'
+    })
+
     // Advance past 04:00 AM (local time) into the next logical day
     currentNow = new Date(2026, 11, 21, 9, 15, 0).getTime()
     fetchFn.mockResolvedValueOnce(
@@ -123,6 +127,8 @@ describe('Main Chat P0 & P1 Architecture Overhaul', () => {
     expect(day2Session.compactionSummary).toContain('calcode::auth-fix')
     expect(day2Session.compactionSummary).toContain('feat/warm-rollover')
     expect(day2Session.compactionSummary).toContain('方案 B')
+    expect(day2Session.compactionSummary).toContain('测试登录')
+    expect(day2Session.compactionSummary).toContain('eventId=local-night')
 
     // Zero extra LLM calls: only 2 fetch calls total (Turn 1 + Turn 2), and Turn 2 sees the handover
     expect(fetchFn).toHaveBeenCalledTimes(2)
@@ -216,6 +222,7 @@ describe('Main Chat P0 & P1 Architecture Overhaul', () => {
     expect(priorUserMsg?.content).toContain('[本轮附加引用锚点:')
     expect(priorUserMsg?.content).toContain(`eventId=${ev.eventId}`)
     expect(priorUserMsg?.content).toContain('sessionId=sess-anchor-99')
+    expect(priorUserMsg?.content).toContain('rowId=row-anchor-1')
   })
 
   it('P0-3: injects <memory_live_updates> on the very next turn without mutating the frozen System Prompt prefix', async () => {
@@ -352,6 +359,7 @@ describe('Main Chat P0 & P1 Architecture Overhaul', () => {
 
   it('P1-6: streams HTTP SSE text deltas, resets pre-tool preamble, assembles streamed tool_calls, and gates CLI tool XML', async () => {
     const progressEvents: TaskChatProgressEvent[] = []
+    const states: string[] = []
     const service = new TaskChatService({
       cache,
       settingsStore,
@@ -359,6 +367,7 @@ describe('Main Chat P0 & P1 Architecture Overhaul', () => {
       nowFn: () => currentNow,
       fetchFn,
       onProgress: (ev) => progressEvents.push(ev),
+      onState: (key, state) => states.push(`${key}:${state}`),
       getBoard: async () => ({ rows: [], warnings: [], lastSyncedAt: currentNow }),
       getSessionDetail: async () => ({ state: null, summary: null }),
       searchSessions: async () => []
@@ -391,6 +400,10 @@ describe('Main Chat P0 & P1 Architecture Overhaul', () => {
     })
 
     expect(res.assistantMessage.content).toBe('明天日历完全空闲。')
+    expect(states).toEqual([
+      'main:thinking', 'main:streaming', 'main:thinking', 'main:tool',
+      'main:thinking', 'main:streaming', 'main:answered'
+    ])
     expect(res.assistantMessage.toolTrace).toEqual([
       { name: 'list_calendar_events', label: expect.any(String), ok: true }
     ])

@@ -290,17 +290,23 @@ describe('SessionChatService', () => {
 
   it('survives disconnectAll() with DetachedCliRunner and streams remaining output after reattachActiveRuns()', async () => {
     const fakeAgyPath = join(tempDir, 'fake-agy-detached.js')
+    const releaseFile = join(tempDir, 'release-detached-1')
     writeFileSync(
       fakeAgyPath,
       [
-        '#!/usr/bin/env node',
+        `#!${process.execPath}`,
+        'const fs = require("node:fs");',
+        `const releaseFile = ${JSON.stringify(releaseFile)};`,
         'process.stdin.resume();',
         'process.stdout.write(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "第一段" } }) + "\\n");',
-        'setTimeout(() => {',
+        'const deadline = Date.now() + 12000;',
+        'const timer = setInterval(() => {',
+        '  if (!fs.existsSync(releaseFile) && Date.now() < deadline) return;',
+        '  clearInterval(timer);',
         '  process.stdout.write(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "第二段" } }) + "\\n");',
         '  process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "第一段第二段" } }) + "\\n");',
         '  process.exit(0);',
-        '}, 300);'
+        '}, 25);'
       ].join('\n') + '\n',
       'utf8'
     )
@@ -355,6 +361,8 @@ describe('SessionChatService', () => {
     expect(service2.isSending('agy', 'agy-det-1')).toBe(true)
     expect(events2[0]).toEqual({ tool: 'agy', sessionId: 'agy-det-1', started: true })
 
+    // Release the detached worker only after reattach has succeeded
+    writeFileSync(releaseFile, 'go', 'utf8')
     await donePromise
     const combined = events2.filter((e) => e.chunk).map((e) => e.chunk).join('')
     expect(combined).toContain('第二段')
@@ -407,17 +415,23 @@ describe('SessionChatService', () => {
 
   it('preserves origin=automation across disconnectAll and reattachActiveRuns (Important #3)', async () => {
     const fakeAgyPath = join(tempDir, 'fake-agy-origin.mjs')
+    const releaseFile = join(tempDir, 'release-origin-1')
     writeFileSync(
       fakeAgyPath,
       [
         `#!${process.execPath}`,
+        'import fs from "node:fs"',
+        `const releaseFile = ${JSON.stringify(releaseFile)}`,
         'process.stdin.resume()',
         'process.stdin.on("end", () => {',
         '  console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "auto-start" } }))',
-        '  setTimeout(() => {',
+        '  const deadline = Date.now() + 12000',
+        '  const timer = setInterval(() => {',
+        '    if (!fs.existsSync(releaseFile) && Date.now() < deadline) return',
+        '    clearInterval(timer)',
         '    console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "auto-done" } }))',
         '    console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "auto-done" } }))',
-        '  }, 800)',
+        '  }, 25)',
         '})'
       ].join('\n')
     )
@@ -460,6 +474,7 @@ describe('SessionChatService', () => {
       onTurnCompleted
     })
     expect(service2.reattachActiveRuns()).toBe(1)
+    writeFileSync(releaseFile, 'go', 'utf8')
     await service2.waitForSendDone('agy', 'conv-origin-auto-1', 10_000)
 
     expect(onTurnCompleted).toHaveBeenCalledTimes(1)

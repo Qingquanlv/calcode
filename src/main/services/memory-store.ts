@@ -7,6 +7,8 @@ import {
 import { dirname, join } from 'node:path'
 import { t } from '../../shared/i18n'
 import { pad2 } from '../../shared/format'
+import type { MemoryEntryMeta, MemoryProvenance } from '../../shared/types'
+import type { AppCacheDb } from '../db/app-cache'
 
 const MEMORY_MD_MAX_CHARS = 2200
 export const USER_MD_MAX_CHARS = 1400
@@ -142,10 +144,12 @@ function saveAtomically(path: string, text: string): void {
 export class MemoryStore {
   readonly rootDir: string
   private readonly dailyDir: string
+  private readonly cache: AppCacheDb | null
 
-  constructor(rootDir: string) {
+  constructor(rootDir: string, cache: AppCacheDb | null = null) {
     this.rootDir = rootDir
     this.dailyDir = join(rootDir, 'daily')
+    this.cache = cache
   }
 
   private checkDirectories(daily: boolean): void {
@@ -213,17 +217,42 @@ export class MemoryStore {
     }
   }
 
+  hasMetadataCache(): boolean {
+    return this.cache !== null
+  }
+
+  private filterExpiredLines(target: 'user' | 'memory', rawText: string, nowMs: number): string {
+    if (!this.cache) return rawText
+    const inactiveContents = new Set(
+      this.cache
+        .listMemoryEntriesMeta({ bucket: target })
+        .filter((e) => e.status !== 'active' || (e.expiresAt !== null && e.expiresAt <= nowMs))
+        .map((e) => `${e.title}: ${e.content}`.trim())
+    )
+    if (inactiveContents.size === 0) return rawText
+    return rawText
+      .split('\n')
+      .filter((line) => {
+        const cleaned = line.trim().replace(/^[-*+]\s+/, '')
+        return !inactiveContents.has(cleaned)
+      })
+      .join('\n')
+      .trim()
+  }
+
   /** Capture once per session. Full documents remain available through memory_get. */
   buildFrozenSnapshot(nowMs = Date.now()): string {
     const sections: string[] = []
-    const add = (path: string, label: string, limit: number) => {
-      const text = this.readForModel(path)?.trim()
+    const add = (path: string, label: string, limit: number, bucket?: 'user' | 'memory') => {
+      const raw = this.readForModel(path)?.trim()
+      if (!raw) return
+      const text = bucket ? this.filterExpiredLines(bucket, raw, nowMs) : raw
       if (!text) return
       const excerpt = text.length > limit ? text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '') + '…' : text
       sections.push(`### ${label} (${path})\n${excerpt}`)
     }
-    add('USER.md', '用户画像与偏好', USER_MD_MAX_CHARS)
-    add('MEMORY.md', '长期项目与决策记忆', MEMORY_MD_MAX_CHARS)
+    add('USER.md', '用户画像与偏好', USER_MD_MAX_CHARS, 'user')
+    add('MEMORY.md', '长期项目与决策记忆', MEMORY_MD_MAX_CHARS, 'memory')
 
     const today = computeLogicalDayBucket(nowMs)
     const daily: string[] = []
@@ -405,7 +434,6 @@ export class MemoryStore {
         const positions = terms.map(term => lower.indexOf(term)).filter(index => index >= 0)
         if (!positions.length) continue
         const score = positions.length * boost
-        if (matches.length === limit && score <= matches[limit - 1].score) continue
 
         // A long preceding line must not push the actual match out of the preview.
         let first = Math.max(0, i - 1)
@@ -417,6 +445,21 @@ export class MemoryStore {
           const body = line.slice(from, from + 318).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '')
           snippet = (from ? '…' : '') + body + (from + 318 < line.length ? '…' : '')
         }
+        // Neighboring hits share context. Keep the strongest score and one bounded excerpt.
+        const overlap = matches.find(item => item.hit.file === file &&
+          item.hit.lineEnd >= first + 1 && item.hit.lineStart <= last + 1)
+        if (overlap) {
+          const start = Math.min(first, overlap.hit.lineStart - 1)
+          const end = Math.max(last, overlap.hit.lineEnd - 1)
+          const combined = lines.slice(start, end + 1).join('\n').trim()
+          if (combined.length <= 320) {
+            overlap.hit = { file, lineStart: start + 1, lineEnd: end + 1, snippet: combined }
+            overlap.score = Math.max(score, overlap.score)
+            matches.sort((a, b) => b.score - a.score)
+            continue
+          }
+        }
+        if (matches.length === limit && score <= matches[limit - 1].score) continue
         if (matches.some(item => item.hit.file === file && item.hit.snippet === snippet)) continue
         matches.push({ score, hit: { file, lineStart: first + 1, lineEnd: last + 1, snippet } })
         matches.sort((a, b) => b.score - a.score)
@@ -424,5 +467,165 @@ export class MemoryStore {
       }
     }
     return matches.map(item => item.hit)
+  }
+
+  /**
+   * Dual-track tracked memory write:
+   * - Unconfirmed model inferences targeting USER.md / MEMORY.md are ALWAYS staged in `candidate` (`pending_review`).
+   * - Conflicting active entries with the same title are flagged as `conflict` without silently overwriting existing memory.
+   * - Explicit user commands (with quote) or daily logs write through and record provenance metadata.
+   */
+  proposeOrWriteTrackedMemory(input: {
+    target: 'user' | 'memory' | 'daily'
+    title: string
+    content: string
+    provenance: MemoryProvenance
+    explicitUserCommand: boolean
+    sourceThreadId?: string | null
+    sourceMessageId?: string | null
+    userQuote?: string | null
+    expiresAt?: number | null
+    nowMs?: number
+  }): { ok: boolean; staged: boolean; conflict: boolean; entry: MemoryEntryMeta; error?: string } {
+    const nowMs = input.nowMs ?? Date.now()
+    const cleanTitle = input.title.trim()
+    const cleanContent = input.content.trim()
+    const validationErr = validateMemoryContent(`${cleanTitle}\n${cleanContent}`)
+    if (validationErr) {
+      throw new Error(validationErr)
+    }
+
+    const requiresStaging =
+      (input.target === 'user' || input.target === 'memory') &&
+      (!input.explicitUserCommand || input.provenance === 'agent_candidate' || !input.userQuote?.trim())
+
+    if (!requiresStaging && (input.target === 'user' || input.target === 'memory') && this.cache) {
+      const existing = this.cache.findActiveMemoryByTitle(input.target, cleanTitle, nowMs)
+      if (existing && existing.content.trim() !== cleanContent) {
+        const conflictEntry: MemoryEntryMeta = {
+          id: `mem-${randomUUID().slice(0, 12)}`,
+          bucket: 'candidate',
+          targetBucket: input.target,
+          title: cleanTitle,
+          content: cleanContent,
+          provenance: input.provenance,
+          status: 'conflict',
+          sourceThreadId: input.sourceThreadId ?? null,
+          sourceMessageId: input.sourceMessageId ?? null,
+          userQuote: input.userQuote?.trim() || null,
+          conflictWithId: existing.id,
+          expiresAt: input.expiresAt ?? null,
+          createdAt: nowMs,
+          updatedAt: nowMs
+        }
+        const saved = this.cache.insertMemoryEntryMeta(conflictEntry)
+        return { ok: true, staged: true, conflict: true, entry: saved }
+      }
+    }
+
+    const entry: MemoryEntryMeta = {
+      id: `mem-${randomUUID().slice(0, 12)}`,
+      bucket: requiresStaging ? 'candidate' : input.target,
+      targetBucket: input.target,
+      title: cleanTitle,
+      content: cleanContent,
+      provenance: requiresStaging ? 'agent_candidate' : input.provenance,
+      status: requiresStaging ? 'pending_review' : 'active',
+      sourceThreadId: input.sourceThreadId ?? null,
+      sourceMessageId: input.sourceMessageId ?? null,
+      userQuote: input.userQuote?.trim() || null,
+      conflictWithId: null,
+      expiresAt: input.expiresAt ?? null,
+      createdAt: nowMs,
+      updatedAt: nowMs
+    }
+
+    const saved = this.cache ? this.cache.insertMemoryEntryMeta(entry) : entry
+    if (!requiresStaging) {
+      this.writeMemory({
+        target: input.target,
+        content: `${cleanTitle}: ${cleanContent}`,
+        mode: 'append',
+        nowMs
+      })
+    }
+    return { ok: true, staged: requiresStaging, conflict: false, entry: saved }
+  }
+
+  approveCandidateMemory(
+    entryId: string,
+    nowMs = Date.now()
+  ): { ok: boolean; entry?: MemoryEntryMeta; error?: string } {
+    if (!this.cache) return { ok: false, error: t('未初始化记忆元数据存储') }
+    const existing = this.cache.getMemoryEntryMeta(entryId)
+    if (!existing) return { ok: false, error: t('未找到对应的候选记忆') }
+    const targetBucket: 'user' | 'memory' =
+      existing.targetBucket === 'user' || existing.bucket === 'user' ? 'user' : 'memory'
+    const updated = this.cache.updateMemoryEntryMeta(entryId, {
+      bucket: targetBucket,
+      provenance: 'user_confirmed',
+      status: 'active',
+      conflictWithId: null,
+      updatedAt: nowMs
+    })
+    if (!updated) return { ok: false, error: t('更新记忆状态失败') }
+    this.writeMemory({
+      target: targetBucket,
+      content: `${updated.title}: ${updated.content}`,
+      mode: 'append',
+      nowMs
+    })
+    return { ok: true, entry: updated }
+  }
+
+  resolveMemoryConflict(
+    entryId: string,
+    resolution: 'keep_new' | 'keep_old',
+    nowMs = Date.now()
+  ): { ok: boolean } {
+    if (!this.cache) return { ok: false }
+    const entry = this.cache.getMemoryEntryMeta(entryId)
+    if (!entry) return { ok: false }
+    if (resolution === 'keep_old') {
+      this.cache.updateMemoryEntryMeta(entryId, { status: 'deleted', updatedAt: nowMs })
+      return { ok: true }
+    }
+    const targetBucket: 'user' | 'memory' =
+      entry.targetBucket === 'user' || entry.bucket === 'user' ? 'user' : 'memory'
+    const oldEntry = entry.conflictWithId ? this.cache.getMemoryEntryMeta(entry.conflictWithId) : null
+    if (entry.conflictWithId) {
+      this.cache.updateMemoryEntryMeta(entry.conflictWithId, { status: 'expired', updatedAt: nowMs })
+    }
+    this.cache.updateMemoryEntryMeta(entryId, {
+      bucket: targetBucket,
+      provenance: 'user_confirmed',
+      status: 'active',
+      conflictWithId: null,
+      updatedAt: nowMs
+    })
+    const existingDoc = targetBucket === 'user' ? this.getUserMd() : this.getMemoryMd()
+    const oldLineKey = oldEntry ? `${oldEntry.title}: ${oldEntry.content}`.trim() : null
+    const cleanedDoc = oldLineKey
+      ? existingDoc
+          .split('\n')
+          .filter((line) => line.trim().replace(/^[-*+]\s+/, '') !== oldLineKey)
+          .join('\n')
+          .trim()
+      : existingDoc.trim()
+    const nextDoc = cleanedDoc ? `${cleanedDoc}\n- ${entry.title}: ${entry.content}` : `- ${entry.title}: ${entry.content}`
+    this.writeMemory({
+      target: targetBucket,
+      content: nextDoc,
+      mode: 'replace',
+      nowMs
+    })
+    return { ok: true }
+  }
+
+  listActiveTrackedMemories(nowMs = Date.now()): MemoryEntryMeta[] {
+    if (!this.cache) return []
+    return this.cache
+      .listMemoryEntriesMeta({ status: 'active' })
+      .filter((entry) => entry.expiresAt === null || entry.expiresAt > nowMs)
   }
 }

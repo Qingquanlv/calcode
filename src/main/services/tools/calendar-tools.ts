@@ -1,6 +1,6 @@
+import { validScope } from '../workbench'
 import type {
   AgentEffortLevel,
-  AgentLauncherTool,
   CalendarAutomationSnapshot,
   CalendarChatMutationAction,
   CalendarLaunchMode,
@@ -8,10 +8,14 @@ import type {
 } from '../../../shared/types'
 import { isTaskPriority } from '../../../shared/types'
 import { t } from '../../../shared/i18n'
-import { LAUNCHER_TOOLS } from '../../../shared/agents'
+import { TOOL_LABELS } from '../../../shared/agents'
 import type { OpenAiToolDefinition } from '../openai-client'
 import { resolveTagSharedDir } from '../tag-shared-dir'
 import {
+  CHAT_AGENT_PARAMETER,
+  notifyAutomationSaved,
+  resolveChatAgent,
+  resolveChatProject,
   clipText,
   formatLocalIso,
   formatShortRange,
@@ -53,6 +57,7 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          reviewScope: { type:'string', description:'仅集中验收日程使用，跨标签为 all，指定范围为 tag:ID 或 project:ID。勿同时指定自动化任务。' },
           projectName: {
             type: 'string',
             description: '项目名，无则留空'
@@ -81,10 +86,6 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '可选目标日历名，留空使用默认写入日历'
           },
-          taskId: {
-            type: 'string',
-            description: '可选，所属父 Task ID（来自 inspect_automation_status 或 submit_automation_task）'
-          },
           sourceKind: {
             type: 'string',
             enum: ['manual', 'github', 'gitlab'],
@@ -112,11 +113,7 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '可选，本地执行项目 ID（用于自动建 Worktree 和拉起 Agent）'
           },
-          agentTool: {
-            type: 'string',
-            enum: ['codex', 'claude-code', 'agy', 'opencode', 'deepseek-harness'],
-            description: '可选，绑定执行的本地智能体'
-          },
+          agentTool: CHAT_AGENT_PARAMETER,
           agentModel: {
             type: 'string',
             description: '可选，智能体模型名'
@@ -169,6 +166,7 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '来自 list_calendar_events 的 eventId'
           },
+          reviewScope: { type:'string', description:'集中验收范围 all、tag:ID 或 project:ID，传空字符串取消集中验收，省略则保持。' },
           projectName: {
             type: 'string',
             description: '可选项目名'
@@ -213,7 +211,7 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             description: '重复日程修改范围，默认 thisEvent'
           }
         },
-        required: ['eventId', 'title', 'startAt', 'endAt']
+        required: ['eventId']
       }
     }
   },
@@ -268,7 +266,7 @@ export function executeCalendarTool(
     const localCache = ctx.cache.getLocalCalendarCache()
     const events = ctx.cache.listEffectiveCalendarEventsInWindow(startAt, endAt)
     const automationsByEventId = new Map(
-      ctx.cache.listCalendarAutomations().map((a) => [a.eventId, a])
+      ctx.cache.listCalendarAutomations({ eventIds: events.slice(0, 120).map(ev => ev.eventId) }).map((a) => [a.eventId, a])
     )
     return {
       ok: true,
@@ -277,8 +275,11 @@ export function executeCalendarTool(
         defaultCalendarName: ctx.settingsStore.getDefaultWriteCalendar() || localCache.defaultCalendarName,
         projectSuggestions: ctx.cache.listKnownProjectNames(),
         pendingLocalOpsCount: localCache.pendingOps.length,
+        total: events.length,
+        truncated: events.length > 120,
         events: events.slice(0, 120).map((ev) => ({
           eventId: ev.eventId,
+          reviewScope: ev.reviewScope,
           projectName: ev.projectName,
           title: ev.title,
           priority: automationsByEventId.get(ev.eventId)?.priority ?? 'P1',
@@ -321,8 +322,10 @@ export function executeCalendarTool(
     const dependsOnEventIds = Array.isArray(rawArgs.dependsOnEventIds)
       ? rawArgs.dependsOnEventIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
       : []
-    const projectId =
-      typeof rawArgs.projectId === 'string' && rawArgs.projectId.trim() ? rawArgs.projectId.trim() : null
+    const agentTool = resolveChatAgent(rawArgs.agentTool)
+    // A plain calendar label must not opt the user into project automation.
+    const projectId = resolveChatProject(ctx.cache, rawArgs,
+      Boolean(agentTool || rawArgs.autoCreateSession === true || rawArgs.createWorktree === true))
     const sourceUrl = parseSafeSourceUrl(rawArgs.sourceUrl)
 
     const dedup = resolveOrBlockSourceRefTask(ctx.cache, {
@@ -338,7 +341,7 @@ export function executeCalendarTool(
           created: false,
           duplicateBlocked: true,
           existingScheduledEvents: dedup.existingScheduledEvents,
-          message: t('该工单已有未关闭的排期任务，已跳过重复创建。如需为同一标签追加新时段，请传入 taskId 重试。')
+          message: t('该工单已有未关闭的排期任务，已跳过重复创建。如需为同一标签追加新时段，请传入 tagId 重试。')
         }
       }
     }
@@ -347,10 +350,6 @@ export function executeCalendarTool(
     const project = effectiveProjectId ? ctx.cache.getProjectById(effectiveProjectId) : null
     const projectName = project?.name ||
       (typeof rawArgs.projectName === 'string' ? rawArgs.projectName.trim() : '')
-    const rawAgentTool = typeof rawArgs.agentTool === 'string' ? rawArgs.agentTool.trim() : ''
-    const agentTool = LAUNCHER_TOOLS.includes(rawAgentTool as AgentLauncherTool)
-      ? (rawAgentTool as AgentLauncherTool)
-      : null
     // Only an explicit JSON boolean may enable operations on the user's machine.
     const autoCreateSession = rawArgs.autoCreateSession === true
     const resolvedBinding = dedup.resolvedBindingId
@@ -404,11 +403,14 @@ export function executeCalendarTool(
         createWorktree ||
         rawArgs.launchMode
     )
+    const reviewScope = typeof rawArgs.reviewScope === 'string' ? rawArgs.reviewScope : undefined
+    if (rawArgs.reviewScope != null && (!reviewScope || allDay || hasAutomation ||
+        (reviewScope !== 'all' && !validScope(ctx.cache,reviewScope)))) throw new Error(t('集中验收仅适用于不含自动化任务的分时日程'))
     let created: ReturnType<typeof ctx.cache.createLocalCalendarEvent>
     try {
       created = ctx.cache.runInTransaction(() => {
         const item = ctx.cache.createLocalCalendarEvent({
-          projectName, title, startAt, endAt, allDay, notes, calendarName
+          projectName, title, startAt, endAt, allDay, notes, calendarName, reviewScope
         })
         if (hasAutomation) {
           ctx.cache.upsertCalendarAutomation(item.eventId, {
@@ -457,14 +459,8 @@ export function executeCalendarTool(
       baseEventId: created.baseEventId,
       occurrenceAt: created.occurrenceAt
     })
-    if (autoCreateSession && agentTool) action.summary += t(' · 自动拉起 {0}', agentTool)
-    if (hasAutomation) {
-      try {
-        ctx.onAutomationSaved?.()
-      } catch {
-        // A failed notification must not make the model retry a committed event.
-      }
-    }
+    if (autoCreateSession && agentTool) action.summary += t(' · 自动拉起 {0}', TOOL_LABELS[agentTool])
+    if (hasAutomation) notifyAutomationSaved(ctx)
 
     let tagSharedDir: string | undefined
     if (effectiveTagId) {
@@ -480,6 +476,7 @@ export function executeCalendarTool(
         created: true,
         source: 'local_sqlite',
         eventId: created.eventId,
+        reviewScope,
         title: created.title,
         projectName: created.projectName,
         priority: priority ?? 'P1',
@@ -522,6 +519,7 @@ export function executeCalendarTool(
     const span: CalendarMutationSpan =
       rawArgs.span === 'futureEvents' ? 'futureEvents' : 'thisEvent'
     const previousPayload = {
+      ...(existing.reviewScope || rawArgs.reviewScope !== undefined ? {reviewScope:existing.reviewScope ?? null} : {}),
       projectName: existing.projectName ?? '',
       title: existing.title,
       startAt: existing.startAt,
@@ -571,7 +569,7 @@ export function executeCalendarTool(
         span
       })
       if (!deleted) return { ok: false, result: { error: '日程已不存在，请刷新后重试' } }
-      if (existingAuto) ctx.onAutomationSaved?.()
+      if (existingAuto) notifyAutomationSaved(ctx)
       ctx.calendarActions.push({
         kind: 'delete',
         eventId: existing.eventId,
@@ -613,6 +611,9 @@ export function executeCalendarTool(
       nextAllowEarlyStart !== undefined ||
       nextDependsOnEventIds !== undefined
 
+    const reviewScope = rawArgs.reviewScope === undefined ? existing.reviewScope : rawArgs.reviewScope || null
+    if (reviewScope != null && (typeof reviewScope !== 'string' || hasAutomationUpdate || existingAuto || allDay ||
+      (reviewScope !== 'all' && !validScope(ctx.cache,reviewScope)))) throw new Error(t('集中验收仅适用于不含自动化任务的分时日程'))
     let updated: ReturnType<typeof ctx.cache.updateLocalCalendarEvent>
     try {
       updated = ctx.cache.runInTransaction(() => {
@@ -621,6 +622,7 @@ export function executeCalendarTool(
           baseEventId: existing.baseEventId,
           occurrenceAt: existing.occurrenceAt,
           span,
+          reviewScope,
           projectName,
           title,
           startAt,
@@ -677,13 +679,7 @@ export function executeCalendarTool(
     if (!updated) {
       return { ok: false, result: { error: `本地更新日程失败: ${existing.eventId}` } }
     }
-    if (hasAutomationUpdate) {
-      try {
-        ctx.onAutomationSaved?.()
-      } catch {
-        // A failed notification must not make the model retry a committed update.
-      }
-    }
+    if (hasAutomationUpdate) notifyAutomationSaved(ctx)
     const updatedAuto = ctx.cache.getCalendarAutomation(updated.eventId)
     const effectivePriority = updatedAuto?.priority ?? 'P1'
     let updatedTagSharedDir: string | undefined
@@ -724,6 +720,7 @@ export function executeCalendarTool(
       result: {
         source: 'local_sqlite',
         eventId: updated.eventId,
+        reviewScope,
         title: updated.title,
         projectName: updated.projectName,
         priority: effectivePriority,

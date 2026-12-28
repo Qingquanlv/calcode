@@ -1,3 +1,4 @@
+import { scopedProfile } from './workbench'
 import { randomUUID } from 'node:crypto'
 import { t } from '../../shared/i18n'
 import { sessionKey, TOOL_LABELS, type AgentLauncherTool, type ToolType } from '../../shared/agents'
@@ -33,6 +34,7 @@ import {
   type CreateWorktreeResult
 } from './project-git-service'
 import { ensureTagSharedDir, listTagSharedFiles } from './tag-shared-dir'
+import { evaluateTagAndDailyBudget } from './tag-budget-guard'
 
 export const MISSED_GRACE_WINDOW_MS = 15 * 60_000
 const DEFAULT_TICK_INTERVAL_MS = 15_000
@@ -78,6 +80,11 @@ export interface CalendarSessionSchedulerDeps {
     GithubAutomationConfig,
     'dispatchPaused' | 'maxGlobalRunning'
   >
+  getBudgetSpent?: (tagId: string | null) => {
+    tagSpentUsd: number
+    dailySpentUsd: number
+    dailyBudgetUsd?: number | null
+  }
   now?: () => number
   tickIntervalMs?: number
   tagSharedBaseDir?: string
@@ -507,10 +514,24 @@ export class CalendarSessionScheduler {
       const key = workDirKeyOf(automation)
       return running.includes(key) ? t('等待同目录并发任务释放') : null
     }
+    const checkBudget = (automation: CalendarEventAutomation): string | null => {
+      if (!this.deps.getBudgetSpent) return null
+      const spent = this.deps.getBudgetSpent(automation.tagId ?? null)
+      const evalRes = evaluateTagAndDailyBudget({
+        cache: this.deps.cache,
+        tagId: automation.tagId ?? null,
+        tagSpentUsd: spent.tagSpentUsd,
+        dailySpentUsd: spent.dailySpentUsd,
+        dailyBudgetUsd: spent.dailyBudgetUsd
+      })
+      return evalRes.shouldBlockDispatch ? evalRes.reason : null
+    }
     return {
       paused: config.dispatchPaused,
       sameDirReason,
       waitReason(automation: CalendarEventAutomation) {
+        const budgetReason = checkBudget(automation)
+        if (budgetReason) return budgetReason
         if (running.length >= maxGlobal) return t('等待全局并发名额释放 ({0}/{1})', running.length, maxGlobal)
         return sameDirReason(automation)
       },
@@ -1001,7 +1022,8 @@ export class CalendarSessionScheduler {
           worktreeBranch,
           worktreePath: worktreeBranch ? workingDir : null,
           baseBranch: automation.baseBranch,
-          preRunPrompt: effectivePreRunPrompt,
+          preRunPrompt: [effectivePreRunPrompt,scopedProfile(cache,automation.tagId,automation.projectId).context]
+            .filter(Boolean).join('\n\n') || null,
           deliveryMode: effectiveDeliveryMode,
           sourceTriggers,
           sharedTagDir,

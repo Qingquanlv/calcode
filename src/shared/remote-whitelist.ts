@@ -43,6 +43,12 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'getTaskChatHistory', scope: 'read' },
   { method: 'getTaskChatImageDataUrl', scope: 'read' },
   { method: 'getTaskChatMemoryStatus', scope: 'read' },
+  { method: 'listMemoryEntriesMeta', scope: 'read' },
+  { method: 'getChiefOfStaffBriefing', scope: 'read' },
+  { method: 'getWorkbench', scope: 'read' },
+  { method: 'getTagPlan', scope: 'read' },
+  { method: 'previewCloseTagGoal', scope: 'read' },
+  { method: 'probeApprovalCapability', scope: 'read' },
   { method: 'listTriageQueue', scope: 'read' },
 
   // Operational business mutations
@@ -64,6 +70,8 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'triggerCalendarAutomationNow', scope: 'operate', idempotent: true },
   { method: 'upsertTag', scope: 'operate' },
   { method: 'deleteTag', scope: 'operate', sensitive: true },
+  { method: 'confirmTagPlan', scope: 'operate', idempotent: true },
+  { method: 'closeTagGoal', scope: 'operate', sensitive: true, idempotent: true },
   { method: 'createScheduledTask', scope: 'operate', idempotent: true },
   { method: 'completeSubtask', scope: 'operate', sensitive: true, idempotent: true },
   { method: 'stopSubtask', scope: 'operate', sensitive: true, idempotent: true },
@@ -75,6 +83,9 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'dispatchGithubEventToChat', scope: 'operate', idempotent: true },
   { method: 'ignoreGithubEvent', scope: 'operate' },
   { method: 'sendTaskChatMessage', scope: 'operate', idempotent: true },
+  { method: 'sendSideChatMessage', scope: 'operate', idempotent: true },
+  { method: 'approveCandidateMemory', scope: 'operate' },
+  { method: 'resolveMemoryConflict', scope: 'operate' },
   { method: 'ingestTaskChatImages', scope: 'operate' },
   { method: 'deleteTaskChatDraftImage', scope: 'operate' },
   { method: 'cancelTaskChatMessage', scope: 'operate' },
@@ -87,7 +98,8 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'snoozeTriageItem', scope: 'operate' },
   { method: 'dismissTriageItem', scope: 'operate' },
   { method: 'recordHandoffReceipt', scope: 'operate' },
-  { method: 'setTriagePriority', scope: 'operate' }
+  { method: 'setTriagePriority', scope: 'operate' },
+  { method: 'submitSingleRunApproval', scope: 'operate', sensitive: true, idempotent: true }
 ]
 
 const REMOTE_RPC_WHITELIST = new Map<string, RemoteChannelPolicy>(
@@ -101,6 +113,7 @@ export const REMOTE_SSE_EVENT_CHANNELS: ReadonlySet<string> = new Set([
   IPC_EVENTS.onTriageUpdated,
   IPC_EVENTS.onAutomationUpdated,
   IPC_EVENTS.onTaskChatUpdated,
+  IPC_EVENTS.onTaskChatState,
   IPC_EVENTS.onCalendarAutomationUpdated,
   IPC_EVENTS.onTaskChatProgress,
   IPC_EVENTS.onSessionChatStream,

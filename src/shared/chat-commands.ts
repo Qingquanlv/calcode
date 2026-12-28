@@ -5,7 +5,7 @@ import { getLocale } from './i18n'
 export const CHAT_SKILLS = {
   summary: {
     id: 'summary', slash: '/总结', label: '参谋长总结',
-    aliases: ['/summary', '/复盘', '/日报', '/周报', '/review', '/brief'],
+    aliases: ['/summary', '/简报', '/复盘', '/日报', '/周报', '/review', '/brief'],
     description: '复盘进展、生成日报或周报，找出阻塞与待验收任务'
   },
   planning: {

@@ -125,8 +125,9 @@ describe('Gantt grouping', () => {
     expect(table).toContain('data-task-priority="P0"')
     expect(table).toContain('data-task-source="github"')
     expect(table).toContain('data-task-status="answered"')
+    expect(table).toContain('data-provider-brand="openai"')
     for (const label of ['在日历中查看', '引入到主会话', '打开子会话', '选择打开方式']) {
-      expect(table).toContain(`aria-label="${label}"`)
+      expect(table).not.toContain(`aria-label="${label}"`)
     }
     expect(table).toContain(`<div style="height:${TASK_ROW_HEIGHT}px"`)
     expect(header.includes('开始时间')).toBe(width >= 520)
@@ -359,29 +360,21 @@ describe('Gantt completion controls', () => {
     }
 
     const installedTable = await renderTable(installedRow)
-    expect(installedTable).toContain('打开子会话')
-    expect(installedTable).toContain('打开桌面端')
-    expect(installedTable).toContain('aria-haspopup="menu"')
-    expect(installedTable).toContain('选择打开方式')
+    expect(installedTable).toContain('data-provider-brand="openai"')
+    expect(installedTable).not.toContain('aria-label="打开子会话"')
 
     const installedDrawer = await renderDrawer(installedRow)
     expect(installedDrawer).toContain('打开桌面端')
     expect(installedDrawer).toContain('aria-haspopup="menu"')
 
     const missingTable = await renderTable(missingAppRow)
-    expect(missingTable).toContain('打开子会话')
-    expect(missingTable).toContain('打开终端')
-    expect(missingTable).toContain('aria-haspopup="menu"')
+    expect(missingTable).toContain('data-provider-brand="openai"')
+    expect(missingTable).not.toContain('aria-label="打开子会话"')
 
     const missingDrawer = await renderDrawer(missingAppRow)
     expect(missingDrawer).toContain('打开终端')
     expect(missingDrawer).toContain('aria-haspopup="menu"')
     expect(missingDrawer).toContain('aria-label="发送消息"')
-
-    const completedTable = await renderTable(completedMissingApp)
-    expect(completedTable).toContain('打开桌面端')
-    expect(completedTable).toContain('桌面端未安装，请先安装 Codex 应用')
-    expect(completedTable).toContain('disabled=""')
 
     const completedDrawer = await renderDrawer(completedMissingApp)
     expect(completedDrawer).toContain('打开桌面端')

@@ -8,7 +8,10 @@ import { compactSessionTranscript } from '../src/main/services/context-compactor
 import { estimateMessagesTokens, estimateTextTokens } from '../src/main/services/context-pruner'
 import { MemoryStore } from '../src/main/services/memory-store'
 import { SettingsStore } from '../src/main/services/settings-store'
+import { WorkTaskService } from '../src/main/services/work-task-service'
+import type { TriageQueueItem } from '../src/shared/types'
 import { TaskChatService } from '../src/main/services/task-chat-service'
+import { confirmPlan, getPlan } from '../src/main/services/tag-plan'
 import { CHAT_SKILLS, parseChatControl } from '../src/shared/chat-commands'
 import { parseExplicitSlashSkill } from '../src/main/services/calcode-skills'
 
@@ -55,6 +58,150 @@ describe('main chat request boundaries', () => {
   })
 
   const body = (i: number) => JSON.parse(String(fetchFn.mock.calls[i][1]?.body))
+  it('keeps questions and drafts on their own thread after restart, and clears them on resolution', async () => {
+    const tag = cache.upsertTag({ name: 'Review' })
+    const threadId = `tag:${tag.id}`
+    expect(service.getChatStates()).toEqual({ main: 'idle', [threadId]: 'idle' })
+    fetchFn.mockResolvedValueOnce(completion('我整理了方案 A 和方案 B。\n\n你更倾向哪种方案？'))
+    await service.sendMessage(prompt)
+    fetchFn.mockResolvedValueOnce(tools(call('propose_tag_plan', { steps: [
+      { title: 'Review', criteria: 'Notes', startAt: now + 60000, endAt: now + 120000 }
+    ] }))).mockResolvedValueOnce(completion('请确认草案，是否排期？'))
+    await service.sendMessage({ ...prompt, threadId, text: '/拆解 Review' })
+    expect(service.getChatStates()).toEqual({ main: 'question', [threadId]: 'plan' })
+    const restored = new TaskChatService({
+      cache, settingsStore, memoryStore, nowFn: () => now, fetchFn,
+      getBoard: vi.fn(), getSessionDetail: vi.fn(), searchSessions: vi.fn()
+    })
+    expect(restored.getChatStates()).toEqual(service.getChatStates())
+    const plan = getPlan(cache, tag.id)!
+    confirmPlan(cache, { tagId: tag.id, id: plan.id, action: 'discard' }, 'Local', now)
+    restored.planResolved(tag.id)
+    expect(restored.getChatStates()).toEqual({ main: 'question', [threadId]: 'answered' })
+    await restored.sendMessage({ ...prompt, text: '/context' })
+    expect(restored.getChatStates().main).toBe('question')
+    fetchFn.mockResolvedValueOnce(completion('采用 A。'))
+    await restored.sendMessage({ ...prompt, text: 'A' })
+    expect(restored.getChatStates().main).toBe('answered')
+    await restored.sendMessage({ ...prompt, threadId, text: '/new' })
+    restored.clearHistory()
+    expect(restored.getChatStates()).toEqual({ main: 'idle', [threadId]: 'idle' })
+  })
+
+  it('reports a failed turn until retry and never exposes a temporary thread as the main chat', async () => {
+    fetchFn.mockResolvedValueOnce(Response.json({ choices: [] }))
+    await expect(service.sendMessage(prompt)).rejects.toThrow()
+    expect(service.getChatStates()).toEqual({ main: 'error' })
+    fetchFn.mockResolvedValueOnce(completion('临时会话的回答'))
+    await service.sendMessage({ ...prompt, threadId: 'ephemeral:temporary' })
+    expect(service.getChatStates()).toEqual({ main: 'error' })
+    fetchFn.mockResolvedValueOnce(completion('已处理'))
+    await service.sendMessage(prompt)
+    expect(service.getChatStates()).toEqual({ main: 'answered' })
+  })
+
+  it('isolates tag history and proposes before scheduling, without changing the global session', async () => {
+    const tag = cache.upsertTag({ name:'Alpha' })
+    const threadId = `tag:${tag.id}`
+    fetchFn.mockResolvedValueOnce(tools(call('propose_tag_plan',{steps:[
+      {title:'Audit',criteria:'Evidence',startAt:now+60000,endAt:now+3600000}
+    ]}))).mockResolvedValueOnce(completion('草案已生成'))
+    await service.sendMessage({...prompt,threadId,text:'/拆解 审查项目'})
+    expect(body(0).messages.at(-1).content).toContain('Alpha')
+    expect(body(0).tools.some((tool: {function:{name:string}}) => tool.function.name === 'propose_tag_plan')).toBe(true)
+    expect(service.getHistory()).toEqual([])
+    expect(cache.getSetting(`plan:${tag.id}`)).toContain('Evidence')
+    expect(cache.getEffectiveCalendarEvents()).toHaveLength(0)
+    expect(service.getHistory({threadId}).map(m=>m.content)).toEqual(['/拆解 审查项目','草案已生成'])
+    expect(cache.searchChatTranscript('审查项目')).toEqual([])
+    expect(cache.searchChatTranscript('审查项目',{tagId:tag.id})).toHaveLength(1)
+    const old = cache.getActiveChatSession(threadId)?.sessionId
+    await service.sendMessage({...prompt,threadId,text:'/new'})
+    expect(cache.getActiveChatSession(threadId)?.sessionId).not.toBe(old)
+    expect(cache.getActiveChatSession()?.sessionId).toBe(session.sessionId)
+    await expect(service.sendMessage({...prompt,threadId:'tag:missing'})).rejects.toThrow()
+  })
+
+  it('binds new tag chat tasks without turning a batch review into a worker', async () => {
+    const tag = cache.upsertTag({ name:'Alpha' })
+    const threadId = `tag:${tag.id}`
+    const times = {startAt:now+60000,endAt:now+3600000}
+    fetchFn.mockResolvedValueOnce(tools(call('create_calendar_event',{title:'Audit',...times})))
+      .mockResolvedValueOnce(tools({...call('create_calendar_event',{title:'Review',reviewScope:'all',...times}),id:'review'}))
+      .mockResolvedValueOnce(completion('Created'))
+    await service.sendMessage({...prompt,threadId})
+    expect(cache.listCalendarAutomations()).toMatchObject([{tagId:tag.id}])
+    expect(cache.getEffectiveCalendarEvents().find(e=>e.title==='Review')?.reviewScope).toEqual('all')
+  })
+
+  it('blocks a direct calendar write during tag breakdown and preserves the tag when clearing global history', async()=>{
+    const tag=cache.upsertTag({name:'Draft only'})
+    const threadId=`tag:${tag.id}`
+    fetchFn.mockResolvedValueOnce(tools(call('create_calendar_event',{
+      title:'Unapproved',startAt:now+60000,endAt:now+3600000,autoCreateSession:true,agentTool:'codex'
+    }))).mockResolvedValueOnce(completion('Waiting for confirmation'))
+    await service.sendMessage({...prompt,text:'/拆解 Draft only',threadId})
+    expect(cache.getLocalCalendarCache().pendingOps).toHaveLength(0)
+    expect(cache.listCalendarAutomations()).toEqual([])
+    service.clearHistory()
+    expect(service.getHistory({threadId})).toHaveLength(2)
+  })
+
+  it('can cancel a queued tag turn without stopping the global request',async()=>{
+    const tag=cache.upsertTag({name:'Queue'})
+    const threadId=`tag:${tag.id}`
+    let finish!:(value:Response)=>void
+    fetchFn.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
+    const globalTurn=service.sendMessage(prompt)
+    await vi.waitFor(()=>expect(fetchFn).toHaveBeenCalledOnce())
+    const scopedTurn=service.sendMessage({...prompt,threadId})
+    expect(service.getChatStates()).toEqual({ main:'thinking', [threadId]:'queued' })
+    expect(service.cancelActive(threadId)).toEqual({ok:true})
+    await expect(scopedTurn).rejects.toThrow()
+    expect(service.getChatStates()).toEqual({ main:'thinking', [threadId]:'stopped' })
+    expect(fetchFn.mock.calls[0][1]?.signal?.aborted).toBe(false)
+    finish(completion('global success'))
+    expect((await globalTurn).assistantMessage.content).toBe('global success')
+    expect(service.getChatStates()).toEqual({ main:'answered', [threadId]:'stopped' })
+    expect(service.getHistory({threadId})).toEqual([])
+  })
+
+  it('binds option letters to the viewed card revision and warns when that revision is stale',async()=>{
+    const items=['other','chosen'].map(id=>({
+      itemId:id, lastMessageTs:10, eventId:id, category:'questioning', priority:'P1', tool:'codex',
+      hasSession:true, taskTitle:id, projectName:'demo', sessionId:id
+    } as TriageQueueItem))
+    const chat = new TaskChatService({
+      cache,settingsStore,memoryStore,nowFn:()=>now,fetchFn,getBoard:vi.fn(),
+      getSessionDetail:vi.fn(),searchSessions:vi.fn(),listTriageQueue:()=>items
+    })
+    fetchFn.mockResolvedValueOnce(completion('Explain')).mockResolvedValueOnce(completion('Recheck'))
+    const decisionRef = {itemId:'chosen',eventId:'chosen',lastMessageTs:10}
+    await chat.sendMessage({...prompt,decisionRef})
+    const first = body(0).messages.at(-1).content
+    expect(first).toContain('第 1 项')
+    expect(first.indexOf('eventId=chosen')).toBeLessThan(first.indexOf('eventId=other'))
+    items[1].lastMessageTs++
+    await chat.sendMessage({...prompt,decisionRef})
+    expect(body(1).messages.at(-1).content).toContain('决策卡片已更新或失效')
+  })
+
+  it('keeps a main chat clarification separate from unrelated child decisions in the same review list', async () => {
+    const chat = new TaskChatService({
+      cache, settingsStore, memoryStore, nowFn: () => now, fetchFn, getBoard: vi.fn(),
+      getSessionDetail: vi.fn(), searchSessions: vi.fn(),
+      listTriageQueue: () => [{
+        itemId: 'other', eventId: 'other', lastMessageTs: 10, taskTitle: 'Other task',
+        category: 'questioning', priority: 'P1', tool: 'codex', hasSession: true, sessionId: 's'
+      } as TriageQueueItem]
+    })
+    fetchFn.mockResolvedValueOnce(completion('请确认，方案 A 还是方案 B？')).mockResolvedValueOnce(completion('收到。'))
+    await chat.sendMessage(prompt)
+    expect(chat.getChatStates().main).toBe('question')
+    await chat.sendMessage({ ...prompt, text: 'A' })
+    expect(body(1).messages.at(-1).content).not.toContain('eventId=other')
+  })
+
   function seed(turns: number, chars = 20) {
     for (let i = 0; i < turns; i++) {
       for (const role of ['user', 'assistant'] as const) {
@@ -71,6 +218,180 @@ describe('main chat request boundaries', () => {
       creds: { apiKey: 'mock', model: 'mock', baseUrl: 'https://example.test', sessionId: session.sessionId }
     })
   }
+
+  it('advertises both launchers, normalizes skill and agent aliases and binds a unique project', async () => {
+    const project = cache.upsertProjectByPath(dir, 'Demo')
+    fetchFn.mockResolvedValueOnce(tools(call('load_skill', { skill_id: 'planning' })))
+      .mockResolvedValueOnce(tools(call('create_calendar_event', {
+        title: '计划', projectName: 'demo', agentTool: 'Antigravity Client',
+        startAt: now, endAt: now + 60_000, autoCreateSession: true
+      })))
+      .mockResolvedValueOnce(completion('完成'))
+    const { assistantMessage, createdCalendarEventIds } = await service.sendMessage(prompt)
+    expect(assistantMessage.skill).toBe('planning')
+    for (const name of ['submit_automation_task', 'create_calendar_event']) {
+      const schema = body(0).tools.find((tool: { function: { name: string } }) => tool.function.name === name)
+      expect(schema.function.parameters.properties.agentTool.enum).toEqual(expect.arrayContaining(['antigravity', 'agy']))
+    }
+    expect(cache.getCalendarAutomation(createdCalendarEventIds![0])).toMatchObject({
+      agentTool: 'antigravity', projectId: project.id, projectPath: dir
+    })
+  })
+
+  it.each([{ endAt: '稍后' }, { agentTool: 'unknown' }, { projectId: 'missing' },
+    { startAt: '2026-02-30T12:00:00+08:00', endAt: '2026-03-03T12:00:00+08:00' }])('rejects invalid write parameters %j before mutation', async invalid => {
+    fetchFn.mockResolvedValueOnce(tools(call('create_calendar_event', {
+      title: '任务', startAt: now, endAt: now + 60_000, ...invalid
+    }))).mockResolvedValueOnce(completion('请确认'))
+    const { assistantMessage } = await service.sendMessage(prompt)
+    expect(assistantMessage.toolTrace?.[0].ok).toBe(false)
+    expect(cache.getLocalCalendarCache().pendingOps).toHaveLength(0)
+  })
+
+  it('keeps one undoable creation if a provider repeats the write then disconnects', async () => {
+    const args = { title: '评审', startAt: now, endAt: now + 60_000 }
+    fetchFn.mockResolvedValueOnce(tools(call('create_calendar_event', args)))
+      .mockResolvedValueOnce(tools({ ...call('create_calendar_event', { endAt: args.endAt, startAt: now, title: args.title }), id: 'retry' }))
+      .mockRejectedValueOnce(new Error('offline'))
+    const { assistantMessage } = await service.sendMessage(prompt)
+    expect(cache.getLocalCalendarCache().pendingOps).toHaveLength(1)
+    expect(assistantMessage.undoEntries).toHaveLength(1)
+    expect(JSON.parse(body(2).messages.at(-1).content)).toMatchObject({
+      duplicateBlocked: true, eventId: assistantMessage.undoEntries![0].eventId
+    })
+    expect((await service.undoMessage(assistantMessage.id)).ok).toBe(true)
+    expect(cache.getEffectiveCalendarEvents()).toHaveLength(0)
+  })
+
+  it('preserves labeled identifiers from prior summaries, attachments and tool results', async () => {
+    cache.updateChatSessionState(session.sessionId, { compactionSummary: 'taskId=task-prev' })
+    session = cache.getActiveChatSession()!
+    cache.appendChatTranscriptEntry({ sessionId: session.sessionId, turnId: 'first', role: 'user',
+      createdAt: now, content: '目标：交付报告。待办：核对数据。eventIds=local-a,local-b' })
+    cache.appendChatTranscriptEntry({ sessionId: session.sessionId, turnId: 'first', role: 'tool',
+      createdAt: now, content: JSON.stringify({ calendarEventId: 'draft-77', tagId: 'tag-11' }) })
+    cache.appendChatTranscriptEntry({ sessionId: session.sessionId, turnId: 'first', role: 'tool',
+      toolName: 'list_calendar_events', createdAt: now, content: JSON.stringify({
+        events: Array.from({ length: 25 }, (_, i) => ({ eventId: 'noise-' + i }))
+      }) })
+    seed(4)
+    fetchFn.mockResolvedValueOnce(completion('摘要'))
+    expect((await compact()).compacted).toBe(true)
+    const summary = cache.getActiveChatSession()!.compactionSummary
+    for (const anchor of ['task-prev', 'local-a', 'local-b', 'draft-77', 'tag-11', '交付报告', '核对数据']) {
+      expect(summary).toContain(anchor)
+    }
+  })
+
+  it('reports an applied dispatch change even if the model disconnects before summarizing', async () => {
+    const change = call('control_automation_task', { action: 'pause_dispatch' })
+    const write = vi.spyOn(cache, 'saveGithubAutomationConfig')
+    fetchFn.mockResolvedValueOnce(tools(change, { ...change, id: 'retry' }))
+      .mockRejectedValueOnce(new Error('offline'))
+    const { assistantMessage } = await service.sendMessage(prompt)
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(cache.getGithubAutomationConfig().dispatchPaused).toBe(true)
+    expect(assistantMessage.content).toContain('已保存任务更改')
+    expect(service.getChatStates().main).toBe('error')
+    expect(service.getHistory()).toHaveLength(2)
+  })
+
+  it('overlaps independent session reads but waits before writing and preserves response order', async () => {
+    const started: string[] = []
+    const finished: string[] = []
+    const reads = new TaskChatService({
+      cache, settingsStore, memoryStore, nowFn: () => now, fetchFn,
+      getBoard: vi.fn(), searchSessions: vi.fn(),
+      getSessionDetail: async (tool, id) => {
+        started.push(tool)
+        if (id === 'slow') await Promise.resolve()
+        finished.push(id)
+        return { state: null, summary: null }
+      }
+    })
+    const write = vi.spyOn(cache, 'createLocalCalendarEvent')
+    fetchFn.mockResolvedValueOnce(tools(
+      call('get_session_turns', { tool: 'AGY Client', sessionId: 'slow' }),
+      { ...call('get_session_turns', { tool: 'AGY CLI', sessionId: 'fast' }), id: 'second' },
+      { ...call('create_calendar_event', { title: '评审', startAt: now, endAt: now + 60_000 }), id: 'plan' }
+    )).mockResolvedValueOnce(completion('已排期'))
+    await reads.sendMessage(prompt)
+    expect(started).toEqual(['antigravity', 'agy'])
+    expect(finished).toEqual(['fast', 'slow'])
+    expect(write).toHaveBeenCalledTimes(1)
+    expect(body(1).messages.slice(-3).map((m: { tool_call_id: string }) => m.tool_call_id))
+      .toEqual(['call-1', 'second', 'plan'])
+  })
+
+  it('does not convert a malformed scheduled submission into an immediate run', async () => {
+    const tasks = new WorkTaskService({ cache, now: () => now })
+    const chat = new TaskChatService({
+      cache, settingsStore, memoryStore, workTaskService: tasks, nowFn: () => now, fetchFn,
+      getBoard: vi.fn(), getSessionDetail: vi.fn(), searchSessions: vi.fn()
+    })
+    const args = { title: '评审', launchMode: 'scheduled', agentTool: 'AGY CLI' }
+    fetchFn.mockResolvedValueOnce(tools(call('submit_automation_task', args)))
+      .mockResolvedValueOnce(tools(call('submit_automation_task', { ...args, startAt: now + 60_000 })))
+      .mockResolvedValueOnce(completion('已排期'))
+    const result = await chat.sendMessage(prompt)
+    expect(result.assistantMessage.toolTrace?.map(step => step.ok)).toEqual([false, true])
+    expect(cache.listCalendarAutomations()).toMatchObject([{ agentTool: 'agy', launchMode: 'scheduled' }])
+    expect(JSON.parse(body(2).messages.at(-1).content)).toMatchObject({
+      eventId: result.createdCalendarEventIds![0], agentTool: 'agy', startAt: expect.any(String)
+    })
+  })
+
+  it('supports the advertised open and in_progress filters and exact event lookup', async () => {
+    for (const [id, state] of [['first', 'running'], ['second', 'waiting_human'], ['third', 'cancelled']] as const) {
+      cache.upsertCalendarAutomation(id, {
+        projectId: null, agentTool: 'codex', autoCreateSession: true, createWorktree: false
+      })
+      cache.updateCalendarAutomationRuntime(id, { status: 'created', runState: state })
+    }
+    const inspect = (args: object) => tools(call('inspect_automation_status', args))
+    fetchFn.mockResolvedValueOnce(inspect({ status: 'open' }))
+      .mockResolvedValueOnce(inspect({ status: 'in_progress' }))
+      .mockResolvedValueOnce(inspect({ eventId: 'third' }))
+      .mockResolvedValueOnce(completion('已查'))
+    await service.sendMessage(prompt)
+    const ids = (index: number) => JSON.parse(body(index).messages.at(-1).content)
+      .tasks.map((task: { eventId: string }) => task.eventId).sort()
+    expect(ids(1)).toEqual(['first', 'second'])
+    expect(ids(2)).toEqual(['first'])
+    expect(ids(3)).toEqual(['third'])
+  })
+
+  it('masks secrets before cutting a history snippet, including results after the FTS prefix', () => {
+    const text = '核对任务' + '字'.repeat(263) + 'sk-' + 'z'.repeat(30)
+    cache.appendChatTranscriptEntry({ sessionId: session.sessionId, turnId: 'a', role: 'user', content: text, createdAt: now })
+    cache.appendChatTranscriptEntry({ sessionId: session.sessionId, turnId: 'b', role: 'tool',
+      content: '前文'.repeat(4100) + '核对任务', createdAt: now + 1 })
+    const hits = cache.searchChatTranscript('核对任务', { includeTools: true })
+    expect(hits.map(hit => hit.role)).toEqual(['tool', 'user'])
+    expect(hits[1].snippet).not.toContain('sk-')
+  })
+
+  it('does not infer consent to launch from malformed options or repeat a committed task after a notification error', async () => {
+    const chat = new TaskChatService({
+      cache, settingsStore, memoryStore, workTaskService: new WorkTaskService({ cache, now: () => now }),
+      nowFn: () => now, fetchFn, getBoard: vi.fn(), getSessionDetail: vi.fn(), searchSessions: vi.fn(),
+      onAutomationSaved: () => { throw new Error('window closed') }
+    })
+    const submit = (extra: object) => tools(call('submit_automation_task', {
+      title: '评审', agentTool: 'antigravity', ...extra
+    }))
+    fetchFn.mockResolvedValueOnce(submit({ autoCreateSession: 'false' }))
+      .mockResolvedValueOnce(submit({ launchMode: 'later' }))
+      .mockResolvedValueOnce(submit({ autoCreateSession: false }))
+      .mockResolvedValueOnce(submit({ autoCreateSession: false }))
+      .mockResolvedValueOnce(completion('已排期'))
+    const result = await chat.sendMessage(prompt)
+    expect(result.assistantMessage.toolTrace?.map(step => step.ok)).toEqual([false, false, true, true])
+    expect(cache.listCalendarAutomations()).toMatchObject([{ agentTool: 'antigravity', autoCreateSession: false }])
+    expect(result.assistantMessage.undoEntries).toHaveLength(1)
+    expect((await chat.undoMessage(result.assistantMessage.id)).ok).toBe(true)
+    expect(cache.listCalendarAutomations()).toHaveLength(0)
+  })
 
   it('uses the same command names and aliases for autocomplete and dispatch', () => {
     for (const skill of Object.values(CHAT_SKILLS)) {

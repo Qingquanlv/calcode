@@ -19,6 +19,7 @@ import type {
   StopSubtaskResult,
   SubtaskCompletionTarget,
   SubtaskRunState,
+  TagClosePreview,
   TagRecord,
   TaskChatImageAttachment,
   TaskPriority,
@@ -31,6 +32,7 @@ import {
   removeGitWorktree,
   type WorktreeSummary
 } from './project-git-service'
+import { listTagSharedFiles } from './tag-shared-dir'
 
 export interface WorkTaskServiceDeps {
   cache: AppCacheDb
@@ -62,6 +64,7 @@ export interface WorkTaskServiceDeps {
   ) => void
   getWorktreeSummary?: (worktreePath: string, baseBranch?: string | null) => Promise<WorktreeSummary>
   removeGitWorktree?: typeof removeGitWorktree
+  removeWorktree?: (repoRoot: string, worktreePath: string) => Promise<{ ok: boolean; branchDeleted: boolean; error?: string }>
   getDefaultWriteCalendar?: () => string | undefined
   onAutomationMutated?: () => void
   onAutomationUpdated?: (automation: CalendarEventAutomation) => void
@@ -244,6 +247,7 @@ export class WorkTaskService {
         sourceRef: input.sourceRef ?? null,
         sourceUrl: input.sourceUrl ?? null,
         description: input.description ?? null,
+        dependsOnEventIds: input.dependsOnEventIds,
         agentTool: input.agentTool ?? null,
         agentModel: input.agentModel ?? null,
         agentEffort: input.agentEffort ?? null,
@@ -1035,5 +1039,100 @@ export class WorkTaskService {
       }
     }
     return recovered
+  }
+
+  /** Previews whether a goal-bearing Tag can be closed and which Worktrees are clean vs dirty. */
+  async previewCloseTagGoal(tagId: string): Promise<TagClosePreview> {
+    const { cache } = this.deps
+    const automations = cache.listCalendarAutomationsForTag(tagId)
+    const unfinishedTaskIds = automations
+      .filter((a) => !isSubtaskClosed(a))
+      .map((a) => a.eventId)
+    const cleanWorktrees: string[] = []
+    const dirtyWorktrees: Array<{ eventId: string; path: string; dirtyFiles: number }> = []
+    const seenPaths = new Set<string>()
+    const inspectSummary = this.deps.getWorktreeSummary ?? getWorktreeSummary
+
+    for (const auto of automations) {
+      const wtPath = auto.worktreePath?.trim()
+      if (!wtPath || seenPaths.has(wtPath) || auto.worktreeCleanedAt) continue
+      seenPaths.add(wtPath)
+      try {
+        const summary = await inspectSummary(wtPath, auto.baseBranch ?? null)
+        if (summary.dirtyFiles > 0) {
+          dirtyWorktrees.push({ eventId: auto.eventId, path: wtPath, dirtyFiles: summary.dirtyFiles })
+        } else {
+          cleanWorktrees.push(wtPath)
+        }
+      } catch {
+        // Conservatively treat uninspectable worktrees as dirty so we never delete user work
+        dirtyWorktrees.push({ eventId: auto.eventId, path: wtPath, dirtyFiles: 1 })
+      }
+    }
+
+    const sharedFileCount = listTagSharedFiles(tagId).files.length
+    return {
+      tagId,
+      unfinishedTaskIds,
+      cleanWorktrees,
+      dirtyWorktrees,
+      sharedFileCount
+    }
+  }
+
+  /** Closes a Tag goal after verifying all child tasks are finished; removes ONLY clean worktrees. */
+  async closeTagGoal(input: {
+    tagId: string
+    cleanCleanWorktrees: boolean
+  }): Promise<{
+    ok: boolean
+    cleanedWorktrees: number
+    preservedDirtyWorktrees: number
+    error?: string
+  }> {
+    const { cache } = this.deps
+    const tag = cache.getTag(input.tagId)
+    if (!tag) {
+      return { ok: false, cleanedWorktrees: 0, preservedDirtyWorktrees: 0, error: t('未找到指定的标签') }
+    }
+    const preview = await this.previewCloseTagGoal(input.tagId)
+    if (preview.unfinishedTaskIds.length > 0) {
+      return {
+        ok: false,
+        cleanedWorktrees: 0,
+        preservedDirtyWorktrees: preview.dirtyWorktrees.length,
+        error: t('仍有 {0} 项未完成任务，请先验收闭环后再关闭目标', preview.unfinishedTaskIds.length)
+      }
+    }
+
+    let cleanedWorktrees = 0
+    const project = tag.projectId ? cache.getProjectById(tag.projectId) : null
+    if (input.cleanCleanWorktrees && project?.rootPath) {
+      const remover = this.deps.removeWorktree
+        ? (repo: string, wt: string) => this.deps.removeWorktree!(repo, wt)
+        : (repo: string, wt: string) =>
+            (this.deps.removeGitWorktree ?? removeGitWorktree)({
+              repoPath: repo,
+              worktreePath: wt,
+              force: false,
+              deleteBranch: false
+            })
+      for (const wtPath of preview.cleanWorktrees) {
+        const res = await remover(project.rootPath, wtPath).catch(() => ({ ok: false, branchDeleted: false }))
+        if (res.ok) cleanedWorktrees += 1
+      }
+    }
+
+    const nowMs = this.now()
+    cache.updateTagGoalState(input.tagId, {
+      orchestrationState: 'closed',
+      closedAt: nowMs
+    })
+    this.deps.onBoardChanged?.()
+    return {
+      ok: true,
+      cleanedWorktrees,
+      preservedDirtyWorktrees: preview.dirtyWorktrees.length
+    }
   }
 }

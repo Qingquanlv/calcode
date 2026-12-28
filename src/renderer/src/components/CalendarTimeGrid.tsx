@@ -11,11 +11,7 @@ import {
 } from 'react'
 import {
   AlertTriangle,
-  AtSign,
-  ChartGantt,
   Check,
-  MessageSquare,
-  Pencil,
   Repeat,
   Tag
 } from 'lucide-react'
@@ -60,10 +56,6 @@ const MAX_RETAINED_TIMED_CARDS = 600
 const HOUR_HEIGHT = CALENDAR_HOUR_HEIGHT
 const HOURS = Array.from({ length: 24 }, (_, i) => i)
 
-// Take inactive controls out of the card layout without removing them from the tab order.
-const revealCardAction = 'absolute right-0 opacity-0 pointer-events-none group-hover:static group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:static group-focus-within:opacity-100 group-focus-within:pointer-events-auto'
-const cardAction = 'size-5 @max-[120px]/event:size-[18px] shrink-0 inline-flex items-center justify-center rounded cursor-pointer'
-
 function formatTimeHM(ms: number): string {
   const d = new Date(ms)
   return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
@@ -86,6 +78,8 @@ interface DragPreview {
 }
 
 export interface CalendarTimeGridProps {
+  reviews?: ReadonlyMap<string, import('../../../shared/workbench').ReviewWindow>
+  onReviewWindow?: (id: string, entry?: string) => void
   days: Date[]
   range: CalendarRange
   viewMode: CalendarViewMode
@@ -148,6 +142,8 @@ export interface CalendarTimeGridProps {
 }
 
 export function CalendarTimeGrid({
+  reviews,
+  onReviewWindow,
   days,
   range,
   viewMode,
@@ -392,6 +388,7 @@ export function CalendarTimeGrid({
             if (!shifted) continue
             inputs.push({
               projectName: target.projectName ?? '',
+              ...(target.reviewScope && { reviewScope: target.reviewScope }),
               title: target.title,
               startAt: shifted.startAt,
               endAt: shifted.endAt,
@@ -425,6 +422,7 @@ export function CalendarTimeGrid({
       mode === 'move' && !isCopyDrag
         ? () => {
             if (keepGroupSelection) onSelectEvent(ev.eventId, false)
+            if (reviews?.has(ev.eventId) && onReviewWindow) return onReviewWindow(ev.eventId)
             if (autoAttachOnClick) onAttachEventToChat?.(ev)
           }
         : undefined
@@ -734,6 +732,8 @@ export function CalendarTimeGrid({
                     return (
                       <TimedEventCard
                         key={id}
+                        review={reviews?.get(id)}
+                        onReviewWindow={onReviewWindow}
                         {...position}
                         locale={getLocale()}
                         auto={automationsMap[id]}
@@ -743,10 +743,6 @@ export function CalendarTimeGrid({
                         dragPreview={dragPreview?.eventIds.has(id) ? dragPreview : null}
                         dragHandler={dragHandler}
                         eventHandlers={eventHandlers}
-                        onAttachEventToChat={onAttachEventToChat}
-                        onOpenSubsession={onOpenSubsession}
-                        onJumpToGantt={onJumpToGantt}
-                        onOpenEditEvent={onOpenEditEvent}
                       />
                     )
                   })}
@@ -761,10 +757,11 @@ export function CalendarTimeGrid({
 }
 
 interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProps,
-  'completedManualEventIds' | 'eventHandlers' | 'onAttachEventToChat' |
-  'onOpenSubsession' | 'onJumpToGantt' | 'onOpenEditEvent'
+  'onReviewWindow' |
+  'completedManualEventIds' | 'eventHandlers'
 > {
   hidden?: boolean
+  review?: import('../../../shared/workbench').ReviewWindow
   locale: string
   auto?: CalendarEventAutomation
   isSelected: boolean
@@ -778,14 +775,11 @@ interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProp
 }
 
 const TimedEventCard = memo(function TimedEventCard({
+  review, onReviewWindow,
   event, topPx, heightPx, leftPct, widthPct, indentLevel, zIndex, hidden, locale,
   auto, completedManualEventIds, isSelected, isAttached, dragPreview,
-  dragHandler, eventHandlers, onAttachEventToChat, onOpenSubsession, onJumpToGantt, onOpenEditEvent
+  dragHandler, eventHandlers
 }: TimedEventCardProps) {
-  // Keep every button focusable. Only mount hidden SVG trees when the
-  // controls are actually revealed by hover or keyboard focus.
-  const [showIcons, setShowIcons] = useState(false)
-  const revealIcons = () => setShowIcons(true)
   const isDraggingThis = dragPreview !== null
   const isPrimaryDrag = dragPreview?.event.eventId === event.eventId
   const isMovingGroup =
@@ -853,8 +847,6 @@ const TimedEventCard = memo(function TimedEventCard({
     <div
       aria-hidden={hidden}
       data-task-status={hidden ? undefined : taskStatus.bucket}
-      onPointerEnter={revealIcons}
-      onFocusCapture={revealIcons}
       onMouseDownCapture={hidden ? e => e.stopPropagation() : undefined}
       onClickCapture={hidden ? e => e.stopPropagation() : undefined}
       onMouseDown={hidden ? undefined : e => dragHandler.current('move', event, e)}
@@ -871,8 +863,8 @@ const TimedEventCard = memo(function TimedEventCard({
         transform: isMovingGroup
           ? `translate3d(${dragPreview!.dxPx}px, ${dragPreview!.dyPx}px, 0)`
           : undefined,
-        backgroundColor: isSelected ? accentColor : bgColor,
-        borderLeftColor: resolvedBorderColor,
+        backgroundColor: isSelected ? accentColor : event.reviewScope ? '#F0EBFF' : bgColor,
+        borderLeftColor: event.reviewScope ? '#9673DF' : resolvedBorderColor,
         willChange: isDraggingThis ? 'transform' : undefined
       }}
       className={`@container/event absolute rounded-md border-l-[3px] px-1.5 py-1 overflow-hidden select-none group transition-shadow ${
@@ -890,26 +882,25 @@ const TimedEventCard = memo(function TimedEventCard({
       }`}
     >
       <TimedCardContent
+        review={review} onReviewWindow={onReviewWindow}
         event={event} auto={auto} locale={locale} isSelected={isSelected}
-        isAttached={isAttached} showIcons={showIcons} accentColor={accentColor}
+        isAttached={isAttached} accentColor={accentColor}
         bucket={taskStatus.bucket} detail={taskStatus.detail}
         previewStartAt={previewStartAt} previewEndAt={previewEndAt} previewHeight={previewHeight}
-        dragHandler={dragHandler} onAttachEventToChat={onAttachEventToChat}
-        onOpenSubsession={onOpenSubsession} onJumpToGantt={onJumpToGantt} onOpenEditEvent={onOpenEditEvent}
+        dragHandler={dragHandler}
       />
     </div>
   )
 })
 
 const TimedCardContent = memo(function TimedCardContent({
-  event, auto, isSelected, isAttached, showIcons, accentColor, bucket, detail,
-  previewStartAt, previewEndAt, previewHeight, dragHandler, onAttachEventToChat,
-  onOpenSubsession, onJumpToGantt, onOpenEditEvent
+  review, onReviewWindow,
+  event, auto, isSelected, accentColor, bucket, detail,
+  previewStartAt, previewEndAt, previewHeight, dragHandler
 }: Pick<TimedEventCardProps,
-  'event' | 'auto' | 'locale' | 'isSelected' | 'isAttached' | 'dragHandler' |
-  'onAttachEventToChat' | 'onOpenSubsession' | 'onJumpToGantt' | 'onOpenEditEvent'
+  'review' | 'onReviewWindow' |
+  'event' | 'auto' | 'locale' | 'isSelected' | 'isAttached' | 'dragHandler'
 > & ReturnType<typeof resolveCalendarTaskStatus> & {
-  showIcons: boolean
   accentColor: string
   previewStartAt: number
   previewEndAt: number
@@ -973,6 +964,17 @@ const TimedCardContent = memo(function TimedCardContent({
           }`}
         >
           {(() => {
+            if (review && onReviewWindow) return (
+              <button type="button"
+                title={[t('查看验收清单'), ...review.entries.map(e => `${formatTimeHM(e.at)} · ${e.title}`)].join('\n')}
+                onMouseDown={e => e.stopPropagation()}
+                onDoubleClick={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); onReviewWindow(event.eventId) }}
+                className="text-[10px] rounded px-1 py-0.5 bg-violet-50 text-violet-700 cursor-pointer whitespace-nowrap hover:underline">
+                {t('{0} 项', review.entries.length)} · {t('{0} 分', review.used)}
+              </button>
+            )
+            if (event.reviewScope) return <span className="text-[10px] rounded px-1 py-0.5 bg-violet-50 text-violet-700">{t('集中验收')}</span>
             const statusLabel = calendarTaskStatusLabel(taskStatus, auto)
             const pillClasses = isSelected
               ? 'bg-white/20 text-white'
@@ -1034,87 +1036,6 @@ const TimedCardContent = memo(function TimedCardContent({
               }`}
             />
           )}
-          {onAttachEventToChat && (
-            <button
-              type="button"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onAttachEventToChat(event, { openMainChat: true, toggle: true })
-              }}
-              title={isAttached ? t('已引入主会话（点击移出）') : t('引入到主会话')}
-              aria-label={isAttached ? t('移出主会话引用') : t('引入到主会话')}
-              className={`${cardAction} ${isAttached ? '' : revealCardAction} ${
-                isAttached
-                  ? isSelected
-                    ? 'bg-white/25 text-white'
-                    : 'text-[#15803D]'
-                  : isSelected
-                    ? 'hover:bg-white/20 text-white'
-                    : 'hover:bg-black/10 text-[#4E5969]'
-              }`}
-            >
-              {(showIcons || isAttached) && <AtSign className="size-3 @max-[120px]/event:size-2.5" />}
-            </button>
-          )}
-          {onOpenSubsession && (event.projectName || auto?.agentTool || auto?.createdSessionId || auto?.tagId) && (
-            <button
-              type="button"
-              data-open-subsession=""
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onOpenSubsession(event, auto ?? null)
-              }}
-              title={t('打开子会话')}
-              aria-label={t('打开子会话')}
-              className={`${cardAction} ${revealCardAction} ${
-                isSelected
-                  ? 'hover:bg-white/20 text-white'
-                  : auto?.createdSessionId
-                    ? 'hover:bg-black/10 text-[#245BDB]'
-                    : 'hover:bg-black/10 text-[#4E5969]'
-              }`}
-            >
-              {showIcons && <MessageSquare className="size-3 @max-[120px]/event:size-2.5" />}
-            </button>
-          )}
-          {onJumpToGantt && (event.projectName || auto?.agentTool) && (
-            <button
-              type="button"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation()
-                onJumpToGantt(event)
-              }}
-              title={t('在甘特图中查看')}
-              aria-label={t('在甘特图中查看')}
-              className={`${cardAction} ${revealCardAction} ${
-                isSelected
-                  ? 'hover:bg-white/20 text-white'
-                  : 'hover:bg-black/10 text-[#4E5969]'
-              }`}
-            >
-              {showIcons && <ChartGantt className="size-3 @max-[120px]/event:size-2.5" />}
-            </button>
-          )}
-          <button
-            type="button"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation()
-              onOpenEditEvent(event)
-            }}
-            title={t('编辑日程')}
-            aria-label={t('编辑日程 {0}', event.title)}
-            className={`${cardAction} ${revealCardAction} ${
-              isSelected
-                ? 'hover:bg-white/20 text-white'
-                : 'hover:bg-black/10 text-[#4E5969]'
-            }`}
-          >
-            {showIcons && <Pencil className="size-3 @max-[120px]/event:size-2.5" />}
-          </button>
         </div>
       </div>
 
@@ -1127,6 +1048,20 @@ const TimedCardContent = memo(function TimedCardContent({
           <span className="shrink-0">
             {formatTimeHM(previewStartAt)}–{formatTimeHM(previewEndAt)}
           </span>
+          {review && onReviewWindow && previewHeight >= 48 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[320px]/event:hidden">
+              {review.entries.map(entry => (
+                <button type="button" key={entry.key}
+                  title={`${formatTimeHM(entry.at)} · ${entry.title} · ${t('{0} 分', entry.minutes)}`}
+                  onMouseDown={e => e.stopPropagation()}
+                  onDoubleClick={e => e.stopPropagation()}
+                  onClick={e => { e.stopPropagation(); onReviewWindow(event.eventId, entry.key) }}
+                  className="shrink-0 rounded bg-white/80 hover:bg-white px-1.5 py-0.5 text-violet-800 cursor-pointer max-w-40 truncate">
+                  {formatTimeHM(entry.at)} {entry.title}
+                </button>
+              ))}
+            </div>
+          )}
           {auto?.tagName?.trim() && (
             <span
               data-calendar-event-tag=""

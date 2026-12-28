@@ -106,13 +106,41 @@ export function resolveTaskSourceKind(value: unknown): TaskSourceKind {
   return 'manual'
 }
 
+export type TagOrchestrationState =
+  | 'idle'
+  | 'clarifying'
+  | 'plan_pending'
+  | 'active'
+  | 'waiting_human'
+  | 'ready_to_close'
+  | 'closed'
+
+export type TagHandoffMode = 'managed' | 'step_review'
+
 export interface TagRecord {
   id: string
   name: string
   projectId: string | null
   projectName: string | null
+  goal?: string | null
+  acceptanceCriteria?: string | null
+  constraintsText?: string | null
+  handoffMode?: TagHandoffMode
+  orchestrationState?: TagOrchestrationState
+  maxActiveTasks?: number
+  maxRevisions?: number
+  budgetUsd?: number | null
+  closedAt?: number | null
   createdAt: number
   updatedAt: number
+}
+
+export interface TagClosePreview {
+  tagId: string
+  unfinishedTaskIds: string[]
+  cleanWorktrees: string[]
+  dirtyWorktrees: Array<{ eventId: string; path: string; dirtyFiles: number }>
+  sharedFileCount: number
 }
 
 export interface TagSharedFileEntry {
@@ -127,6 +155,15 @@ export interface UpsertTagInput {
   name: string
   projectId?: string | null
   projectName?: string | null
+  goal?: string | null
+  acceptanceCriteria?: string | null
+  constraintsText?: string | null
+  handoffMode?: TagHandoffMode
+  orchestrationState?: TagOrchestrationState
+  maxActiveTasks?: number
+  maxRevisions?: number
+  budgetUsd?: number | null
+  closedAt?: number | null
 }
 
 export interface DeleteTagInput {
@@ -274,6 +311,7 @@ export interface RestoreCalendarAutomationResult {
 }
 
 export interface CreateScheduledTaskInput {
+  dependsOnEventIds?: string[]
   tagId?: string | null
   tagName?: string | null
   title: string
@@ -400,6 +438,8 @@ export interface SubtaskPublishActionResult {
 }
 
 export interface CalendarEventItem {
+  /** Local only. Null explicitly removes the review window. */
+  reviewScope?: string | null
   eventId: string
   baseEventId: string
   title: string
@@ -417,6 +457,8 @@ export interface CalendarEventItem {
 }
 
 export interface CreateCalendarEventInput {
+  /** Local only. Null explicitly removes the review window. */
+  reviewScope?: string | null
   projectName?: string
   title: string
   startAt: number
@@ -427,6 +469,8 @@ export interface CreateCalendarEventInput {
 }
 
 export interface UpdateCalendarEventInput {
+  /** Local only. Null explicitly removes the review window. */
+  reviewScope?: string | null
   eventId: string
   baseEventId?: string
   occurrenceAt?: number

@@ -1,3 +1,4 @@
+import { proposePlan } from './tag-plan'
 import { t } from '../../shared/i18n'
 import type { OpenAiToolDefinition } from './openai-client'
 import {
@@ -42,6 +43,7 @@ export const MANUAL_CHAT_TOOLS: OpenAiToolDefinition[] = [
 
 export function formatToolDisplayLabel(name: string, args: Record<string, unknown>): string {
   switch (name) {
+    case 'propose_tag_plan': return t('拆解任务')
     case 'load_skill':
     case 'memory_search':
     case 'memory_get':
@@ -86,6 +88,45 @@ export async function executeCalCodeTool(
       // Discard all automation, worktree, external source and project parameters.
       // The timeline indexes events with a project label. This is a local label only, never a directory.
       args = { projectName: t('个人计划'), title: t('梳理本周计划'), startAt, endAt: startAt + 30 * 60_000 }
+    }
+    // Explicit but malformed times must never fall back to now or the old event time.
+    if (ctx.tagId && (ctx.previewOnly || ctx.loadedSkill === 'breakdown')) {
+      ctx.previewOnly = true
+      if (['create_calendar_event','update_calendar_event','delete_calendar_event','submit_automation_task',
+        'control_automation_task','publish_automation_task','memory_write'].includes(name)) {
+        throw new Error(t('拆解阶段仅允许生成草案，请使用 propose_tag_plan'))
+      }
+    }
+    if (name === 'propose_tag_plan') {
+      if (!ctx.tagId) throw new Error(t('未找到指定的标签'))
+      ctx.previewOnly = true
+      return proposePlan(ctx.cache,ctx.tagId,args.steps,ctx.nowMs)
+    }
+    if (ctx.tagId && (name === 'submit_automation_task' || (name === 'create_calendar_event' && !args.reviewScope))) {
+      const tag = ctx.cache.getTag(ctx.tagId)
+      if (!tag || (args.tagId && args.tagId !== ctx.tagId) ||
+          (tag.projectId && args.projectId && args.projectId !== tag.projectId)) throw new Error(t('项目或标签已失效'))
+      args = { ...args, tagId:tag.id, projectId:tag.projectId ?? args.projectId }
+    }
+    if (name === 'create_calendar_event' || name === 'update_calendar_event' || name === 'submit_automation_task') {
+      for (const field of ['startAt', 'endAt']) {
+        if (args[field] !== undefined && parseTimestampArg(args[field]) === null) {
+          return { ok: false, result: { error: t('时间参数 {0} 无效，请使用带时区的 ISO 8601 时间。', field) } }
+        }
+      }
+      if (args.launchMode !== undefined && args.launchMode !== 'scheduled' && args.launchMode !== 'immediate') {
+        return { ok: false, result: { error: t('启动模式必须是 scheduled 或 immediate。') } }
+      }
+      if (name === 'submit_automation_task') {
+        for (const flag of ['autoCreateSession', 'createWorktree']) {
+          if (args[flag] !== undefined && typeof args[flag] !== 'boolean') {
+            return { ok: false, result: { error: t('参数 {0} 必须是布尔值。', flag) } }
+          }
+        }
+      }
+      if (args.title !== undefined && (typeof args.title !== 'string' || !args.title.trim())) {
+        return { ok: false, result: { error: t('日程标题不能为空') } }
+      }
     }
     switch (name) {
       case 'load_skill':

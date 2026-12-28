@@ -1,3 +1,4 @@
+import { MyTime, type Workbench } from './Workbench'
 import { readGanttPlans } from '../utils/calendar-snapshot'
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../../shared/i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -17,7 +18,7 @@ import { daySelection, locatePlanRows, planFocus, type AgendaItem } from '../uti
 import { TimeRangePicker } from './TimeRangePicker'
 import { moveMenuFocus } from '../utils/menu-keyboard'
 import { GanttTimeline, GanttTimelineHeader } from './GanttTimeline'
-import { ProjectGroupTable, ProjectTableHeader } from './ProjectGroupTable'
+import { COLLAPSED_LEFT_WIDTH, ProjectGroupTable, ProjectTableHeader } from './ProjectGroupTable'
 import { ganttRowTop, ganttWindow, layoutGanttGroups, SCROLL_STEP } from '../utils/gantt-window'
 import { TASK_ROW_HEIGHT } from '../utils/ui-tokens'
 import { useLiveNowMs } from '../utils/use-live-now'
@@ -32,6 +33,9 @@ export interface GanttViewport {
 }
 
 export interface GanttBoardProps {
+  attentionOnly?: boolean
+  workbench?: Workbench
+  onWorkEvent?: (time:number,id:string)=>void
   lastViewport?: React.RefObject<GanttViewport | null>
   sidebar: HTMLDivElement | null
   refreshTick: number
@@ -75,7 +79,7 @@ const SCALE_TABS: ReadonlyArray<{ value: ZoomScale; label: string }> = [
   { value: 'month', get label() { return t('月') } }
 ]
 
-const DEFAULT_LEFT_WIDTH = 560
+const DEFAULT_LEFT_WIDTH = 336
 const MIN_LEFT_WIDTH = 270
 const MAX_LEFT_WIDTH = 700
 
@@ -154,6 +158,7 @@ function GanttDatePicker({
 }
 
 export const GanttBoard = memo(function GanttBoard({
+  workbench, onWorkEvent, attentionOnly,
   lastViewport,
   sidebar,
   refreshTick,
@@ -208,7 +213,7 @@ export const GanttBoard = memo(function GanttBoard({
   const [scrollLeft, setScrollLeft] = useState(0)
   const [daySlotMinutes, setDaySlotMinutes] = useState<DaySlotMinutes>(() => {
     const minutes = Number(readPreference('day-slot-minutes'))
-    return ZOOM_STEPS.find(step => step.daySlotMinutes === minutes)?.daySlotMinutes ?? 15
+    return ZOOM_STEPS.find(step => step.daySlotMinutes === minutes)?.daySlotMinutes ?? 30
   })
   const [groupBy, setGroupBy] = useState<GanttGroupBy>(() =>
     readPreference('gantt-group') === 'project' ? 'project' : 'task'
@@ -348,7 +353,7 @@ export const GanttBoard = memo(function GanttBoard({
   const totalWidthPx = useMemo(() => {
     const innerViewport = Math.max(200, viewportWidth - 12) // matches pr-3 on timeline body
     const minColWidth = scale === 'day'
-      ? { 1: 56, 5: 64, 15: 72, 30: 68, 60: 64 }[daySlotMinutes]
+      ? { 1: 56, 5: 64, 15: 72, 30: 80, 60: 64 }[daySlotMinutes]
       : scale === 'week' ? 88 : columns[0]?.subLabel ? 48 : 76
     // A slot split at local midnight still occupies a single tick's width.
     const slots = scale === 'day' ? Math.ceil((rangeEnd - rangeStart) / (daySlotMinutes * 60_000)) : columns.length
@@ -684,6 +689,7 @@ export const GanttBoard = memo(function GanttBoard({
           <span className="hidden @min-[960px]:inline-flex items-center gap-1.5 pl-2">
             <span aria-hidden="true" className="w-3.5 h-2.5 rounded-sm border border-dashed border-primary-bright bg-primary/10" />
             {t('日历计划')}
+            <span className="w-3.5 h-2.5 rounded-sm bg-[#B7A2ED]" />{t('人工安排')}
           </span>
         </div>
 
@@ -794,6 +800,13 @@ export const GanttBoard = memo(function GanttBoard({
             {t('重试')}
           </button>
         </div>
+      ) : rows.length === 0 && attentionOnly && workbench ? (
+        <div className="flex-1 flex flex-col items-center justify-center gap-3 text-xs text-text-secondary">
+          <p>{workbench.count ? t('当前任务列表中没有待处理的子任务，请查看右侧清单。') : t('暂无需要你处理的事项')}</p>
+          <button type="button" onClick={onShowAll} className="text-primary cursor-pointer hover:underline">
+            {t('显示全部任务')}
+          </button>
+        </div>
       ) : rows.length === 0 ? (
         <div className="flex-1 flex items-center justify-center p-6">
           <div className="max-w-md w-full bg-white border border-[#DEE0E3] rounded-xl p-6 text-center shadow-xs space-y-3">
@@ -867,6 +880,8 @@ export const GanttBoard = memo(function GanttBoard({
             />
           </div>
 
+          {workbench && <MyTime work={workbench} left={isLeftCollapsed ? COLLAPSED_LEFT_WIDTH : leftWidth}
+            scroll={scrollLeft} width={totalWidthPx} start={rangeStart} end={rangeEnd} onEvent={onWorkEvent ?? onOpenCalendar}/>}
           {/* Unified Vertical Scroll Container for Left Cards + Right Gantt Cards */}
           <div
             ref={verticalRef}
@@ -877,6 +892,7 @@ export const GanttBoard = memo(function GanttBoard({
             }`}
           >
             <MemoizedProjectGroupTable
+              workbench={workbench}
               groups={groups}
               rowWindow={rowWindow}
               width={leftWidth}
@@ -912,6 +928,7 @@ export const GanttBoard = memo(function GanttBoard({
             />
 
             <GanttTimeline
+              workbench={workbench}
               groups={groups}
               rowWindow={rowWindow}
               listCollapsed={isLeftCollapsed}
@@ -937,6 +954,17 @@ export const GanttBoard = memo(function GanttBoard({
               onJumpToTimestamp={jumpToTime}
             />
           </div>
+          {workbench && <div className="flex shrink-0 items-center flex-wrap gap-x-3 gap-y-1 px-3 py-2.5 text-[11px] text-text-secondary bg-white border-t border-[#E1E4EA]">
+            {[[t('日历计划'),'border border-dashed border-primary-bright bg-primary/10'],
+              [t('AI 执行'),'bg-[#3370FF]'],[t('等我处理'),'bg-[repeating-linear-gradient(135deg,#FFD198_0_3px,#FFF5E6_3px_6px)]'],
+              [t('人工安排'),'bg-[#B7A2ED]'],[t('预计验收'),'bg-[repeating-linear-gradient(135deg,#B7A2ED_0_3px,#F1ECFF_3px_6px)]']
+            ].map(([name,style])=><span key={name} className="flex items-center gap-1">
+              <span className={`w-3.5 h-2.5 rounded-sm ${style}`}/>{name}</span>)}
+            <button className="ml-auto cursor-pointer text-primary" onClick={()=>{
+              if (nowMs>=rangeStart && nowMs<rangeEnd) positionTime(nowMs)
+              else onGoToday()
+            }}>{t('定位现在')}</button>
+          </div>}
         </>
       )}
     </main>

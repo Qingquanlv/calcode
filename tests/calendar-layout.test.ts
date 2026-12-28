@@ -60,16 +60,9 @@ it('keeps compact titles discoverable and timed actions keyboard accessible', as
     expect(html).toContain(`title="[${projectName}] Planning"`)
     expect(html).toContain('aria-label="Planning"')
   }
-  const toolbar = week.match(/data-calendar-card-actions[^>]*>/)?.[0]
-  expect(toolbar).not.toContain('/event:overflow-x-auto')
-  expect(toolbar).toContain('group-hover:overflow-x-auto')
-  expect(toolbar).toContain('group-focus-within:overflow-x-auto')
   const actions = week.match(/data-calendar-card-actions[^>]*>(.*?)<\/div>/s)?.[1] ?? ''
-  for (const label of ['引入到主会话', '打开子会话', '在甘特图中查看', '编辑日程 Review']) {
-    const button = actions.match(/<button\b[^>]*>/g)?.find((item) => item.includes(`aria-label="${label}"`))
-    expect(button).toContain('group-focus-within:opacity-100')
-    expect(button).not.toMatch(/tabindex="-1"|\bhidden\b/i)
-  }
+  expect(actions).toContain('data-calendar-status-pill=')
+  expect(actions.match(/<button\b[^>]*>/g) ?? []).toHaveLength(0)
 })
 
 describe('layoutDayTimedEvents (macOS Calendar cascading overlap layout)', () => {

@@ -17,6 +17,8 @@ import {
 } from './openai-client'
 
 const MAX_TOOL_ROUNDS = 10
+const MAX_PARALLEL_READS = 3
+const SESSION_READS = new Set(['get_session_turns', 'search_sessions'])
 const API_REQUEST_TIMEOUT_MS = 60_000
 
 export interface BufferedTranscriptEntry {
@@ -30,6 +32,7 @@ export interface BufferedTranscriptEntry {
 
 export interface ToolLoopResult {
   finalReply: string
+  interrupted?: boolean
   toolTrace: TaskChatToolStep[]
   latestPromptTokens: number
   memoryWrites: number
@@ -63,8 +66,12 @@ export async function runCalCodeToolLoop(params: {
   const toolTrace: TaskChatToolStep[] = []
   const transcriptEntries: BufferedTranscriptEntry[] = []
   let finalReply = ''
+  let interrupted = false
   let latestPromptTokens = 0
   let memoryWrites = 0
+  let taskChanged = false
+  // Scope retries to this user turn. Different turns can intentionally create identical plans.
+  const writes = new Map<string, Record<string, unknown>>()
 
   // Follow EventKit ID changes until the turn commits. A turn can touch the same
   // event several times, or push multiple drafts out of order.
@@ -76,6 +83,10 @@ export async function runCalCodeToolLoop(params: {
     }
     for (const undo of ctx.undoEntries) {
       if (undo.eventId === from) Object.assign(undo, { eventId, baseEventId, occurrenceAt })
+    }
+    for (const receipt of writes.values()) {
+      if (receipt.eventId === from) receipt.eventId = eventId
+      if (receipt.calendarEventId === from) receipt.calendarEventId = eventId
     }
     ctx.createdCalendarEventIds = ctx.createdCalendarEventIds?.map(id => id === from ? eventId : id)
     for (const [original, current] of migratedIds) {
@@ -175,7 +186,7 @@ export async function runCalCodeToolLoop(params: {
       const completedCalls: OpenAiToolCall[] = []
       const requestedAt = now()
 
-      for (const { call: tc, args } of batch) {
+      const runTool = async ({ call: tc, args }: typeof batch[number]) => {
         if (abortSignal.aborted) {
           throw new Error(t('已手动停止本次对话'))
         }
@@ -186,37 +197,70 @@ export async function runCalCodeToolLoop(params: {
         }
         const label = formatToolDisplayLabel(toolName, args)
 
-        params.onProgress?.({ kind: 'tool_start', toolName, label })
-        const outcome = await executeCalCodeTool(toolName, args, ctx)
+        params.onProgress?.({ kind: 'tool_start', toolName, label, callId })
+        const creates = toolName === 'create_calendar_event' || toolName === 'submit_automation_task'
+        const controls = toolName === 'control_automation_task' ||
+          (toolName === 'publish_automation_task' && args.action !== 'inspect_git')
+        const key = (creates || controls) && ctx.onboardingExample === undefined
+          ? JSON.stringify([toolName, Object.keys(args).sort().map(k => [k, args[k]])])
+          : null
+        const prior = key ? writes.get(key) : undefined
+        const outcome = prior
+          ? { ok: true, result: { ...prior, ...(creates ? { created: false } : {}), duplicateBlocked: true } }
+          : await executeCalCodeTool(toolName, args, ctx)
+        if (key && !prior && outcome.ok) {
+          const receipt = outcome.result as Record<string, unknown>
+          if (controls && typeof receipt.dispatchPaused === 'boolean') {
+            for (const [previousKey, previous] of writes) {
+              if (previous.dispatchPaused === !receipt.dispatchPaused) writes.delete(previousKey)
+            }
+          }
+          if (controls || receipt.created === true) writes.set(key, receipt)
+          if (controls) taskChanged = true
+        }
         if (toolName === 'memory_write' && outcome.ok && (outcome.result as { changed?: boolean }).changed) {
           memoryWrites++
         }
-        toolTrace.push({ name: toolName, label, ok: outcome.ok })
-        params.onProgress?.({ kind: 'tool_done', toolName, label, ok: outcome.ok })
+        params.onProgress?.({ kind: 'tool_done', toolName, label, callId, ok: outcome.ok })
+        return { tc, toolName, label, outcome }
+      }
 
-        const serializedResult = JSON.stringify(outcome.result)
-        if (completedCalls.length === 0) {
+      // Side effects and reads of mutable state are barriers. Only independent
+      // session lookups overlap. Promise.all preserves the provider's call order.
+      for (let offset = 0; offset < batch.length;) {
+        let end = offset + 1
+        if (SESSION_READS.has(batch[offset].call.function.name)) {
+          while (end < batch.length && end - offset < MAX_PARALLEL_READS &&
+            SESSION_READS.has(batch[end].call.function.name)) end++
+        }
+        const results = await Promise.all(batch.slice(offset, end).map(runTool))
+        offset = end
+        for (const { tc, toolName, label, outcome } of results) {
+          toolTrace.push({ name: toolName, label, ok: outcome.ok })
+          const serializedResult = JSON.stringify(outcome.result)
+          if (completedCalls.length === 0) {
+            transcriptEntries.push({
+              role: 'assistant',
+              content: contentText || null,
+              toolCalls: completedCalls,
+              createdAt: requestedAt
+            })
+          }
+          completedCalls.push(tc)
+          params.messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            content: serializedResult,
+            _toolName: toolName
+          })
           transcriptEntries.push({
-            role: 'assistant',
-            content: extractChoiceText(payload) || null,
-            toolCalls: completedCalls,
-            createdAt: requestedAt
+            role: 'tool',
+            content: serializedResult,
+            toolCallId: tc.id,
+            toolName,
+            createdAt: now()
           })
         }
-        completedCalls.push(tc)
-        params.messages.push({
-          role: 'tool',
-          tool_call_id: callId,
-          content: serializedResult,
-          _toolName: toolName
-        })
-        transcriptEntries.push({
-          role: 'tool',
-          content: serializedResult,
-          toolCallId: callId,
-          toolName,
-          createdAt: now()
-        })
       }
     }
   } catch (err) {
@@ -224,14 +268,15 @@ export async function runCalCodeToolLoop(params: {
     const receipts: string[] = []
     if (ctx.undoEntries.length) receipts.push(t('已保存 {0} 项日历更改，可在下方撤销', ctx.undoEntries.length))
     if (memoryWrites) receipts.push(t('已保存 {0} 项记忆更改', memoryWrites))
-    if (params.includeWorkTaskReceipts && ctx.createdCalendarEventIds?.length && receipts.length === 0) {
-    receipts.push(t('已保存任务更改'))
-  }
+    if (taskChanged || (params.includeWorkTaskReceipts && ctx.createdCalendarEventIds?.length && !ctx.undoEntries.length)) {
+      receipts.push(t('已保存任务更改'))
+    }
     if (!receipts.length) {
       if (stopped) throw new Error(t('已手动停止本次对话'))
       throw err
     }
     const reason = stopped ? t('已停止生成') : t('模型请求中断')
+    interrupted = true
     const separator = getLocale() === 'en' ? '. ' : '。'
     finalReply = [reason, ...receipts].join(separator) + separator.trim()
   } finally {
@@ -248,6 +293,7 @@ export async function runCalCodeToolLoop(params: {
 
   return {
     finalReply,
+    ...(interrupted && { interrupted }),
     toolTrace,
     latestPromptTokens,
     memoryWrites,
