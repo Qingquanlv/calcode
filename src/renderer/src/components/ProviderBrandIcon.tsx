@@ -1,4 +1,5 @@
 import { Cpu } from 'lucide-react'
+import type { ToolType } from '../../../shared/types'
 import anthropicLogo from '../assets/provider-logos/anthropic.svg'
 import antigravityLogo from '../assets/provider-logos/antigravity.svg'
 import bailianLogo from '../assets/provider-logos/bailian-coding-plan.svg'
@@ -28,6 +29,20 @@ const PROVIDER_LOGO_SRC_MAP: Record<string, string> = {
   'ark-coding': volcengineLogo
 }
 
+const TOOL_BRAND_PRESET_MAP: Record<ToolType, string> = {
+  codex: 'openai',
+  'claude-code': 'anthropic',
+  antigravity: 'antigravity',
+  agy: 'antigravity',
+  opencode: 'opencode',
+  'deepseek-harness': 'deepseek'
+}
+
+export function toolToBrandPreset(tool: ToolType | null | undefined): string | null {
+  if (!tool) return null
+  return TOOL_BRAND_PRESET_MAP[tool] ?? null
+}
+
 export function ProviderBrandIcon({
   presetId,
   className = 'w-3.5 h-3.5'
@@ -36,13 +51,14 @@ export function ProviderBrandIcon({
   className?: string
 }) {
   const src = PROVIDER_LOGO_SRC_MAP[presetId]
-  if (!src) return <Cpu aria-hidden="true" className={className} />
+  if (!src) return <Cpu aria-hidden="true" data-provider-brand={presetId} className={className} />
 
   // Vite inlines small SVGs as data URLs containing single-quoted attributes.
   const mask = `url("${src}") center / contain no-repeat`
   return (
     <span
       aria-hidden="true"
+      data-provider-brand={presetId}
       className={`inline-block shrink-0 bg-current ${className}`}
       style={{ mask, WebkitMask: mask }}
     />

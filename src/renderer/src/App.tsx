@@ -985,11 +985,11 @@ export function App() {
           <CalendarDays size={23} className="bg-[#245BDB] rounded-md p-1 text-white" />
           <span className="text-[14px] font-bold tracking-tight">CalCode</span>
           <nav className="no-drag ml-2 inline-flex rounded-lg p-0.5 bg-[#E8EBF1] text-xs">
-            {(['tasks','calendar'] as const).map(id =>
+            {(['calendar', 'tasks'] as const).map(id =>
               <button type="button" key={id} data-nav-section={id} aria-pressed={activeSection===id}
                 onClick={() => handleSidebarSelect(id)}
                 className="cursor-pointer rounded-md px-3 py-1 text-[#646A73] aria-pressed:bg-white aria-pressed:text-[#1F2329] aria-pressed:font-semibold aria-pressed:shadow-xs">
-                {id === 'tasks' ? t('任务') : t('日历')}
+                {id === 'calendar' ? t('日历') : t('甘特图')}
               </button>)}
           </nav>
         </div>

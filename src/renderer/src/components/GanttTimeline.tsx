@@ -361,16 +361,15 @@ export function GanttTimeline({
                     >
                       {gridBackdrop}
                       {listCollapsed && (
-                        <button
-                          type="button"
-                          aria-pressed={isSelected}
-                          style={{ left: scrollLeft + 8, maxWidth: viewportWidth - 24 }}
-                          className={`absolute z-40 top-1/2 -translate-y-1/2 px-2 py-1 text-xs truncate rounded bg-[#EDF2FF] pointer-events-none opacity-0 focus-visible:opacity-100 ${
-                            row.status === 'completed' ? 'text-[#646A73] line-through' : 'text-[#245BDB]'
+                        <span
+                          data-collapsed-track-title={row.rowId}
+                          style={{ left: scrollLeft + 8, maxWidth: Math.max(120, viewportWidth - 24) }}
+                          className={`absolute z-40 top-1 px-1.5 py-0.5 text-[11px] leading-none truncate rounded bg-white/90 border border-[#E6E9EF] shadow-2xs pointer-events-none ${
+                            row.status === 'completed' ? 'text-[#646A73] line-through' : 'text-[#1F2329]'
                           }`}
                         >
-                          [{rowProjectName(row) || t('未关联项目')}] {row.taskTitle}
-                        </button>
+                          {row.taskTitle}
+                        </span>
                       )}
 
                       {workbench && row.plannedBlocks.some(b => workbench.affected.has(b.eventId)) &&

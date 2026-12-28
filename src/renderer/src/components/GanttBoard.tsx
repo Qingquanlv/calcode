@@ -18,7 +18,7 @@ import { daySelection, locatePlanRows, planFocus, type AgendaItem } from '../uti
 import { TimeRangePicker } from './TimeRangePicker'
 import { moveMenuFocus } from '../utils/menu-keyboard'
 import { GanttTimeline, GanttTimelineHeader } from './GanttTimeline'
-import { ProjectGroupTable, ProjectTableHeader } from './ProjectGroupTable'
+import { COLLAPSED_LEFT_WIDTH, ProjectGroupTable, ProjectTableHeader } from './ProjectGroupTable'
 import { ganttRowTop, ganttWindow, layoutGanttGroups, SCROLL_STEP } from '../utils/gantt-window'
 import { TASK_ROW_HEIGHT } from '../utils/ui-tokens'
 import { useLiveNowMs } from '../utils/use-live-now'
@@ -880,7 +880,7 @@ export const GanttBoard = memo(function GanttBoard({
             />
           </div>
 
-          {workbench && <MyTime work={workbench} left={isLeftCollapsed ? 38 : leftWidth}
+          {workbench && <MyTime work={workbench} left={isLeftCollapsed ? COLLAPSED_LEFT_WIDTH : leftWidth}
             scroll={scrollLeft} width={totalWidthPx} start={rangeStart} end={rangeEnd} onEvent={onWorkEvent ?? onOpenCalendar}/>}
           {/* Unified Vertical Scroll Container for Left Cards + Right Gantt Cards */}
           <div

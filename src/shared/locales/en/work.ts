@@ -740,5 +740,15 @@ export default {
   '点击标签行筛选指标': 'Select a tag row to filter metrics',
   '任务完成': 'Tasks completed',
   '纳入任务': 'Tasks included',
-  '按工具融合单价估算，非账单精确值': 'Estimated using blended per-tool rates, not exact billing'
+  '按工具融合单价估算，非账单精确值': 'Estimated using blended per-tool rates, not exact billing',
+  '当前选中项已不在最新列表中，已为你保留现场，可自行切换': 'The selected item is no longer in the latest list. Kept open so you can review or switch.',
+  '{0} 项待处理': '{0} pending',
+  '待整单收口': 'Ready to close',
+  '展开分组': 'Expand group',
+  '收起分组': 'Collapse group',
+  '点击打开「{0}」主会话（右键更多操作）': 'Open "{0}" main chat (right-click for more)',
+  '在外部客户端打开': 'Open in external client',
+  '绑定会话': 'Bind session',
+  '重新打开任务': 'Reopen task',
+  '标记完成': 'Mark completed'
 } as const
