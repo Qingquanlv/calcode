@@ -500,4 +500,68 @@ describe('Android workspace', () => {
     )
     expect(host.innerHTML).toMatch(/#7246CE|rgb\(114,\s*70,\s*206\)/i)
   })
+
+  it('transitions MobileAppShell cleanly from unpaired to paired without a React hook-order error', async () => {
+    const { MobileAppShell } = await vi.importActual<{ MobileAppShell: ComponentType<Record<string, unknown>> }>(
+      '../src/renderer/src/components/mobile/MobileAppShell'
+    )
+    const listeners = new Set<() => void>()
+    let snapshot: Record<string, unknown> = {
+      status: 'unpaired',
+      activeHost: null,
+      hosts: [],
+      identity: null,
+      lastSyncAt: null,
+      lastEventSeq: 0,
+      lastError: null,
+      reconnectAttempt: 0,
+      networkOnline: true,
+      isInsecureHttp: false
+    }
+    const noopUnsub = () => () => {}
+    const controller = {
+      subscribe: (cb: () => void) => {
+        listeners.add(cb)
+        return () => listeners.delete(cb)
+      },
+      getSnapshot: () => snapshot,
+      setConfirmSensitiveHandler: vi.fn(),
+      onDeepLink: noopUnsub,
+      onResyncRequired: noopUnsub,
+      getActiveHost: () => snapshot.activeHost,
+      api: {
+        onBoardUpdated: noopUnsub,
+        onTriageUpdated: noopUnsub,
+        onCalendarAutomationUpdated: noopUnsub,
+        onSessionUpdated: noopUnsub
+      }
+    }
+    vi.stubGlobal('api', {
+      getBoard: vi.fn(async () => ({ rows: [], warnings: [], scannedAt: 1 })),
+      listTriageQueue: vi.fn(async () => []),
+      getCalendarCache: vi.fn(async () => ({ events: [], pendingOps: [], calendars: [], defaultCalendarName: '' })),
+      listCalendarAutomations: vi.fn(async () => []),
+      listProjects: vi.fn(async () => []),
+      listTags: vi.fn(async () => []),
+      getAgentLaunchOptions: vi.fn(async () => []),
+      getChiefOfStaffBriefing: vi.fn(async () => null),
+      listMemoryEntriesMeta: vi.fn(async () => [])
+    })
+
+    await act(async () => {
+      root.render(createElement(MobileAppShell, { controller }))
+    })
+
+    // Transition from unpaired (0 hosts) -> connected (1 host) must not throw React #310
+    await act(async () => {
+      snapshot = {
+        ...snapshot,
+        status: 'connected',
+        activeHost: { id: 'h1', label: 'Demo', baseUrl: 'http://127.0.0.1:4173', deviceId: 'd1', token: 't', scope: 'operate', hostName: 'Demo', platform: 'darwin', createdAt: 1, lastConnectedAt: 1 },
+        hosts: [{ id: 'h1', label: 'Demo', baseUrl: 'http://127.0.0.1:4173', deviceId: 'd1', token: 't', scope: 'operate', hostName: 'Demo', platform: 'darwin', createdAt: 1, lastConnectedAt: 1 }]
+      }
+      for (const cb of listeners) cb()
+    })
+    expect(host.querySelector('[data-mobile-shell]')).toBeTruthy()
+  })
 })

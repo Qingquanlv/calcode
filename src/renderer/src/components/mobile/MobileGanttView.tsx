@@ -714,12 +714,12 @@ export function MobileGanttView({
                                 {row.status === 'answering' && (
                                   <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse shrink-0" />
                                 )}
-                                {brandPreset && (
+                                {brandPreset && barWidth >= 42 && (
                                   <ProviderBrandIcon presetId={brandPreset} className="size-3.5 shrink-0 text-white" />
                                 )}
                                 {barFitsTitle && (
                                   <span className="sticky left-2.5 text-mobile-body font-medium truncate leading-5"
-                                    style={{ maxWidth: visibleWidth - (row.status === 'answering' ? 32 : 20) }}>
+                                    style={{ maxWidth: visibleWidth - (row.status === 'answering' ? 32 : 20) - (brandPreset ? 18 : 0) }}>
                                     {row.taskTitle}
                                   </span>
                                 )}

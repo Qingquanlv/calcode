@@ -440,6 +440,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     () => buildHomeOverview(rows, triageItems, automations),
     [rows, triageItems, automations, language]
   )
+  const memoryPendingCount = useMemo(
+    () => memoryMeta.filter((entry) => entry.status === 'pending_review' || entry.status === 'conflict').length,
+    [memoryMeta]
+  )
 
   const isReadOnly = snapshot.activeHost?.scope === 'read' || snapshot.status === 'revoked'
   const homeAction = useHomeAction(
@@ -837,11 +841,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         </div>
       )}
     </>
-  )
-
-  const memoryPendingCount = useMemo(
-    () => memoryMeta.filter((entry) => entry.status === 'pending_review' || entry.status === 'conflict').length,
-    [memoryMeta]
   )
 
   const handleApproveMobileMemory = async (id: string) => {
