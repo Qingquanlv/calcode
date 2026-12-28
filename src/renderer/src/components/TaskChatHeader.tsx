@@ -41,7 +41,7 @@ export function TaskChatEmptyState({
     { skill:'planning', text:t('按集中验收时段倒排本标签任务，先给出建议') }
   ] : STARTER_PROMPTS
   return (
-    <div className="pt-6 px-1 text-center space-y-3">
+    <div className="chat-starters pt-6 px-1 text-center space-y-3">
       <div className="w-9 h-9 mx-auto rounded-xl bg-[#F0F4FF] text-[#245BDB] flex items-center justify-center">
         <Sparkles className="w-4 h-4" />
       </div>

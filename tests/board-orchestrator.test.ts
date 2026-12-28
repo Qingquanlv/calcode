@@ -674,11 +674,25 @@ describe('BoardOrchestrator', () => {
     expect(board.getLatestActiveRows()[0]?.priority).toBe('P0')
   })
 
+  it('includes explicit unscheduled tasks only in the mobile board, without surfacing calendar orphans', async () => {
+    const { board } = createTestBoard([])
+    cache.upsertCalendarTasks(['backlog:example', 'orphan'].map(taskKey => ({
+      taskKey, taskTitle: taskKey, projectName: '', plannedBlocks: [], updatedAt: BASE_NOW
+    })))
+    const rows = (await board.getBackgroundBoard(WINDOW_START, WINDOW_END)).rows
+    expect(rows.find(r => r.taskKey === 'backlog:example')).toMatchObject({ plannedBlocks: [], status: 'unlinked' })
+    expect(rows.some(r => r.taskKey === 'orphan')).toBe(false)
+    const foreground = await board.getBoard(WINDOW_START, WINDOW_END)
+    expect(foreground.rows.some(r => r.taskKey === 'backlog:example')).toBe(false)
+  })
+
   it('keeps background queries from changing the foreground watch list, notifications and discovery window', async () => {
     const sessions: SessionIndexItem[] = []
     const { board, setWatchedSessions, seedFromRows } = createTestBoard(sessions)
     await board.getBoard(WINDOW_START, WINDOW_END)
     const background = await board.queryBoard(WINDOW_END, WINDOW_END + DAY_MS)
+    const mobile = await board.getBackgroundBoard(WINDOW_END, WINDOW_END + DAY_MS)
+    expect(mobile.rows.map(row => row.taskKey)).toEqual(['Tomorrow'])
     expect(background.rows.map((row) => row.taskKey)).toEqual(['Tomorrow'])
     expect(setWatchedSessions).toHaveBeenCalledTimes(1)
     expect(seedFromRows).toHaveBeenCalledTimes(1)

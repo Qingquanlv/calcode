@@ -427,7 +427,7 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
           onDragOver={handleComposerDragOver}
           onDragLeave={handleComposerDragLeave}
           onDrop={handleComposerDrop}
-          className={`@container relative border rounded-xl px-3 py-2 transition-colors ${
+          className={`chat-composer-box @container relative border rounded-xl px-3 py-2 transition-colors ${
             isDraggingOver
               ? 'border-dashed border-[#3370FF] bg-[#F5F8FF]'
               : 'border-[#DEE0E3] focus-within:border-[#3370FF] bg-white'

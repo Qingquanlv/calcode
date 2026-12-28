@@ -35,6 +35,10 @@ export const IPC_REQUESTS = {
   getCalendarRevision: 'calendar:revision',
   getCalendarCache: 'calendar:cache-get',
   saveCalendarDrafts: 'calendar:drafts-save',
+  createUnscheduledTask: 'calendar:create-unscheduled-task',
+  unscheduleTask: 'calendar:unschedule-task',
+  scheduleExistingTask: 'calendar:schedule-existing-task',
+  rescheduleCalendarEvent: 'calendar:reschedule-event',
   pushCalendarChanges: 'calendar:push',
   listProjects: 'projects:list',
   pickProjectFolder: 'projects:pick-folder',
@@ -121,7 +125,17 @@ export const IPC_REQUESTS = {
   recordHandoffReceipt: 'triage:record-receipt',
   setTriagePriority: 'triage:set-priority',
   startVoiceInput: 'voice:start',
-  stopVoiceInput: 'voice:stop'
+  stopVoiceInput: 'voice:stop',
+  getRemoteAccessStatus: 'remote:status',
+  saveRemoteAccessConfig: 'remote:config-save',
+  testRemoteAccessConnection: 'remote:test-connection',
+  generateRemotePairingCode: 'remote:pair-generate',
+  revokeRemotePairingCode: 'remote:pair-revoke',
+  approveRemotePairing: 'remote:pair-approve',
+  rejectRemotePairing: 'remote:pair-reject',
+  updateRemoteDeviceScope: 'remote:device-scope',
+  revokeRemoteDevice: 'remote:device-revoke',
+  revokeAllRemoteDevices: 'remote:device-revoke-all'
 } as const satisfies Record<IpcRequest, string>
 
 export const IPC_EVENTS = {
@@ -135,5 +149,6 @@ export const IPC_EVENTS = {
   onSessionChatStream: 'session-chat:stream',
   onSessionUpdated: 'session:updated',
   onBoardUpdated: 'board:updated',
-  onOpenSettings: 'app:open-settings'
+  onOpenSettings: 'app:open-settings',
+  onRemoteAccessUpdated: 'remote:status-updated'
 } as const satisfies Record<Subscription, string>

@@ -21,7 +21,11 @@ import {
   listCalendars,
   updateCalendarEvent
 } from '../services/calendar-service'
-import { pushCalendarChanges, saveCalendarDrafts } from '../services/calendar-sync'
+import {
+  pushCalendarChanges,
+  rescheduleCalendarEventAtomic,
+  saveCalendarDrafts
+} from '../services/calendar-sync'
 import {
   isGitRepository,
   listGitBranches,
@@ -88,6 +92,38 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   }))
   handle('saveCalendarDrafts', (previous, next) => {
     saveCalendarDrafts(cache, previous, next)
+  })
+  handle('createUnscheduledTask', input => {
+    if (!workTaskService) throw new Error(t('任务生命周期服务未初始化'))
+    const result = workTaskService.createUnscheduledTask(input)
+    deps.onBoardChanged?.()
+    return result
+  })
+  handle('unscheduleTask', input => {
+    if (!workTaskService) throw new Error(t('任务生命周期服务未初始化'))
+    workTaskService.unscheduleTask(input)
+    deps.onBoardChanged?.()
+    triageQueueService?.notifyBoardUpdated()
+    deps.onAutomationMutated?.()
+  })
+  handle('scheduleExistingTask', input => {
+    if (!workTaskService) return { ok: false, error: t('任务生命周期服务未初始化') }
+    const result = workTaskService.scheduleExistingTask(input)
+    if (result.ok) {
+      deps.onBoardChanged?.()
+      triageQueueService?.notifyBoardUpdated()
+      deps.onAutomationMutated?.()
+    }
+    return result
+  })
+  handle('rescheduleCalendarEvent', (input) => {
+    const res = rescheduleCalendarEventAtomic(cache, input)
+    if (res.ok) {
+      calendarSessionScheduler?.requestTick?.()
+      triageQueueService?.notifyBoardUpdated()
+      deps.onBoardChanged?.()
+    }
+    return res
   })
 
   let pushingCalendar = false

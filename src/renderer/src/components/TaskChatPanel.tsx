@@ -1044,7 +1044,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         scrollContextKey={threadId ?? "main"}
         prependAnchorKey={renderedMessages[0]?.id}
         tailAnchorKey={renderedMessages[renderedMessages.length - 1]?.id}
-        className="px-3.5 py-4 space-y-4 text-[14px] leading-[1.6]"
+        className="chat-history-body px-3.5 py-4 space-y-4 text-[14px] leading-[1.6]"
       >
         {activeMessagePool.length === 0 ? (
           <TaskChatEmptyState tagChat={!!threadId} sending={sending} onSelectStarter={handleSelectStarter} />
@@ -1096,7 +1096,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       {/* Bottom Composer */}
       {tip}
       <div
-        className={`p-3 shrink-0 bg-[#FAFBFD] ${
+        className={`chat-composer-area p-3 shrink-0 bg-[#FAFBFD] ${
           triageItems.length > 0 ? 'pt-2' : 'border-t border-[#EBEDF0]'
         }`}
       >

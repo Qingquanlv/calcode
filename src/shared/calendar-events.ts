@@ -8,6 +8,20 @@ import type {
   SubtaskRunState
 } from './types'
 
+export function isScheduleTime(ms: number): boolean {
+  return Number.isSafeInteger(ms) && Number.isFinite(new Date(ms).getTime())
+}
+
+// Explicit backlog tasks survive without a block. Ordinary calendar orphans stay hidden.
+export const BACKLOG_PREFIX = 'backlog:'
+
+export function canReturnToBacklog(taskKey: string, eventId: string, automation?: CalendarEventAutomation | null) {
+  return taskKey.startsWith(BACKLOG_PREFIX) && eventId.startsWith('local-') && !!automation &&
+    !automation.agentTool && !automation.autoCreateSession && !automation.createdSessionId &&
+    !automation.tagId && !automation.closedAt && !automation.description && !automation.dependsOnEventIds?.length &&
+    automation.priority === 'P1'
+}
+
 // EventKit truncates longer queries. Split explicit pulls and avoid queuing multiple automatic reads.
 export const MAX_EVENTKIT_SPAN_MS = 4 * 365 * 86_400_000
 

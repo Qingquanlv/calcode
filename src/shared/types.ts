@@ -1,4 +1,14 @@
 import type { LanguagePreference } from './i18n'
+import type {
+  RemoteAccessConfig,
+  RemoteAccessStatus,
+  RemoteDeviceRecord,
+  RemotePairingCodeInfo,
+  RemotePermissionScope,
+  RemoteTestConnectionResult
+} from './types/remote'
+
+export * from './types/remote'
 import type { ConnectionResult, LocalAgent, ModelProbe, OnboardingAction } from './onboarding'
 import type { ToolType } from './agents'
 import type {
@@ -56,6 +66,10 @@ import type {
   LocalCalendarCache,
   PendingCalendarOp,
   ProjectRecord,
+  ScheduleExistingTaskInput,
+  ScheduleExistingTaskResult,
+  RescheduleCalendarEventInput,
+  RescheduleCalendarEventResult,
   RestoreCalendarAutomationResult,
   SaveProjectWorkflowInput,
   StopSubtaskResult,
@@ -103,7 +117,7 @@ export interface ElectronAPI {
   testModel(input: ModelProbe): Promise<ConnectionResult>
   setGanttCompletion(input: GanttCompletionInput): Promise<{ synced: boolean; message: string }>
   listGanttPlans(): Promise<GanttPlan[]>
-  getBoard(windowStart: number, windowEnd: number): Promise<BoardSnapshot>
+  getBoard(windowStart: number, windowEnd: number, options?: { background?: boolean }): Promise<BoardSnapshot>
   refreshSessions(windowStart: number, windowEnd: number): Promise<BoardSnapshot>
   getSessionDetail(
     tool: ToolType,
@@ -145,6 +159,10 @@ export interface ElectronAPI {
       Pick<AppSettings, 'defaultWriteCalendar'> & { completedManualEventIds?: string[] }
   >
   saveCalendarDrafts(previous: PendingCalendarOp[], next: PendingCalendarOp[]): Promise<void>
+  createUnscheduledTask(input: { title: string; projectId?: string | null }): Promise<{ taskKey: string }>
+  unscheduleTask(input: { taskKey: string; eventId: string }): Promise<void>
+  scheduleExistingTask(input: ScheduleExistingTaskInput): Promise<ScheduleExistingTaskResult>
+  rescheduleCalendarEvent(input: RescheduleCalendarEventInput): Promise<RescheduleCalendarEventResult>
   pushCalendarChanges(ops: PendingCalendarOp[]): Promise<{ succeeded: number; errors: string[] }>
   getAgentStatuses(commands?: AppSettings['agentCommands']): Promise<AgentStatusInfo[]>
   getTaskChatHistory(query?: TaskChatHistoryQuery): Promise<TaskChatMessage[]>
@@ -399,6 +417,25 @@ export interface ElectronAPI {
   }): Promise<{ ok: boolean }>
   startVoiceInput(locale?: string): Promise<{ ok: boolean; error?: string }>
   stopVoiceInput(): Promise<{ ok: boolean }>
+  getRemoteAccessStatus(): Promise<RemoteAccessStatus>
+  saveRemoteAccessConfig(patch: Partial<RemoteAccessConfig>): Promise<RemoteAccessStatus>
+  testRemoteAccessConnection(targetUrl?: string): Promise<RemoteTestConnectionResult>
+  generateRemotePairingCode(input?: {
+    scope?: RemotePermissionScope
+    ttlSeconds?: number
+  }): Promise<RemotePairingCodeInfo>
+  revokeRemotePairingCode(): Promise<RemoteAccessStatus>
+  approveRemotePairing(input: {
+    requestId: string
+    scope?: RemotePermissionScope
+  }): Promise<{ ok: boolean; device?: RemoteDeviceRecord; error?: string }>
+  rejectRemotePairing(requestId: string): Promise<{ ok: boolean }>
+  updateRemoteDeviceScope(input: {
+    deviceId: string
+    scope: RemotePermissionScope
+  }): Promise<{ ok: boolean; device?: RemoteDeviceRecord; error?: string }>
+  revokeRemoteDevice(deviceId: string): Promise<{ ok: boolean }>
+  revokeAllRemoteDevices(): Promise<{ ok: boolean; revokedCount: number }>
   onVoiceInputEvent?(cb: (event: VoiceInputEvent) => void): () => void
   onTriageUpdated?(cb: () => void): () => void
   onAutomationUpdated?(cb: () => void): () => void
@@ -407,4 +444,5 @@ export interface ElectronAPI {
   onSessionUpdated(cb: (state: SessionRuntimeState) => void): () => void
   onBoardUpdated?(cb: (snapshot: BoardUpdate) => void): () => void
   onOpenSettings?(cb: () => void): () => void
+  onRemoteAccessUpdated?(cb: (status: RemoteAccessStatus) => void): () => void
 }

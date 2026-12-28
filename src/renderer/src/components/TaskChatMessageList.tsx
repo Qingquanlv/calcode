@@ -522,13 +522,13 @@ export const TaskChatMessageItem = memo(function TaskChatMessageItem({
             </div>
           )}
           {(msg.content || !msg.attachedImages || msg.attachedImages.length === 0) && (
-            <div className="max-w-[85%] bg-[#F2F3F5] border border-[#E6E8EC] text-[#1F2329] px-3.5 py-2.5 rounded-2xl whitespace-pre-wrap break-words text-[14px] leading-[1.6]">
+            <div className="chat-user-message max-w-[85%] bg-[#F2F3F5] border border-[#E6E8EC] text-[#1F2329] px-3.5 py-2.5 rounded-2xl whitespace-pre-wrap break-words text-[14px] leading-[1.6]">
               {msg.content}
             </div>
           )}
         </div>
       ) : (
-        <div className="space-y-2 text-[#1F2329]">
+        <div className="chat-response space-y-2 text-[#1F2329]">
           {msg.triggerSource && (
             <div className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11.5px] font-medium bg-[#ECFDF3] text-[#15803D] border border-[#BBF7D0]">
               <Zap className="w-3 h-3 shrink-0" />

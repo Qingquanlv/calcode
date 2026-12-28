@@ -46,6 +46,10 @@ const api: Required<ElectronAPI> = {
   getCalendarRevision: request('getCalendarRevision'),
   getCalendarCache: request('getCalendarCache'),
   saveCalendarDrafts: request('saveCalendarDrafts'),
+  createUnscheduledTask: request('createUnscheduledTask'),
+  unscheduleTask: request('unscheduleTask'),
+  scheduleExistingTask: request('scheduleExistingTask'),
+  rescheduleCalendarEvent: request('rescheduleCalendarEvent'),
   pushCalendarChanges: request('pushCalendarChanges'),
   listProjects: request('listProjects'),
   pickProjectFolder: request('pickProjectFolder'),
@@ -137,6 +141,16 @@ const api: Required<ElectronAPI> = {
   setTriagePriority: request('setTriagePriority'),
   startVoiceInput: request('startVoiceInput'),
   stopVoiceInput: request('stopVoiceInput'),
+  getRemoteAccessStatus: request('getRemoteAccessStatus'),
+  saveRemoteAccessConfig: request('saveRemoteAccessConfig'),
+  testRemoteAccessConnection: request('testRemoteAccessConnection'),
+  generateRemotePairingCode: request('generateRemotePairingCode'),
+  revokeRemotePairingCode: request('revokeRemotePairingCode'),
+  approveRemotePairing: request('approveRemotePairing'),
+  rejectRemotePairing: request('rejectRemotePairing'),
+  updateRemoteDeviceScope: request('updateRemoteDeviceScope'),
+  revokeRemoteDevice: request('revokeRemoteDevice'),
+  revokeAllRemoteDevices: request('revokeAllRemoteDevices'),
 
   onVoiceInputEvent: subscribe('onVoiceInputEvent'),
   onTriageUpdated: subscribe('onTriageUpdated'),
@@ -148,7 +162,8 @@ const api: Required<ElectronAPI> = {
   onSessionChatStream: subscribe('onSessionChatStream'),
   onSessionUpdated: subscribe('onSessionUpdated'),
   onBoardUpdated: subscribe('onBoardUpdated'),
-  onOpenSettings: subscribe('onOpenSettings')
+  onOpenSettings: subscribe('onOpenSettings'),
+  onRemoteAccessUpdated: subscribe('onRemoteAccessUpdated')
 }
 
 contextBridge.exposeInMainWorld('api', api)

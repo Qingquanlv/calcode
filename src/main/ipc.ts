@@ -6,6 +6,7 @@ import { registerAutomationAndTriageIpc } from './ipc/automation-and-triage'
 import { registerBoardAndSettingsIpc } from './ipc/board-and-settings'
 import { registerCalendarAndProjectsIpc } from './ipc/calendar-and-projects'
 import { registerChatIpc } from './ipc/chat'
+import { registerRemoteAccessIpc } from './ipc/remote-access'
 import type { IpcHandleFn, RegisterIpcDeps } from './ipc/context'
 
 export type { IpcHandleFn, IpcRegistrar, IpcRegistrarContext, RegisterIpcDeps } from './ipc/context'
@@ -18,10 +19,13 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): () => void {
 
   const handle: IpcHandleFn = (method, handler) => {
     const channel = IPC_REQUESTS[method]
+    const invoke = (...args: unknown[]) =>
+      handler(...(args as Parameters<ElectronAPI[typeof method]>))
     ipcMain.handle(channel, (event, ...args) => {
       if (deps.isTrustedSender(event) !== true) throw new Error(t('拒绝来自非应用窗口的请求'))
-      return handler(...(args as Parameters<ElectronAPI[typeof method]>))
+      return invoke(...args)
     })
+    deps.onHandlerRegistered?.(channel, invoke)
     registeredChannels.push(channel)
   }
 
@@ -30,6 +34,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): () => void {
   registerCalendarAndProjectsIpc(ctx)
   registerAutomationAndTriageIpc(ctx)
   registerChatIpc(ctx)
+  registerRemoteAccessIpc(ctx)
 
   return () => {
     for (const channel of registeredChannels) ipcMain.removeHandler(channel)

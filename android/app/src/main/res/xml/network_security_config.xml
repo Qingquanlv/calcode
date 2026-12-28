@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Android's static XML network_security_config cannot express IPv4 CIDR ranges
+        such as 192.168.0.0/16 or 100.64.0.0/10. Cleartext HTTP is therefore gated at
+        runtime in MainActivity.kt (shouldInterceptRequest) AND validateRemoteUrl so ONLY
+        loopback (localhost, 127.0.0.1, ::1, 10.0.2.2), RFC1918 (10.0.0.0/8,
+        172.16.0.0/12, 192.168.0.0/16), and Tailscale CGNAT (100.64.0.0/10) are allowed
+        over HTTP, while all public domains/IPs are strictly rejected unless HTTPS.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

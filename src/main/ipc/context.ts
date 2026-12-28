@@ -9,6 +9,7 @@ import type { CalendarSessionScheduler } from '../services/calendar-session-sche
 import type { ChatAttachmentStore } from '../services/chat-attachment-store'
 import type { ChiefOfStaffService } from '../services/chief-of-staff-service'
 import type { GithubAutomationService } from '../services/github-automation-service'
+import type { RemoteAccessService } from '../services/remote-access-service'
 import type { SessionChatService } from '../services/session-chat-service'
 import type { SettingsStore } from '../services/settings-store'
 import type { SpeechService } from '../services/speech-service'
@@ -36,6 +37,8 @@ export interface RegisterIpcDeps {
   chiefOfStaffService?: ChiefOfStaffService
   speechService?: SpeechService
   attachmentStore?: ChatAttachmentStore
+  remoteAccessService?: RemoteAccessService
+  onHandlerRegistered?: (channel: string, handler: (...args: unknown[]) => unknown) => void
   onBoardChanged?: () => void
   onAutomationUpdated?: (automation: CalendarEventAutomation) => void
   onAutomationMutated?: () => void

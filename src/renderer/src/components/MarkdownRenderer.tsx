@@ -53,7 +53,7 @@ export const MarkdownContent = memo(function MarkdownContent({
       rehypePlugins={STREAMDOWN_REHYPE_PLUGINS}
       remend={mode === 'streaming' ? STREAMDOWN_REMEND_OPTIONS : undefined}
       linkSafety={STREAMDOWN_LINK_SAFETY}
-      className={className}
+      className={`chat-markdown ${className}`}
     >
       {children}
     </Streamdown>
