@@ -68,6 +68,7 @@ type RemoteClientControllerCtor = new (opts?: Record<string, unknown>) => {
   getSnapshot: () => {
     status: string
     isInsecureHttp: boolean
+    identity: RemoteAuthIdentity | null
     lastEventSeq: number
     activeHost: { id: string; baseUrl: string; label: string } | null
     hosts: Array<{ id: string; baseUrl: string }>
@@ -567,6 +568,28 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(html).toContain('指定时间')
   })
 
+  it('reviews only the selected session and preserves the worktree on whole-task acceptance', async () => {
+    const { acceptMobileTask } = await vi.importActual<{
+      acceptMobileTask: (api: unknown, row: unknown, eventId: string, autos: unknown[]) => Promise<void>
+    }>('../src/renderer/src/components/mobile/mobile-tasks')
+    const api = { completeSubtask: vi.fn(async () => ({ ok: true })), setGanttCompletion: vi.fn() }
+    const row = {
+      taskKey: 'task', tool: 'codex', sessionId: 'fixture', bindingSource: 'manual',
+      plannedBlocks: [{ eventId: 'plan' }], status: 'answered'
+    }
+    const autos = [{ eventId: 'plan' }]
+    await acceptMobileTask(api, row, 'plan', [])
+    await acceptMobileTask(api, row, 'plan', autos)
+    await acceptMobileTask(api, { ...row, multipleSessions: true, automationSessionMatched: true }, 'plan', autos)
+    expect(api.setGanttCompletion).toHaveBeenCalledTimes(3)
+    expect(api.setGanttCompletion).toHaveBeenCalledWith(expect.objectContaining({
+      taskKey: 'task', sessionId: 'fixture', eventId: 'plan', previous: null
+    }))
+    expect(api.completeSubtask).not.toHaveBeenCalled()
+    await acceptMobileTask(api, { ...row, automationSessionMatched: true }, 'plan', autos)
+    expect(api.completeSubtask).toHaveBeenCalledWith({ eventId: 'plan', closedReason: 'manual_accept' })
+  })
+
   it('keeps the schedule and failure visible without exposing write actions on read-only tasks', async () => {
     const { MobileTaskDetailSheet } = await vi.importActual<{
       MobileTaskDetailSheet: ComponentType<Record<string, unknown>>
@@ -579,8 +602,8 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       rowId: 'sample', status: 'error', plannedBlocks: [event], taskTitle: event.title,
       priority: 'P2', turns: [], projectName: 'Demo', tool: 'codex'
     }
-    const render = (isReadOnly: boolean) => renderToStaticMarkup(createElement(MobileTaskDetailSheet, {
-      target: { row, event }, isReadOnly, view: 'calendar', errorSummary: '构建失败'
+    const render = (isReadOnly: boolean, agentTool = 'codex') => renderToStaticMarkup(createElement(MobileTaskDetailSheet, {
+      target: { row, event, automation: { agentTool, status: 'failed' } }, isReadOnly, view: 'calendar', errorSummary: '构建失败'
     }))
     const readOnly = render(true)
     expect(readOnly).toContain('10:30 – 11:15')
@@ -590,6 +613,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(readOnly).not.toMatch(/发送追加指令|确认验收|重试执行|保存排期/)
     const editable = render(false)
     expect(editable).toContain('重试执行')
+    expect(render(false, '')).not.toContain('重试执行')
     expect(editable).toContain('保存排期')
     expect(editable).toContain('发送追加指令')
   })
@@ -634,6 +658,9 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
   })
 
   it('enforces explicit API whitelist and blocks desktop-internal/secret channels', () => {
+    for (const channel of [IPC_REQUESTS.language, IPC_REQUESTS.refreshSessions, IPC_REQUESTS.getAgentStatuses]) {
+      expect(getRemoteChannelPolicy(channel)).toBeNull()
+    }
     expect(getRemoteChannelPolicy(IPC_REQUESTS.saveCalendarDrafts)).toBeNull()
     expect(getRemoteChannelPolicy(IPC_REQUESTS.getSettings)).toBeNull()
     expect(getRemoteChannelPolicy(IPC_REQUESTS.saveLlmProvider)).toBeNull()
@@ -693,7 +720,8 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       cache,
       hostName: 'Test-Mac',
       platform: 'macos',
-      invokeChannel: async (ch) => {
+      invokeChannel: async (ch, args) => {
+        if (ch === IPC_REQUESTS.getBoard) return args
         if (ch === IPC_REQUESTS.createScheduledTask) {
           execCount += 1
           return { ok: true, n: execCount }
@@ -745,6 +773,19 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     })
     expect(poll2.statusCode).toBe(404)
 
+    const malformed = await dispatchMockHttp(service, {
+      method: 'POST', path: '/api/rpc/%',
+      headers: { authorization: 'Bearer ' + token }
+    })
+    expect(malformed.statusCode).toBe(400)
+    const remoteBoard = await dispatchMockHttp(service, {
+      method: 'POST',
+      path: '/api/rpc/' + encodeURIComponent(IPC_REQUESTS.getBoard),
+      headers: { authorization: 'Bearer ' + token },
+      body: { args: [10, 20, { background: false }] }
+    })
+    expect(remoteBoard.json().result).toEqual([10, 20, { background: true }])
+
     // Sensitive channel without X-CalCode-Confirm returns 428
     const unconfirmed = await dispatchMockHttp(service, {
       method: 'POST',
@@ -790,6 +831,9 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(sse.statusCode).toBe(200)
     expect(sse.headers['x-accel-buffering']).toBe('no')
 
+    service.broadcastEvent('onBoardUpdated', [{ rows: [], warnings: [], lastSyncedAt: 1, window: { start: 1, end: 2 } }])
+    expect(sse.text()).toContain('event: calcode:resync')
+    expect(sse.text()).not.toContain('"rows"')
     service.broadcastEvent('onTriageUpdated', [])
     expect(sse.text()).toContain('event: triage:updated')
 
@@ -883,12 +927,23 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       notes: 'updated notes',
       priority: 'P0'
     })
-    expect(res.ok).toBe(true)
+    if (!res.ok) throw new Error(res.error)
+    expect(db.getCalendarAutomation('ev-1')?.priority).toBe('P0')
     expect(res.event?.title).toBe('Updated Title')
     expect(res.event?.notes).toBe('updated notes')
     const ops = db.getLocalCalendarCache().pendingOps
     expect(ops).toHaveLength(2)
     expect(ops.some((op) => op.kind === 'update' && op.eventId === 'ev-2')).toBe(true)
+
+    const preserved = db.getLocalCalendarCache().pendingOps
+    const priorityOnly = rescheduleCalendarEventAtomic(db, {
+      eventId: 'ev-1', startAt: res.event.startAt, endAt: res.event.endAt, priority: 'P2'
+    })
+    expect(priorityOnly.ok).toBe(true)
+    expect(db.getLocalCalendarCache().pendingOps).toEqual(preserved)
+    expect(db.getCalendarAutomation('ev-1')).toMatchObject({
+      priority: 'P2', description: 'updated notes', autoCreateSession: false
+    })
 
     // Also verify rescheduling a local pending-create task (only in pendingOps, not in base cache.events)
     const createdLocal = db.createLocalCalendarEvent({
@@ -935,6 +990,44 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     })
     expect(handlers.has('revokeAllRemoteDevices')).toBe(true)
     expect(handlers.get('revokeAllRemoteDevices')?.()).toEqual({ ok: false, revokedCount: 0 })
+  })
+
+  it.each(['auth', 'ticket', 'rpc'])('ignores a late %s response from the previous desktop', async (stage) => {
+    let release!: (res: Response) => void
+    const delayed = new Promise<Response>(resolve => { release = resolve })
+    const stream = { close: vi.fn(), addEventListener: vi.fn(), onerror: null as (() => void) | null }
+    const createEventSource = vi.fn(() => ({ ...stream }))
+    const client = new RemoteClientController({
+      storage: createMemoryStorage(),
+      createEventSource,
+      fetchImpl: async (url: string) => {
+        const hostName = new URL(url).hostname
+        if (hostName === 'a.example.com' && url.includes('/api/' + (stage === 'ticket' ? 'events' : stage))) {
+          return delayed
+        }
+        return Response.json({ ok: true, identity: makeIdentity({ hostName }), ticket: 'ticket' })
+      }
+    })
+    const select = (hostName: string) => client.addOrSelectHost({
+      baseUrl: 'https://' + hostName, deviceId: 'fixture', token: 'fixture', identity: makeIdentity({ hostName })
+    })
+    try {
+      const connecting = select('a.example.com')
+      if (stage === 'ticket') await vi.waitFor(() => expect(client.getSnapshot().status).toBe('connected'))
+      if (stage === 'rpc') await connecting
+      const oldRpc = stage === 'rpc' ? client.api.listProjects() : null
+      const oldSource = createEventSource.mock.results[0]?.value
+      await select('b.example.com')
+      release(stage === 'rpc' ? Response.json({ ok: false }, { status: 401 }) :
+        Response.json({ ok: true, identity: makeIdentity({ hostName: 'a.example.com' }), ticket: 'late' }))
+      await connecting
+      if (oldRpc) await expect(oldRpc).rejects.toMatchObject({ code: 'HOST_CHANGED' })
+      oldSource?.onerror?.()
+      expect(client.getSnapshot()).toMatchObject({ status: 'connected', identity: { hostName: 'b.example.com' } })
+      expect(createEventSource).toHaveBeenCalledTimes(stage === 'rpc' ? 2 : 1)
+    } finally {
+      client.dispose()
+    }
   })
 
   it('preserves the Electron preload API and installs the mobile bridge only once', () => {

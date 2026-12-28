@@ -1,3 +1,4 @@
+import { singlePlannedBlock } from '../../../../shared/calendar-events'
 import { localDay } from './mobile-tasks'
 import { MobilePeriodBar, type MobileTimeScale } from './MobilePeriodBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
@@ -20,6 +21,8 @@ export type MobileGanttScope = 'window' | 'all'
 export interface MobileGanttViewProps {
   rows: GanttRow[]
   nowMs: number
+  day: number
+  onDayChange: (day: number) => void
   isReadOnly?: boolean
   onSelectRow: (row: GanttRow) => void
   onRescheduleRow?: (row: GanttRow, startAt: number, endAt: number) => Promise<void>
@@ -58,25 +61,6 @@ const ganttStatus = {
   cancelled: { urgency: 6, color: '#6B7280' }
 } satisfies Record<GanttRow['status'], { urgency: number; color: string }>
 
-function resolveRowBounds(row: GanttRow, fallbackStart: number): { startAt: number; endAt: number } {
-  const starts: number[] = []
-  const ends: number[] = []
-  for (const b of row.plannedBlocks) {
-    if (Number.isFinite(b.startAt)) starts.push(b.startAt)
-    if (Number.isFinite(b.endAt)) ends.push(b.endAt)
-  }
-  if (row.startedAt) starts.push(row.startedAt)
-  if (row.endedAt) ends.push(row.endedAt)
-  if (row.lastMessageTs && starts.length === 0) {
-    starts.push(row.lastMessageTs - HOUR_MS)
-    ends.push(row.lastMessageTs)
-  }
-  const startAt = starts.length > 0 ? Math.min(...starts) : fallbackStart
-  const rawEnd = ends.length > 0 ? Math.max(...ends) : startAt + HOUR_MS
-  const endAt = Math.max(startAt + 45 * 60_000, rawEnd)
-  return { startAt, endAt }
-}
-
 interface MobileGanttTick {
   ts: number
   label: string
@@ -95,17 +79,19 @@ interface MobileGanttTimelineSpec {
 }
 
 export function MobileGanttView({
-  rows,
+  rows: allRows,
   nowMs,
+  day = nowMs,
+  onDayChange,
   isReadOnly = false,
   onSelectRow,
   onRescheduleRow
 }: MobileGanttViewProps) {
+  const rows = useMemo(() => allRows.filter(row => row.plannedBlocks.length > 0), [allRows])
   const [scale, setScale] = useState<MobileGanttScale>('week')
   const [groupBy, setGroupBy] = useState<MobileGanttGroupBy>('project')
   const [scope, setScope] = useState<MobileGanttScope>('window')
   const [zoomFactor, setZoomFactor] = useState(1)
-  const [windowOffsetDays, setWindowOffsetDays] = useState(0)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [viewportMetrics, setViewportMetrics] = useState<{ scrollLeft: number; clientWidth: number }>({
     scrollLeft: 0,
@@ -126,7 +112,7 @@ export function MobileGanttView({
 
   const todayStartMs = localDay(nowMs)
   const locale = getLocale()
-  const anchorDayStart = todayStartMs + windowOffsetDays * DAY_MS
+  const anchorDayStart = localDay(day)
 
   const timelineSpec = useMemo<MobileGanttTimelineSpec>(() => {
     const colWidthPx = ganttColumnWidth(scale, viewportMetrics.clientWidth, zoomFactor)
@@ -217,8 +203,7 @@ export function MobileGanttView({
       const span = timelineSpec.endMs - timelineSpec.startMs
       if (targetMs < timelineSpec.startMs || targetMs > timelineSpec.endMs) {
         pendingScrollTargetMsRef.current = targetMs
-        const deltaDays = Math.round((localDay(targetMs) - todayStartMs) / DAY_MS)
-        setWindowOffsetDays(deltaDays)
+        onDayChange(localDay(targetMs))
         return
       }
       const el = scrollRef.current
@@ -227,20 +212,20 @@ export function MobileGanttView({
       const targetX = ratio * timelineSpec.totalWidthPx
       el.scrollTo({ left: alignToTick(targetX - el.clientWidth * 0.25), behavior: 'smooth' })
     },
-    [timelineSpec, todayStartMs, alignToTick]
+    [timelineSpec, onDayChange, alignToTick]
   )
 
   const scrollToToday = useCallback(() => {
-    if (windowOffsetDays !== 0) {
+    if (anchorDayStart !== todayStartMs) {
       pendingScrollTargetMsRef.current = nowMs
-      setWindowOffsetDays(0)
+      onDayChange(todayStartMs)
       return
     }
     const el = scrollRef.current
     if (!el) return
     const target = alignToTick(todayXRef.current - el.clientWidth * 0.28)
     el.scrollTo({ left: target, behavior: 'smooth' })
-  }, [windowOffsetDays, nowMs, alignToTick])
+  }, [anchorDayStart, todayStartMs, onDayChange, nowMs, alignToTick])
 
   // Position horizontally on mount, scale switch, or explicit period navigation —
   // never on the 30-second nowMs ticker so user horizontal scrolling is never hijacked.
@@ -253,17 +238,17 @@ export function MobileGanttView({
       const span = timelineSpec.endMs - timelineSpec.startMs
       const ratio = Math.max(0, Math.min(1, (pendingTarget - timelineSpec.startMs) / span))
       el.scrollLeft = alignToTick(ratio * timelineSpec.totalWidthPx - el.clientWidth * 0.25)
-    } else if (windowOffsetDays === 0) {
+    } else if (anchorDayStart === todayStartMs) {
       el.scrollLeft = alignToTick(todayXRef.current - el.clientWidth * 0.28)
     } else {
-      el.scrollLeft = 0
+      el.scrollLeft = alignToTick((anchorDayStart - timelineSpec.startMs) / timelineSpec.unitMs * timelineSpec.colWidthPx)
     }
     syncViewportMetrics()
-  }, [hasRows, scale, windowOffsetDays, timelineSpec.startMs, timelineSpec.endMs, timelineSpec.totalWidthPx, syncViewportMetrics, alignToTick])
+  }, [hasRows, scale, anchorDayStart, todayStartMs, timelineSpec.startMs, timelineSpec.endMs, timelineSpec.totalWidthPx, syncViewportMetrics, alignToTick])
 
   const shiftWindow = (dir: -1 | 1) => {
     const step = scale === 'day' ? 2 : scale === '3day' ? 5 : scale === 'week' ? 7 : 21
-    setWindowOffsetDays((prev) => prev + dir * step)
+    onDayChange(localDay(anchorDayStart, dir * step))
   }
 
   // Block native scroll while long-press dragging a Gantt bar horizontally
@@ -283,7 +268,7 @@ export function MobileGanttView({
   }
 
   const handleBarTouchStart = (row: GanttRow, startAt: number, endAt: number, e: ReactTouchEvent) => {
-    if (isReadOnly || !onRescheduleRow || row.plannedBlocks.length === 0) return
+    if (isReadOnly || !onRescheduleRow || !singlePlannedBlock(row)) return
     const touch = e.touches[0]
     if (!touch) return
     touchOriginRef.current = { x: touch.clientX, y: touch.clientY }
@@ -338,7 +323,9 @@ export function MobileGanttView({
 
   const { groups, visibleCount, inWindowCount } = useMemo(() => {
     const entries = rows.map(row => {
-      const { startAt, endAt } = resolveRowBounds(row, nowMs)
+      // Display width is clamped in pixels. Session history never changes the scheduled interval.
+      const startAt = Math.min(...row.plannedBlocks.map(block => block.startAt))
+      const endAt = Math.max(...row.plannedBlocks.map(block => block.endAt))
       const overlaps = endAt > timelineSpec.startMs && startAt < timelineSpec.endMs
       const { urgency, color } = ganttStatus[row.status]
       return { row, startAt, endAt, overlaps, urgency, color, latest: Math.max(endAt, row.lastMessageTs ?? 0) }
@@ -369,7 +356,7 @@ export function MobileGanttView({
     const groups = Array.from(map, ([name, items]) => ({ name, items: items.sort(compare) }))
     groups.sort((a, b) => compare(a.items[0], b.items[0]))
     return { groups, visibleCount: visible.length, inWindowCount: inWindow.length }
-  }, [rows, scope, groupBy, nowMs, timelineSpec.startMs, timelineSpec.endMs])
+  }, [rows, scope, groupBy, timelineSpec.startMs, timelineSpec.endMs])
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden" data-mobile-gantt="">

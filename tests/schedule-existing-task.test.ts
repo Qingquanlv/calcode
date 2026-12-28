@@ -24,6 +24,33 @@ describe('scheduling an existing task', () => {
   })
   afterEach(() => cache.close())
 
+  it('indexes a standalone scheduled task without promoting ordinary calendar events', () => {
+    const times = { startAt, endAt: input.endAt }
+    const plain = cache.createLocalCalendarEvent({ ...times, title: 'Calendar only', allDay: false })
+    const { event } = service.createScheduledTask({ ...times, title: 'Standalone', priority: 'P0' })
+    expect(cache.getTaskKeyForEvent(plain.eventId)).toBeUndefined()
+    const key = cache.getTaskKeyForEvent(event.eventId)
+    expect(key).toBeTruthy()
+    expect(cache.getCalendarTask(key!)?.plannedBlocks).toMatchObject([{ ...times, eventId: event.eventId }])
+  })
+
+  it('rejects invalid reschedules and preserves automation metadata when only the time changes', () => {
+    const { event } = service.createScheduledTask({
+      title: 'Existing', projectName: 'Test', notes: '', description: 'Automation instructions',
+      priority: 'P2', startAt, endAt: input.endAt
+    })
+    const move = { eventId: event.eventId, startAt: startAt + 60000, endAt: input.endAt }
+    const before = cache.getLocalCalendarCache()
+    for (const endAt of [1e20, input.endAt + 0.5]) {
+      expect(rescheduleCalendarEventAtomic(cache, { ...move, endAt }).ok).toBe(false)
+    }
+    expect(cache.getLocalCalendarCache()).toEqual(before)
+    expect(rescheduleCalendarEventAtomic(cache, move).ok).toBe(true)
+    expect(cache.getCalendarAutomation(event.eventId)).toMatchObject({
+      description: 'Automation instructions', priority: 'P2'
+    })
+  })
+
   it.each(['', 'Mobile'])('keeps the original task, links and completion for project "%s"', (projectName) => {
     const { taskKey } = input
     cache.upsertCalendarTasks([{ ...cache.getCalendarTask(taskKey)!, projectName }])

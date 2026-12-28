@@ -7,15 +7,48 @@ import {
   ClipboardCheck,
   MessageSquareReply
 } from 'lucide-react'
+import { singlePlannedBlock } from '../../../../shared/calendar-events'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import { getLocale, t } from '../../../../shared/i18n'
 import type {
+  CalendarEventAutomation,
   CalendarEventItem,
+  ElectronAPI,
   GanttRow,
   PlannedBlock,
   SessionStatus,
   TaskPriority
 } from '../../../../shared/types'
+
+export async function acceptMobileTask(
+  api: Pick<ElectronAPI, 'completeSubtask' | 'setGanttCompletion'>,
+  row: GanttRow,
+  eventId: string | null,
+  automations: CalendarEventAutomation[]
+) {
+  // Completing an automation closes the whole task. A session review must leave its siblings open.
+  const auto = automations.find(item => item.eventId === eventId)
+  if (auto && !row.multipleSessions && (!row.sessionId || row.automationSessionMatched)) {
+    const result = await api.completeSubtask({ eventId: auto.eventId, closedReason: 'manual_accept' })
+    if (!result.ok) throw new Error(result.error || t('验收失败'))
+    return
+  }
+  await api.setGanttCompletion({
+    taskKey: row.taskKey,
+    tool: row.tool,
+    sessionId: row.sessionId,
+    bindingSource: row.bindingSource,
+    lastMessageTs: row.lastMessageTs ?? null,
+    eventId: singlePlannedBlock(row)?.eventId ?? null,
+    previous: null,
+    confirmed: row.status === 'questioning'
+  })
+}
+
+export function canLaunchTask(auto?: CalendarEventAutomation | null) {
+  return !!auto?.agentTool && !auto.createdSessionId && auto.status !== 'created' &&
+    auto.status !== 'running' && auto.status !== 'preparing' && auto.runState !== 'stopping' && !auto.closedAt
+}
 
 export const taskStyles = {
   answering: { tone: 'brand', icon: Activity, label: () => t('运行中') },

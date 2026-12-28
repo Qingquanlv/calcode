@@ -612,6 +612,9 @@ export class RemoteAccessService {
     }
     this.sseClients.clear()
     this.sseTickets.clear()
+    this.eventBuffer.length = 0
+    this.pendingPairings.clear()
+    this.activePairingCode = null
 
     const srv = this.server
     this.server = null
@@ -806,6 +809,8 @@ export class RemoteAccessService {
       return { ok: false, error: 'Authorized device not found' }
     }
     existing.scope = sanitizeScope(scope)
+    // Force a new identity handshake so an online phone picks up the changed permissions.
+    this.disconnectDeviceStreams(deviceId, false)
     this.persistDevices()
     this.recordAudit({
       deviceId: existing.deviceId,
@@ -868,12 +873,12 @@ export class RemoteAccessService {
     return { ok: true, revokedCount: revokedIds.length }
   }
 
-  private disconnectDeviceStreams(deviceId: string): void {
+  private disconnectDeviceStreams(deviceId: string, revoked = true): void {
     for (const client of [...this.sseClients]) {
       if (client.deviceId !== deviceId) continue
       this.sseClients.delete(client)
       try {
-        client.res.write(`event: calcode:revoked\ndata: {"reason":"DEVICE_REVOKED"}\n\n`)
+        if (revoked) client.res.write(`event: calcode:revoked\ndata: {"reason":"DEVICE_REVOKED"}\n\n`)
         client.res.end()
       } catch {
         // Ignore write failures
@@ -934,10 +939,13 @@ export class RemoteAccessService {
   }
 
   broadcastEvent<K extends keyof typeof IPC_EVENTS>(eventName: K, args: IpcEventArgs<K>): void {
-    const channel = IPC_EVENTS[eventName]
-    if (!REMOTE_SSE_EVENT_CHANNELS.has(channel)) return
+    if (!this.server && !this.sseClients.size) return
+    if (!REMOTE_SSE_EVENT_CHANNELS.has(IPC_EVENTS[eventName])) return
     const seq = ++this.eventSeq
-    const payloadJson = JSON.stringify(args)
+    // The desktop snapshot omits the phone's backlog. Invalidate instead of retaining 500 snapshots.
+    const refreshBoard = eventName === 'onBoardUpdated'
+    const channel = refreshBoard ? 'calcode:resync' : IPC_EVENTS[eventName]
+    const payloadJson = refreshBoard ? '{"reason":"BOARD_UPDATED"}' : JSON.stringify(args)
     this.eventBuffer.push({ seq, channel, payloadJson })
     if (this.eventBuffer.length > SSE_REPLAY_LIMIT) {
       this.eventBuffer.splice(0, this.eventBuffer.length - SSE_REPLAY_LIMIT)
@@ -1112,6 +1120,20 @@ export class RemoteAccessService {
    * Direct HTTP request entry point used by both the live `node:http` listener and in-process tests.
    */
   async dispatchHttp(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    try {
+      await this.routeRequest(req, res)
+    } catch (err) {
+      if (res.destroyed || res.writableEnded) return
+      if (res.headersSent) return void res.end()
+      if (err instanceof URIError || (err as NodeJS.ErrnoException)?.code === 'ERR_INVALID_URL') {
+        writeJson(res, 400, { ok: false, code: 'BAD_REQUEST', error: 'Invalid request URL' })
+      } else {
+        writeJson(res, 500, { ok: false, code: 'SERVER_ERROR', error: 'Request failed' })
+      }
+    }
+  }
+
+  private async routeRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     this.pruneExpiredState()
     if (!this.applyCors(req, res)) return
 
@@ -1122,7 +1144,7 @@ export class RemoteAccessService {
     }
 
     const ip = extractClientIp(req)
-    const parsedUrl = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`)
+    const parsedUrl = new URL(req.url ?? '/', 'http://localhost')
     const path = parsedUrl.pathname
 
     // 1. Public Health Probe
@@ -1589,11 +1611,17 @@ export class RemoteAccessService {
       writeJson(res, parsedBody.status, { ok: false, code: 'BAD_REQUEST', error: parsedBody.error })
       return
     }
+    // Authorization may have changed while the client was uploading the request.
+    if (device.revokedAt !== null || !isRemoteScopeAllowed(device.scope, policy.scope)) {
+      writeJson(res, 403, { ok: false, code: 'FORBIDDEN', error: 'Device permission changed' })
+      return
+    }
     const args = Array.isArray(parsedBody.value.args) ? parsedBody.value.args : []
+    if (policy.method === 'getBoard') args[2] = { background: true }
 
     const rawIdemKey = req.headers['x-idempotency-key']
     const idemHeader = (Array.isArray(rawIdemKey) ? rawIdemKey[0] : rawIdemKey)?.trim() ?? ''
-    const idemCacheKey = idemHeader ? `${device.deviceId}:${channel}:${idemHeader.slice(0, 128)}` : ''
+    const idemCacheKey = policy.idempotent && idemHeader ? `${device.deviceId}:${channel}:${idemHeader.slice(0, 128)}` : ''
 
     if (idemCacheKey) {
       const cached = this.idempotencyCache.get(idemCacheKey)

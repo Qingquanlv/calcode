@@ -1,5 +1,5 @@
 import { IPC_EVENTS, IPC_REQUESTS, type IpcEventArgs, type IpcRequest } from '../../../shared/ipc'
-import { getLanguagePreference, setLanguagePreference, type LanguagePreference } from '../../../shared/i18n'
+import { getLanguagePreference, setLanguagePreference, t, type LanguagePreference } from '../../../shared/i18n'
 import { validateRemoteUrl } from '../../../shared/remote-url'
 import { getRemoteChannelPolicy, REMOTE_SSE_EVENT_CHANNELS } from '../../../shared/remote-whitelist'
 import {
@@ -278,7 +278,7 @@ export async function probeRemoteHost(
       return {
         ok: false,
         targetUrl: normalized,
-        error: `目标服务不是有效的 CalCode 远程服务 (HTTP ${res.status})`
+        error: t('目标服务不是有效的 CalCode 远程服务 (HTTP {0})', res.status)
       }
     }
     if (
@@ -289,7 +289,7 @@ export async function probeRemoteHost(
         ok: false,
         targetUrl: normalized,
         protocolVersion: payload.protocolVersion,
-        error: `协议版本不兼容（桌面端 v${payload.protocolVersion}，移动端 v${REMOTE_PROTOCOL_VERSION}）`
+        error: t('协议版本不兼容（桌面端 v{0}，移动端 v{1}）', payload.protocolVersion, REMOTE_PROTOCOL_VERSION)
       }
     }
     return {
@@ -305,7 +305,7 @@ export async function probeRemoteHost(
     return {
       ok: false,
       targetUrl: normalized,
-      error: err instanceof Error ? err.message : '无法连接到桌面端，请检查网络或电脑是否在线'
+      error: err instanceof Error ? err.message : t('无法连接到桌面端，请检查网络或电脑是否在线')
     }
   } finally {
     clearTimeout(timeout)
@@ -318,7 +318,7 @@ type PairingInput =
 
 export type PairingResult =
   | { status: 'approved'; deviceId: string; token: string; identity: RemoteAuthIdentity }
-  | { status: 'pending'; requestId: string; pollSecret: string }
+  | { status: 'pending'; requestId: string; pollSecret: string; expiresAt?: number }
   | { status: 'rejected' | 'expired' }
   | { status: 'error'; error: string }
 
@@ -342,7 +342,7 @@ export async function requestPairing(baseUrl: string, input: PairingInput): Prom
     if (!res.ok || data?.ok !== true) {
       return {
         status: 'error',
-        error: typeof data?.error === 'string' ? data.error : `配对失败 (HTTP ${res.status})`
+        error: typeof data?.error === 'string' ? data.error : t('配对失败 (HTTP {0})', res.status)
       }
     }
     if (data.status === 'approved' && typeof data.token === 'string' && data.identity) {
@@ -357,12 +357,15 @@ export async function requestPairing(baseUrl: string, input: PairingInput): Prom
     if (data.status === 'pending') {
       if (polling) return { status: 'pending', ...input }
       if (typeof data.requestId === 'string' && typeof data.pollSecret === 'string') {
-        return { status: 'pending', requestId: data.requestId, pollSecret: data.pollSecret }
+        return {
+          status: 'pending', requestId: data.requestId, pollSecret: data.pollSecret,
+          expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : undefined
+        }
       }
     }
-    return { status: 'error', error: `配对失败 (HTTP ${res.status})` }
+    return { status: 'error', error: t('配对失败 (HTTP {0})', res.status) }
   } catch (err) {
-    return { status: 'error', error: err instanceof Error ? err.message : '网络异常，无法发起配对' }
+    return { status: 'error', error: err instanceof Error ? err.message : t('网络异常，无法发起配对') }
   }
 }
 
@@ -449,6 +452,8 @@ export class RemoteClientController {
   private reconnectAttempt = 0
   private networkOnline = typeof navigator === 'undefined' ? true : navigator.onLine !== false
 
+  private connection?: AbortController
+  private hostRevision = 0
   private eventSource: EventSourceLike | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private activeSpeech: WebSpeechRecognitionLike | null = null
@@ -553,6 +558,7 @@ export class RemoteClientController {
 
   private installWindowLifecycleListeners(): void {
     if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
+    window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', this.handleSystemTheme)
     window.addEventListener('online', this.handleNetworkOnline)
     window.addEventListener('offline', this.handleNetworkOffline)
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
@@ -568,6 +574,10 @@ export class RemoteClientController {
     }
   }
 
+  private handleSystemTheme = (): void => {
+    if (getSavedThemeMode(this.storage) === 'system') applyThemeMode('system', this.storage)
+  }
+
   private handleNetworkOnline = (): void => {
     this.networkOnline = true
     if (this.getActiveHost() && this.status !== 'revoked' && this.status !== 'protocol_mismatch') {
@@ -580,10 +590,10 @@ export class RemoteClientController {
 
   private handleNetworkOffline = (): void => {
     this.networkOnline = false
-    this.closeSse()
+    this.closeConnection()
     if (this.getActiveHost()) {
       this.status = 'offline'
-      this.lastError = '当前设备已断开网络连接'
+      this.lastError = t('当前设备已断开网络连接')
     }
     this.notifyStateChanged()
   }
@@ -620,27 +630,23 @@ export class RemoteClientController {
       lastConnectedAt: now
     }
     this.hosts = [nextHost, ...this.hosts.filter((h) => h.id !== nextHost.id)]
-    this.activeHostId = nextHost.id
     saveHostsList(this.hosts, this.secureStorage)
-    setSavedActiveHostId(this.activeHostId, this.storage)
-    this.identity = input.identity
-    this.lastEventSeq = 0
-    this.lastError = null
-    this.reconnectAttempt = 0
-    await this.connectActiveHost({ isReconnect: false })
+    await this.switchHost(nextHost.id)
     return nextHost
   }
 
-  async switchHost(hostId: string): Promise<void> {
-    if (!this.hosts.some((h) => h.id === hostId)) return
-    this.closeSse()
+  async switchHost(hostId: string | null): Promise<void> {
+    if (hostId && !this.hosts.some((h) => h.id === hostId)) return
+    this.hostRevision++
     this.activeHostId = hostId
     setSavedActiveHostId(hostId, this.storage)
     this.identity = null
     this.lastEventSeq = 0
+    this.lastSyncAt = null
     this.lastError = null
     this.reconnectAttempt = 0
-    await this.connectActiveHost({ isReconnect: false })
+    this.recentIdemKeys.clear()
+    await this.connectActiveHost()
   }
 
   updateHostLabelOrUrl(hostId: string, patch: { label?: string; baseUrl?: string }): void {
@@ -661,52 +667,40 @@ export class RemoteClientController {
       baseUrl: nextUrl
     }
     saveHostsList(this.hosts, this.secureStorage)
-    this.notifyStateChanged()
-    if (hostId === this.activeHostId && patch.baseUrl !== undefined) {
-      void this.connectActiveHost({ isReconnect: true })
-    }
-  }
-
-  async unbindHost(hostId: string): Promise<void> {
-    const target = this.hosts.find((h) => h.id === hostId)
-    if (target) {
-      // Best-effort remote logout so desktop marks the device revoked
-      try {
-        await this.fetchImpl(`${target.baseUrl}/api/auth/logout`, {
-          method: 'POST',
-          headers: {
-            authorization: `Bearer ${target.token}`,
-            'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION)
-          },
-          redirect: 'error'
-        })
-      } catch {
-        // Offline unbind still clears local credentials
-      }
-    }
-    this.hosts = this.hosts.filter((h) => h.id !== hostId)
-    saveHostsList(this.hosts, this.secureStorage)
-
-    if (this.activeHostId === hostId) {
-      this.closeSse()
-      this.activeHostId = this.hosts[0]?.id ?? null
-      setSavedActiveHostId(this.activeHostId, this.storage)
-      this.identity = null
-      this.lastEventSeq = 0
-      if (this.activeHostId) {
-        await this.connectActiveHost({ isReconnect: false })
-      } else {
-        this.status = 'unpaired'
-        this.lastError = null
-        this.notifyStateChanged()
-      }
+    if (hostId === this.activeHostId && nextUrl !== target.baseUrl) {
+      void this.switchHost(hostId)
     } else {
       this.notifyStateChanged()
     }
   }
 
+  async unbindHost(hostId: string): Promise<void> {
+    const target = this.hosts.find(h => h.id === hostId)
+    if (!target) return
+    // Local credentials and subscriptions must be removed even if logout is offline.
+    this.hosts = this.hosts.filter(h => h.id !== hostId)
+    saveHostsList(this.hosts, this.secureStorage)
+    const reconnect = this.activeHostId === hostId
+      ? this.switchHost(this.hosts[0]?.id ?? null)
+      : this.notifyStateChanged()
+    try {
+      await this.fetchImpl(`${target.baseUrl}/api/auth/logout`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${target.token}`,
+          'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION)
+        },
+        redirect: 'error'
+      })
+    } catch {
+      // Best-effort remote revocation.
+    }
+    await reconnect
+  }
+
   async connectActiveHost(opts?: { isReconnect?: boolean }): Promise<boolean> {
     if (this.disposed) return false
+    this.closeConnection()
     const host = this.getActiveHost()
     if (!host) {
       this.status = 'unpaired'
@@ -714,12 +708,14 @@ export class RemoteClientController {
       return false
     }
 
-    this.clearReconnectTimer()
+    this.connection = new AbortController()
+    const { signal } = this.connection
     this.status = opts?.isReconnect ? 'reconnecting' : 'connecting'
     this.notifyStateChanged()
 
     try {
       const res = await this.fetchImpl(`${host.baseUrl}/api/auth/me`, {
+        signal,
         method: 'GET',
         headers: {
           authorization: `Bearer ${host.token}`,
@@ -731,25 +727,26 @@ export class RemoteClientController {
         | { ok?: boolean; code?: string; error?: string; identity?: RemoteAuthIdentity }
         | null
 
+      if (signal.aborted) return false
       if (res.status === 401) {
-        this.closeSse()
+        this.closeConnection()
         this.status = 'revoked'
         this.lastError =
           payload?.code === 'DEVICE_REVOKED'
-            ? '当前设备授权已在电脑端撤销，请重新配对。'
-            : payload?.error || '认证已失效，请重新配对。'
+            ? t('设备授权已撤销，请重新配对')
+            : payload?.error || t('认证失效，请重新配对。')
         this.notifyStateChanged()
         return false
       }
       if (res.status === 426) {
-        this.closeSse()
+        this.closeConnection()
         this.status = 'protocol_mismatch'
-        this.lastError = payload?.error || '客户端与桌面端协议版本不兼容，请更新应用。'
+        this.lastError = payload?.error || t('客户端与桌面端协议版本不兼容，请更新应用。')
         this.notifyStateChanged()
         return false
       }
       if (!res.ok || !payload?.ok || !payload.identity) {
-        throw new Error(payload?.error || `连接桌面端失败 (HTTP ${res.status})`)
+        throw new Error(payload?.error || t('连接桌面端失败 (HTTP {0})', res.status))
       }
 
       this.identity = payload.identity
@@ -764,23 +761,24 @@ export class RemoteClientController {
       saveHostsList(this.hosts, this.secureStorage)
       this.notifyStateChanged()
 
-      await this.openSseStream(host)
+      await this.openSseStream(host, signal)
+      if (signal.aborted) return false
       if (opts?.isReconnect) {
         this.notifyResync()
       }
       return true
     } catch (err) {
-      this.closeSse()
+      if (signal.aborted) return false
+      this.closeConnection()
       this.status = 'offline'
-      this.lastError = err instanceof Error ? err.message : '桌面端当前离线或网络不可达'
+      this.lastError = err instanceof Error ? err.message : t('桌面端当前离线或网络不可达')
       this.notifyStateChanged()
       this.scheduleReconnect()
       return false
     }
   }
 
-  private async openSseStream(host: SavedRemoteHost): Promise<void> {
-    this.closeSse()
+  private async openSseStream(host: SavedRemoteHost, signal: AbortSignal): Promise<void> {
     const factory =
       this.createEventSourceImpl ??
       (typeof EventSource !== 'undefined'
@@ -792,6 +790,7 @@ export class RemoteClientController {
     let ticket = ''
     try {
       const ticketRes = await this.fetchImpl(`${host.baseUrl}/api/events/ticket`, {
+        signal,
         method: 'POST',
         headers: {
           authorization: `Bearer ${host.token}`,
@@ -800,17 +799,18 @@ export class RemoteClientController {
         redirect: 'error'
       })
       const ticketJson = (await ticketRes.json().catch(() => null)) as { ok?: boolean; ticket?: string } | null
+      if (signal.aborted) return
       if (ticketRes.ok && ticketJson?.ok && ticketJson.ticket) {
         ticket = ticketJson.ticket
       } else if (ticketRes.status === 401) {
+        this.closeConnection()
         this.status = 'revoked'
-        this.lastError = '设备凭证已撤销，请重新配对。'
+        this.lastError = t('设备授权已撤销，请重新配对')
         this.notifyStateChanged()
         return
       }
     } catch {
-      this.scheduleReconnect()
-      return
+      if (signal.aborted) return
     }
 
     if (!ticket) {
@@ -826,6 +826,7 @@ export class RemoteClientController {
 
     const source = factory(streamUrl.toString())
     source.onopen = () => {
+      if (signal.aborted) return
       if (this.status !== 'connected') {
         this.status = 'connected'
         this.lastError = null
@@ -834,9 +835,10 @@ export class RemoteClientController {
       }
     }
     source.addEventListener('calcode:connected', (evt) => {
+      if (signal.aborted) return
       try {
         const data = evt.data ? (JSON.parse(evt.data) as { seq?: number }) : null
-        if (typeof data?.seq === 'number' && data.seq > this.lastEventSeq) {
+        if (typeof data?.seq === 'number') {
           this.lastEventSeq = data.seq
         }
       } catch {
@@ -846,17 +848,20 @@ export class RemoteClientController {
       this.notifyStateChanged()
     })
     source.addEventListener('calcode:resync', () => {
+      if (signal.aborted) return
       this.notifyResync()
     })
     source.addEventListener('calcode:revoked', () => {
-      this.closeSse()
+      if (signal.aborted) return
+      this.closeConnection()
       this.status = 'revoked'
-      this.lastError = '该设备授权已在桌面端撤销，请重新配对。'
+      this.lastError = t('设备授权已撤销，请重新配对')
       this.notifyStateChanged()
     })
 
     for (const channel of REMOTE_SSE_EVENT_CHANNELS) {
       source.addEventListener(channel, (evt) => {
+        if (signal.aborted) return
         if (evt.lastEventId) {
           const seq = Number.parseInt(evt.lastEventId, 10)
           if (Number.isFinite(seq) && seq > this.lastEventSeq) {
@@ -874,12 +879,13 @@ export class RemoteClientController {
     }
 
     source.onerror = () => {
-      this.closeSse()
+      if (signal.aborted) return
+      this.closeConnection()
       if (this.status === 'revoked' || this.status === 'protocol_mismatch' || this.status === 'unpaired') {
         return
       }
       this.status = this.networkOnline ? 'reconnecting' : 'offline'
-      this.lastError = this.networkOnline ? '实时连接中断，正在自动重连并补偿消息...' : '网络已断开'
+      this.lastError = this.networkOnline ? t('实时连接中断，正在自动重连并补偿消息...') : t('网络已断开')
       this.notifyStateChanged()
       this.scheduleReconnect()
     }
@@ -888,7 +894,7 @@ export class RemoteClientController {
   }
 
   private scheduleReconnect(): void {
-    if (this.disposed || this.reconnectTimer || !this.getActiveHost()) return
+    if (this.disposed || !this.networkOnline || this.reconnectTimer || !this.getActiveHost()) return
     if (this.status === 'revoked' || this.status === 'protocol_mismatch') return
     const attempt = ++this.reconnectAttempt
     const baseDelay = Math.min(15_000, 1_000 * Math.pow(2, Math.min(attempt - 1, 4)))
@@ -908,7 +914,10 @@ export class RemoteClientController {
     }
   }
 
-  private closeSse(): void {
+  private closeConnection(): void {
+    this.clearReconnectTimer()
+    this.connection?.abort()
+    this.connection = undefined
     if (this.eventSource) {
       try {
         this.eventSource.close()
@@ -921,9 +930,9 @@ export class RemoteClientController {
 
   dispose(): void {
     this.disposed = true
-    this.clearReconnectTimer()
-    this.closeSse()
+    this.closeConnection()
     if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+      window.matchMedia?.('(prefers-color-scheme: dark)').removeEventListener?.('change', this.handleSystemTheme)
       window.removeEventListener('online', this.handleNetworkOnline)
       window.removeEventListener('offline', this.handleNetworkOffline)
     }
@@ -951,25 +960,33 @@ export class RemoteClientController {
   private async invokeRpc(channel: string, args: unknown[]): Promise<unknown> {
     const host = this.getActiveHost()
     if (!host) {
-      throw new RemoteClientError('尚未连接桌面端电脑，请先完成配对。', 401, 'UNPAIRED')
+      throw new RemoteClientError(t('尚未连接桌面端电脑，请先完成配对。'), 401, 'UNPAIRED')
     }
     const policy = getRemoteChannelPolicy(channel)
     if (!policy) {
-      throw new RemoteClientError(`远程客户端不支持调用桌面内部接口：${channel}`, 403, 'CHANNEL_NOT_ALLOWED')
+      throw new RemoteClientError(t('远程客户端不支持调用桌面内部接口：{0}', channel), 403, 'CHANNEL_NOT_ALLOWED')
     }
 
+    // RPCs may outlive a stream reconnect, but never a change of desktop or credentials.
+    const revision = this.hostRevision
+    const assertCurrent = () => {
+      if (this.disposed || this.hostRevision !== revision) {
+        throw new RemoteClientError(t('连接或任务状态已变化，操作已取消'), 0, 'HOST_CHANGED')
+      }
+    }
     if (policy.sensitive) {
       let confirmed = false
       if (this.confirmHandler) {
         confirmed = await this.confirmHandler(channel, args)
       } else if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-        confirmed = window.confirm(`确认执行敏感操作 (${channel})？`)
+        confirmed = window.confirm(t('确认执行此敏感操作？'))
       }
       if (!confirmed) {
-        throw new RemoteClientError('已取消敏感操作', 428, 'USER_CANCELLED')
+        throw new RemoteClientError(t('已取消敏感操作'), 428, 'USER_CANCELLED')
       }
     }
 
+    assertCurrent()
     const headers: Record<string, string> = {
       'content-type': 'application/json',
       authorization: `Bearer ${host.token}`,
@@ -989,12 +1006,13 @@ export class RemoteClientController {
         body: JSON.stringify({ args })
       })
     } catch (err) {
+      assertCurrent()
       this.status = 'offline'
-      this.lastError = '桌面端离线或网络异常，请检查电脑是否保持运行。'
+      this.lastError = t('桌面端离线或网络异常，请检查电脑是否保持运行。')
       this.notifyStateChanged()
       this.scheduleReconnect()
       throw new RemoteClientError(
-        err instanceof Error ? err.message : '桌面端不可达',
+        err instanceof Error ? err.message : t('桌面端不可达'),
         0,
         'NETWORK_ERROR'
       )
@@ -1004,35 +1022,32 @@ export class RemoteClientController {
       | { ok?: boolean; result?: unknown; error?: string; code?: string }
       | null
 
+    assertCurrent()
     if (response.status === 401) {
-      this.closeSse()
+      this.closeConnection()
       this.status = 'revoked'
       this.lastError =
         payload?.code === 'DEVICE_REVOKED'
-          ? '设备凭证已在电脑端撤销，请重新配对。'
-          : payload?.error || '认证失效，请重新配对。'
+          ? t('设备授权已撤销，请重新配对')
+          : payload?.error || t('认证失效，请重新配对。')
       this.notifyStateChanged()
       throw new RemoteClientError(this.lastError, 401, payload?.code || 'UNAUTHORIZED')
     }
     if (response.status === 426) {
+      this.closeConnection()
       this.status = 'protocol_mismatch'
-      this.lastError = payload?.error || '协议版本不兼容'
+      this.lastError = payload?.error || t('协议版本不兼容')
       this.notifyStateChanged()
       throw new RemoteClientError(this.lastError, 426, 'PROTOCOL_MISMATCH')
     }
-    if (!response.ok || (payload && payload.ok === false)) {
+    if (!response.ok || payload?.ok !== true) {
       throw new RemoteClientError(
-        payload?.error || `远程请求失败 (HTTP ${response.status})`,
+        payload?.error || t('远程请求失败 (HTTP {0})', response.status),
         response.status,
         payload?.code || 'RPC_FAILED'
       )
     }
 
-    if (this.status !== 'connected') {
-      this.status = 'connected'
-      this.lastError = null
-      this.notifyStateChanged()
-    }
     this.lastSyncAt = Date.now()
     return payload?.result
   }
@@ -1061,7 +1076,7 @@ export class RemoteClientController {
 
     const SpeechCtor = this.resolveSpeechCtor()
     if (!SpeechCtor) {
-      return { ok: false, error: '当前设备或浏览器不支持语音识别，请直接输入文字。' }
+      return { ok: false, error: t('当前设备或浏览器不支持语音识别，请直接输入文字。') }
     }
     if (this.activeSpeech) {
       try {
@@ -1087,7 +1102,7 @@ export class RemoteClientController {
     }
     rec.onerror = (evt) => {
       this.activeSpeech = null
-      emit({ type: 'error', error: evt.error || '语音识别失败' })
+      emit({ type: 'error', error: evt.error || t('语音识别失败') })
     }
     rec.onend = () => {
       this.activeSpeech = null
@@ -1158,7 +1173,7 @@ export class RemoteClientController {
               return { ok: true, copiedTitle: false, message: 'Opened external URL' }
             }
           }
-          return { ok: false, copiedTitle: false, message: '桌面应用唤起仅在电脑端可用' }
+          return { ok: false, copiedTitle: false, message: t('桌面应用唤起仅在电脑端可用') }
         }
         continue
       }

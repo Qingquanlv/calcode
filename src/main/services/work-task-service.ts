@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { t } from '../../shared/i18n'
-import { BACKLOG_PREFIX, canReturnToBacklog, isSubtaskClosed } from '../../shared/calendar-events'
+import { BACKLOG_PREFIX, canReturnToBacklog, isScheduleTime, isSubtaskClosed } from '../../shared/calendar-events'
 import type {
   AgentLauncherTool,
   AttachSubtaskFollowupResult,
@@ -117,7 +117,7 @@ export class WorkTaskService {
     if (typeof taskKey !== 'string' || !taskKey.trim()) {
       return { ok: false, error: t('未找到对应的任务记录') }
     }
-    if (![startAt, endAt].every(ms => Number.isSafeInteger(ms) && Number.isFinite(new Date(ms).getTime()))) {
+    if (!isScheduleTime(startAt) || !isScheduleTime(endAt)) {
       return { ok: false, error: t('请选择有效的开始和结束时间') }
     }
     if (endAt <= startAt) return { ok: false, error: t('结束时间必须晚于开始时间') }
@@ -183,6 +183,9 @@ export class WorkTaskService {
       endAt = nowMs + durationMin * 60_000
     }
 
+    if (!isScheduleTime(startAt) || !isScheduleTime(endAt)) throw new Error(t('请选择有效的开始和结束时间'))
+    if (endAt <= startAt) throw new Error(t('结束时间必须晚于开始时间'))
+
     const calendarName = input.calendarName || this.deps.getDefaultWriteCalendar?.() || undefined
     const autoCreateSession = input.autoCreateSession ?? Boolean(input.agentTool)
     const boundListener = input.bindingId ? cache.getGithubBinding(input.bindingId) : null
@@ -216,6 +219,10 @@ export class WorkTaskService {
           })
       }
 
+      // Standalone tasks have no project, tag or agent for the calendar index to infer a task from.
+      const standaloneKey = !projectName && !tag && !input.agentTool
+        ? this.createUnscheduledTask({ title: cleanTitle }).taskKey
+        : undefined
       const event = cache.createLocalCalendarEvent({
         projectName: projectName ?? undefined,
         title: cleanTitle,
@@ -224,7 +231,7 @@ export class WorkTaskService {
         allDay: false,
         notes: input.notes ?? input.description ?? '',
         calendarName
-      })
+      }, standaloneKey)
 
       let automation = cache.upsertCalendarAutomation(event.eventId, {
         projectId,

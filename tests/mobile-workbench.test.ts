@@ -57,7 +57,9 @@ describe('Android workspace', () => {
     analysis: { quickOptions: [{ label: 'Later', reply: 'After lunch' }] }
   }
   function Workbench({ revision = 1, hostId = 'desktop' }) {
-    const overview = buildHomeOverview(rows, [{ ...triage, lastMessageTs: revision }], [])
+    const overview = buildHomeOverview(rows, [{ ...triage, lastMessageTs: revision }], [
+      { eventId: 'block1', agentTool: 'codex', status: 'failed' }
+    ])
     const queue = useHomeAction(overview.cards, hostId, true, notify)
     return createElement(
       'div',
@@ -144,6 +146,63 @@ describe('Android workspace', () => {
     }
     await click('button[aria-label^="Slot"]')
     expect(onSelectEvent).toHaveBeenCalledWith(events[0], null)
+  })
+
+  it('does not accept immediate pairing after closing the form', async () => {
+    const addOrSelectHost = vi.fn()
+    let respond!: (res: Response) => void
+    vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { respond = resolve }))
+    await act(async () => root.render(createElement(MobileOnboardingView, {
+      controller: { addOrSelectHost }, initialUrl: 'https://calcode.example.com', initialCode: 'A7K9P2'
+    })))
+    await click('.sheet-actions .solid')
+    await act(async () => root.render(null))
+    await act(async () => {
+      respond(Response.json({ ok: true, status: 'approved', token: 'fixture', deviceId: 'fixture', identity: {} }))
+    })
+    expect(addOrSelectHost).not.toHaveBeenCalled()
+  })
+
+  it('moves the actual Gantt block without expanding it to the session or minimum display width', async () => {
+    const { MobileGanttView } = await vi.importActual<{ MobileGanttView: ComponentType<Record<string, unknown>> }>(
+      '../src/renderer/src/components/mobile/MobileGanttView'
+    )
+    const startAt = new Date(2026, 11, 28, 9).getTime()
+    const block = { eventId: 'short', startAt, endAt: startAt + 900000 }
+    const row = { ...rows[0], plannedBlocks: [block], startedAt: startAt - 86400000 }
+    const move = vi.fn()
+    await act(async () => root.render(createElement(MobileGanttView, {
+      rows: [row, { ...rows[1], plannedBlocks: [] }], nowMs: startAt, onRescheduleRow: move
+    })))
+    expect(host.querySelectorAll('.mobile-gantt-track')).toHaveLength(1)
+    const bar = host.querySelector('.mobile-gantt-track .select-none')!
+    const touch = (type: string, clientX: number) => act(async () => {
+      const event = new window.Event(type, { bubbles: true })
+      Object.assign(event, { touches: [{ clientX, clientY: 10 }] })
+      bar.dispatchEvent(event)
+    })
+    await touch('touchstart', 30)
+    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
+    await touch('touchmove', 84)
+    await touch('touchend', 84)
+    expect(move).toHaveBeenCalledWith(row, startAt + 86400000, block.endAt + 86400000)
+  })
+
+  it('stops polling after the approval deadline even if the computer goes offline', async () => {
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(Response.json({
+        ok: true, status: 'pending', requestId: 'fixture', pollSecret: 'fixture', expiresAt: Date.now() + 2500
+      }))
+      .mockRejectedValue(new Error('offline'))
+    vi.stubGlobal('fetch', fetch)
+    await act(async () => root.render(createElement(MobileOnboardingView, {
+      controller: {}, initialUrl: 'https://calcode.example.com', initialCode: 'A7K9P2'
+    })))
+    await click('.sheet-actions .solid')
+    await expire()
+    expect(host.querySelector('[role="alert"]')).toBeTruthy()
+    await expire()
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 
   it('ignores a late desktop approval after cancelling a pending pairing', async () => {

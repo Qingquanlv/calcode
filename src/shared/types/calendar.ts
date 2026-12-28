@@ -480,11 +480,9 @@ export interface RescheduleCalendarEventInput {
   priority?: TaskPriority
 }
 
-export interface RescheduleCalendarEventResult {
-  ok: boolean
-  event?: CalendarEventItem
-  error?: string
-}
+export type RescheduleCalendarEventResult =
+  | { ok: true; event: CalendarEventItem }
+  | { ok: false; error: string }
 
 export type PendingCalendarOp =
   | { kind: 'create'; tempId: string; input: CreateCalendarEventInput }

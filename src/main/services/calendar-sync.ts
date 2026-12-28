@@ -1,3 +1,4 @@
+import { isScheduleTime } from '../../shared/calendar-events'
 import { t } from '../../shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { calendarDeleteIds, checkSeriesDeletes, pendingEventId } from '../../shared/calendar-cache'
@@ -63,7 +64,7 @@ export function rescheduleCalendarEventAtomic(
   if (!eventId) {
     return { ok: false, error: t('未找到目标日程') }
   }
-  if (!Number.isFinite(startAt) || !Number.isFinite(endAt)) {
+  if (!isScheduleTime(startAt) || !isScheduleTime(endAt)) {
     return { ok: false, error: t('请选择有效的开始和结束时间') }
   }
   if (endAt <= startAt) {
@@ -91,84 +92,47 @@ export function rescheduleCalendarEventAtomic(
         return { ok: false, error: t('只读日程不支持修改排期') }
       }
 
-      const resolvedTitle = nextTitle ?? effective.title
-      const resolvedNotes = nextNotes !== undefined ? nextNotes : effective.notes
-
-      const nextOp: PendingCalendarOp =
-        existingOp?.kind === 'create'
-          ? {
-              ...existingOp,
-              input: {
-                ...existingOp.input,
-                title: resolvedTitle,
-                notes: resolvedNotes,
-                startAt,
-                endAt,
-                ...(allDay !== undefined ? { allDay } : {})
-              }
-            }
-          : {
-              kind: 'update',
-              eventId,
-              input: {
-                ...(existingOp?.kind === 'update' ? existingOp.input : {}),
-                eventId,
-                baseEventId: effective.baseEventId,
-                occurrenceAt: effective.occurrenceAt,
-                title: resolvedTitle,
-                projectName: effective.projectName ?? undefined,
-                startAt,
-                endAt,
-                allDay: allDay ?? effective.allDay,
-                notes: resolvedNotes,
-                calendarName: effective.calendarName
-              }
-            }
-
-      saveCalendarDrafts(db, existingOp ? [existingOp] : [], [nextOp])
+      const changesEvent = startAt !== effective.startAt || endAt !== effective.endAt ||
+        (allDay !== undefined && allDay !== effective.allDay) ||
+        (nextTitle !== undefined && nextTitle !== effective.title) ||
+        (nextNotes !== undefined && nextNotes !== effective.notes)
+      const event = !changesEvent ? effective : db.updateLocalCalendarEvent({
+        eventId,
+        baseEventId: effective.baseEventId,
+        occurrenceAt: effective.occurrenceAt,
+        ...(existingOp?.kind === 'update' && { span: existingOp.input.span }),
+        title: nextTitle ?? effective.title,
+        projectName: effective.projectName ?? undefined,
+        startAt,
+        endAt,
+        allDay: allDay ?? effective.allDay,
+        notes: nextNotes ?? effective.notes,
+        calendarName: effective.calendarName
+      })
+      if (!event) throw new Error(t('更新排期失败'))
 
       if (priority !== undefined || nextNotes !== undefined) {
         const auto = db.getCalendarAutomation(eventId)
-        if (auto) {
+        // An imported task can have no automation. Store its priority without enabling a launch.
+        if (auto && nextNotes === undefined && priority !== undefined) {
+          db.updateCalendarAutomationPriority(eventId, priority)
+        } else if (auto || (priority !== undefined && db.getTaskKeyForEvent(eventId))) {
           db.upsertCalendarAutomation(eventId, {
-            projectId: auto.projectId,
-            projectName: auto.projectName,
-            projectPath: auto.projectPath,
-            tagId: auto.tagId,
-            tagName: auto.tagName,
-            priority: priority ?? auto.priority,
-            sourceKind: auto.sourceKind,
-            sourceRef: auto.sourceRef,
-            sourceUrl: auto.sourceUrl,
-            description: nextNotes !== undefined ? nextNotes : auto.description,
-            agentTool: auto.agentTool,
-            agentModel: auto.agentModel,
-            agentEffort: auto.agentEffort,
-            autoCreateSession: auto.autoCreateSession,
-            allowEarlyStart: auto.allowEarlyStart,
-            dependsOnEventIds: auto.dependsOnEventIds,
-            createWorktree: auto.createWorktree,
-            baseBranch: auto.baseBranch,
-            launchMode: auto.launchMode,
-            bindingId: auto.bindingId,
-            preRunPrompt: auto.preRunPrompt,
-            ...(auto.deliveryMode ? { deliveryMode: auto.deliveryMode } : {})
+            projectId: auto?.projectId ?? null,
+            projectName: auto?.projectName ?? event.projectName,
+            projectPath: auto?.projectPath,
+            agentTool: auto?.agentTool ?? null,
+            agentModel: auto?.agentModel,
+            agentEffort: auto?.agentEffort,
+            autoCreateSession: auto?.autoCreateSession ?? false,
+            createWorktree: auto?.createWorktree ?? false,
+            baseBranch: auto?.baseBranch,
+            priority,
+            description: nextNotes
           })
         }
       }
-
-      return {
-        ok: true,
-        event:
-          db.getEffectiveCalendarEvent(eventId) ?? {
-            ...effective,
-            title: resolvedTitle,
-            notes: resolvedNotes,
-            startAt,
-            endAt,
-            allDay: allDay ?? effective.allDay
-          }
-      }
+      return { ok: true, event }
     })
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) }

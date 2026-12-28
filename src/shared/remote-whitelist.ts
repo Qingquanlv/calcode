@@ -20,10 +20,8 @@ interface RemoteChannelPolicy {
  */
 const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   // Read-only business data
-  { method: 'language', scope: 'read' },
   { method: 'listGanttPlans', scope: 'read' },
   { method: 'getBoard', scope: 'read' },
-  { method: 'refreshSessions', scope: 'read' },
   { method: 'getSessionDetail', scope: 'read' },
   { method: 'searchSessions', scope: 'read' },
   { method: 'listReviewReports', scope: 'read' },
@@ -34,7 +32,6 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'listProjects', scope: 'read' },
   { method: 'listProjectGitBranches', scope: 'read' },
   { method: 'getAgentLaunchOptions', scope: 'read' },
-  { method: 'getAgentStatuses', scope: 'read' },
   { method: 'listCalendarAutomations', scope: 'read' },
   { method: 'listTags', scope: 'read' },
   { method: 'listTagSharedFiles', scope: 'read' },
@@ -49,7 +46,7 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'listTriageQueue', scope: 'read' },
 
   // Operational business mutations
-  { method: 'setGanttCompletion', scope: 'operate', idempotent: true },
+  { method: 'setGanttCompletion', scope: 'operate', sensitive: true, idempotent: true },
   { method: 'setSubtaskCompletion', scope: 'operate', idempotent: true },
   { method: 'bindSession', scope: 'operate' },
   { method: 'replaceBinding', scope: 'operate' },

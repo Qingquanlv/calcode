@@ -56,6 +56,7 @@ class CalCodeBridge(
     }
 
     private var speechRecognizer: SpeechRecognizer? = null
+    private var speechRequest = 0
 
     @JavascriptInterface
     fun setDarkTheme(dark: Boolean) {
@@ -141,7 +142,9 @@ class CalCodeBridge(
             return JSONObject().put("ok", false).put("error", "Android SpeechRecognizer unavailable")
         }
         webView.post {
+            val request = ++speechRequest
             requestAudioPermission { granted ->
+                if (request != speechRequest) return@requestAudioPermission
                 if (!granted) {
                     emitEvent(
                         "voice:event",
@@ -163,26 +166,38 @@ class CalCodeBridge(
         speechRecognizer?.destroy()
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer.setRecognitionListener(object : RecognitionListener {
+            private fun finish(): Boolean {
+                if (speechRecognizer !== recognizer) return false
+                speechRecognizer = null
+                recognizer.destroy()
+                return true
+            }
+
             override fun onReadyForSpeech(params: Bundle?) {
+                if (speechRecognizer !== recognizer) return
                 emitEvent("voice:event", JSONArray().put(JSONObject().put("type", "ready")))
             }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
             override fun onEndOfSpeech() {
+                if (speechRecognizer !== recognizer) return
                 emitEvent("voice:event", JSONArray().put(JSONObject().put("type", "stopped")))
             }
             override fun onError(error: Int) {
+                if (!finish()) return
                 emitEvent(
                     "voice:event",
                     JSONArray().put(JSONObject().put("type", "error").put("error", "Speech error ($error)"))
                 )
             }
             override fun onResults(results: Bundle?) {
+                if (!finish()) return
                 val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 emitEvent("voice:event", JSONArray().put(JSONObject().put("type", "final").put("text", text)))
             }
             override fun onPartialResults(partialResults: Bundle?) {
+                if (speechRecognizer !== recognizer) return
                 val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
                 if (text.isNotBlank()) {
                     emitEvent("voice:event", JSONArray().put(JSONObject().put("type", "partial").put("text", text)))
@@ -201,9 +216,9 @@ class CalCodeBridge(
 
     private fun stopSpeech(): JSONObject {
         webView.post {
+            speechRequest++
+            // The recognizer delivers its final transcript asynchronously after stopListening.
             speechRecognizer?.stopListening()
-            speechRecognizer?.destroy()
-            speechRecognizer = null
         }
         return JSONObject().put("ok", true)
     }
@@ -218,6 +233,7 @@ class CalCodeBridge(
     }
 
     fun dispose() {
+        speechRequest++
         speechRecognizer?.destroy()
         speechRecognizer = null
     }

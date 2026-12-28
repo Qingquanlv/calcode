@@ -24,7 +24,7 @@ import type {
   SubtaskDeliverySnapshot,
   TaskPriority
 } from '../../../../shared/types'
-import { clock, localDay, taskStyles, toLocalInput } from './mobile-tasks'
+import { canLaunchTask, clock, localDay, taskStyles, toLocalInput } from './mobile-tasks'
 import type { MobileTasksSubView } from './MobileAppShell'
 import { TaskViewButtons } from './MobileTaskListView'
 import { MobileBottomSheet } from './MobileBottomSheet'
@@ -47,7 +47,7 @@ export interface MobileTaskDetailSheetProps {
   onOpenSession: (rowId: string) => void
   onTriggerNow: (eventId: string) => Promise<boolean>
   onStopTask: (eventId: string) => Promise<void>
-  onAcceptTask: (row: GanttRow) => Promise<boolean>
+  onAcceptTask: (row: GanttRow, eventId: string | null) => Promise<boolean>
   onRescheduleEvent: (
     event: CalendarEventItem,
     startAt: number,
@@ -55,7 +55,7 @@ export interface MobileTaskDetailSheetProps {
     priority?: TaskPriority,
     meta?: { title?: string; notes?: string }
   ) => Promise<void>
-  onDeleteAutomation?: (eventId: string) => Promise<void>
+  onDeleteAutomation?: (eventId: string) => Promise<boolean>
   onSendFollowup: (row: GanttRow, prompt: string) => Promise<boolean>
 }
 
@@ -121,6 +121,8 @@ export function MobileTaskDetailSheet({
   const automation = target?.automation ?? null
   const eventId = event?.eventId ?? automation?.eventId ?? row?.plannedBlocks[0]?.eventId ?? null
 
+  const originalNotes = event?.notes || automation?.description || ''
+  const originalPriority = automation?.priority ?? row?.priority ?? 'P1'
   const [editTitle, setEditTitle] = useState('')
   const [editNotes, setEditNotes] = useState('')
   const [startStr, setStartStr] = useState('')
@@ -136,20 +138,19 @@ export function MobileTaskDetailSheet({
     const baseStart = event?.startAt ?? row?.plannedBlocks[0]?.startAt ?? row?.startedAt ?? Date.now()
     const baseEnd = event?.endAt ?? row?.plannedBlocks[0]?.endAt ?? row?.endedAt ?? baseStart + 3600_000
     setEditTitle(event?.title ?? row?.taskTitle ?? '')
-    setEditNotes(event?.notes ?? automation?.description ?? '')
+    setEditNotes(originalNotes)
     setStartStr(toLocalInput(baseStart))
     setEndStr(toLocalInput(baseEnd))
-    setPriority(row?.priority ?? automation?.priority ?? 'P1')
+    setPriority(originalPriority)
     setFollowup('')
   }, [
     eventId,
     event?.startAt,
     event?.endAt,
     event?.title,
-    event?.notes,
+    originalNotes,
     row?.rowId,
-    row?.priority,
-    automation?.priority
+    originalPriority
   ])
 
   useEffect(() => {
@@ -175,7 +176,7 @@ export function MobileTaskDetailSheet({
   const statusLabel = row ? taskStyles[row.status].label() : automation?.status || t('日程')
   const lastTurn = row?.turns[row.turns.length - 1]
   const notesText =
-    event?.notes || automation?.description || row?.summary?.progress || lastTurn?.assistantPreview || ''
+    originalNotes || row?.summary?.progress || lastTurn?.assistantPreview || ''
   const errorText =
     errorSummary ||
     (row?.status === 'error' || automation?.status === 'failed'
@@ -184,57 +185,21 @@ export function MobileTaskDetailSheet({
   const isRunning = row?.status === 'answering' || automation?.runState === 'running'
   const isCompleted = row?.status === 'completed' || automation?.runState === 'completed'
 
-  const handleSaveSchedule = async () => {
-    if (!event) return
-    const nextStart = new Date(startStr).getTime()
-    const nextEnd = new Date(endStr).getTime()
-    if (!Number.isFinite(nextStart) || !Number.isFinite(nextEnd) || nextEnd <= nextStart) return
+  const saveSchedule = async (shift = 0, durationChange = 0) => {
+    if (!event || savingSchedule) return
+    const start = new Date(startStr).getTime()
+    const end = new Date(endStr).getTime()
+    const nextEnd = durationChange ? Math.max(start + 15 * 60_000, end + durationChange) : end
+    if (!Number.isFinite(start) || !Number.isFinite(nextEnd) || nextEnd <= start) return
+    const title = editTitle.trim()
     setSavingSchedule(true)
     try {
-      await onRescheduleEvent(event, nextStart, nextEnd, priority, {
-        title: editTitle.trim() || event.title,
-        notes: editNotes
-      })
-    } finally {
-      setSavingSchedule(false)
-    }
-  }
-
-  const handleQuickShift = async (deltaMs: number) => {
-    if (!event) return
-    const currentStart = new Date(startStr).getTime()
-    const currentEnd = new Date(endStr).getTime()
-    const baseStart = Number.isFinite(currentStart) ? currentStart : event.startAt
-    const baseEnd = Number.isFinite(currentEnd) && currentEnd > baseStart ? currentEnd : event.endAt
-    const nextStart = baseStart + deltaMs
-    const nextEnd = baseEnd + deltaMs
-    setSavingSchedule(true)
-    try {
-      await onRescheduleEvent(event, nextStart, nextEnd, priority, {
-        title: editTitle.trim() || event.title,
-        notes: editNotes
-      })
-      setStartStr(toLocalInput(nextStart))
-      setEndStr(toLocalInput(nextEnd))
-    } finally {
-      setSavingSchedule(false)
-    }
-  }
-
-  const handleAdjustDuration = async (deltaDurationMs: number) => {
-    if (!event) return
-    const currentStart = new Date(startStr).getTime()
-    const currentEnd = new Date(endStr).getTime()
-    const baseStart = Number.isFinite(currentStart) ? currentStart : event.startAt
-    const baseEnd = Number.isFinite(currentEnd) && currentEnd > baseStart ? currentEnd : event.endAt
-    const nextEnd = Math.max(baseStart + 15 * 60_000, baseEnd + deltaDurationMs)
-    setSavingSchedule(true)
-    try {
-      await onRescheduleEvent(event, baseStart, nextEnd, priority, {
-        title: editTitle.trim() || event.title,
-        notes: editNotes
-      })
-      setEndStr(toLocalInput(nextEnd))
+      // Only a successful desktop response updates these fields via the target effect.
+      await onRescheduleEvent(event, start + shift, nextEnd + shift,
+        priority !== originalPriority ? priority : undefined, {
+          ...(title && title !== event.title && { title }),
+          ...(editNotes !== originalNotes && { notes: editNotes })
+        })
     } finally {
       setSavingSchedule(false)
     }
@@ -245,7 +210,7 @@ export function MobileTaskDetailSheet({
     projectName,
     agent && formatCliToolLabel(agent),
     statusLabel,
-    row?.priority ?? automation?.priority ?? 'P1',
+    originalPriority,
     tagName && '#' + tagName
   ]
     .filter(Boolean)
@@ -259,9 +224,9 @@ export function MobileTaskDetailSheet({
         (localDay(event.startAt) === localDay(event.endAt)
           ? clock(event.endAt)
           : toLocalInput(event.endAt).replace('T', ' ')))
-  const canTrigger = !!eventId && !isRunning && !isCompleted && !isReadOnly
-  const canStop = !!eventId && isRunning && !isReadOnly
-  const canAccept = !!row && !isCompleted && !isReadOnly
+  const canTrigger = !!eventId && canLaunchTask(automation) && !isRunning && !isCompleted && !isReadOnly
+  const canStop = !!eventId && !!automation?.agentTool && isRunning && !isReadOnly
+  const canAccept = !!row && !isCompleted && !isRunning && !isReadOnly && row.bindingSource !== 'unavailable'
   const hasActions = !!row?.sessionId || canTrigger || canStop || canAccept
   const failed = row?.status === 'error' || automation?.status === 'failed'
   return (
@@ -335,7 +300,7 @@ export function MobileTaskDetailSheet({
                 onClick={async () => {
                   setBusyAction('accept')
                   try {
-                    if (await onAcceptTask(row)) onClose()
+                    if (await onAcceptTask(row, eventId)) onClose()
                   } finally {
                     setBusyAction(null)
                   }
@@ -411,7 +376,7 @@ export function MobileTaskDetailSheet({
                       key={chip.label}
                       type="button"
                       disabled={savingSchedule}
-                      onClick={() => void handleQuickShift(chip.ms)}
+                      onClick={() => void saveSchedule(chip.ms)}
                       className="min-h-11 min-w-11 px-2 rounded-lg text-mobile-meta font-medium cursor-pointer touch-manipulation"
                       style={{ backgroundColor: 'var(--m-surface-variant)' }}
                     >
@@ -435,7 +400,7 @@ export function MobileTaskDetailSheet({
                       key={chip.label}
                       type="button"
                       disabled={savingSchedule}
-                      onClick={() => void handleAdjustDuration(chip.ms)}
+                      onClick={() => void saveSchedule(0, chip.ms)}
                       className="min-h-11 min-w-11 px-2 rounded-lg text-mobile-meta font-medium cursor-pointer touch-manipulation"
                       style={{ backgroundColor: 'var(--m-soft)' }}
                     >
@@ -478,7 +443,7 @@ export function MobileTaskDetailSheet({
                   className="solid"
                   type="button"
                   disabled={savingSchedule}
-                  onClick={() => void handleSaveSchedule()}
+                  onClick={() => void saveSchedule()}
                 >
                   {savingSchedule ? t('保存中...') : t('保存排期')}
                 </button>
@@ -492,8 +457,7 @@ export function MobileTaskDetailSheet({
                     onClick={async () => {
                       setBusyAction('delete')
                       try {
-                        await onDeleteAutomation(eventId)
-                        onClose()
+                        if (await onDeleteAutomation(eventId)) onClose()
                       } finally {
                         setBusyAction(null)
                       }

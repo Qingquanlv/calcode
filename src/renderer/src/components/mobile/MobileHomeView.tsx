@@ -9,7 +9,7 @@ import {
   RotateCw,
   Send
 } from 'lucide-react'
-import { clock, dayLabel, localDay } from './mobile-tasks'
+import { canLaunchTask, clock, dayLabel, localDay } from './mobile-tasks'
 import { t } from '../../../../shared/i18n'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import { mobilePreviewText } from './MobileTaskSummary'
@@ -56,6 +56,7 @@ export interface HomeActionCard {
   triage: TriageQueueItem | null
   eventId: string | null
   startedAt: number | null
+  canRetry: boolean
   prBadge: string | null
 }
 
@@ -80,6 +81,7 @@ export function buildHomeOverview(
         : item.category === 'error' || item.category === 'interrupted' || item.category === 'missed'
           ? 'error'
           : 'review'
+    const eventId = item.eventId ?? row?.plannedBlocks[0]?.eventId ?? null
     const pr = item.automation?.prNumber
       ? `#${item.automation.prNumber}${item.automation.prCiStatus ? ` · ${item.automation.prCiStatus}` : ''}`
       : null
@@ -96,7 +98,8 @@ export function buildHomeOverview(
         item.reasons.join(' · '),
       row,
       triage: item,
-      eventId: item.eventId ?? row?.plannedBlocks[0]?.eventId ?? null,
+      eventId,
+      canRetry: !!eventId && canLaunchTask(autoByEvent.get(eventId)),
       startedAt: item.waitingSinceAt || item.startAt,
       prBadge: pr
     })
@@ -134,6 +137,7 @@ export function buildHomeOverview(
       row,
       triage: null,
       eventId,
+      canRetry: canLaunchTask(auto),
       startedAt: row.startedAt,
       prBadge: pr
     })
@@ -352,7 +356,7 @@ function Decision({
                       {option.label}
                     </button>
                   ))}
-                {group === 'error' && !isReadOnly && eventId && (
+                {group === 'error' && !isReadOnly && eventId && card.canRetry && (
                   <button
                     type="button"
                     disabled={blocked}

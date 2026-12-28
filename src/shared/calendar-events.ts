@@ -8,6 +8,10 @@ import type {
   SubtaskRunState
 } from './types'
 
+export function isScheduleTime(ms: number): boolean {
+  return Number.isSafeInteger(ms) && Number.isFinite(new Date(ms).getTime())
+}
+
 // Explicit backlog tasks survive without a block. Ordinary calendar orphans stay hidden.
 export const BACKLOG_PREFIX = 'backlog:'
 

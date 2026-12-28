@@ -23,6 +23,9 @@ import {
   WifiOff,
   X
 } from 'lucide-react'
+import { applySessionUpdate } from '../../utils/session-update'
+import { dispatchSessionChatFollowup } from '../SessionDetailDrawer'
+import { singlePlannedBlock } from '../../../../shared/calendar-events'
 import { applyPendingOpsToEvents } from '../../../../shared/calendar-cache'
 import { getLanguagePreference, subscribeLanguage, t } from '../../../../shared/i18n'
 import { IPC_REQUESTS } from '../../../../shared/ipc'
@@ -53,14 +56,12 @@ import { MobileProfileView } from './MobileProfileView'
 import { MobileQuickCreateSheet } from './MobileQuickCreateSheet'
 import { MobileTaskDetailSheet, type MobileTaskDetailTarget } from './MobileTaskDetailSheet'
 import { MobileScheduleSheet } from './MobileScheduleSheet'
-import { emptyFilters, filterTasks, localDay, withTaskSchedule } from './mobile-tasks'
+import { acceptMobileTask, emptyFilters, filterTasks, localDay, withTaskSchedule } from './mobile-tasks'
 import { MobileTaskListView } from './MobileTaskListView'
 import type { ProgressFilter } from './MobileToday'
 
 export type MobileNavTab = 'home' | 'tasks' | 'chat' | 'profile'
 export type MobileTasksSubView = 'list' | 'calendar' | 'gantt'
-
-const DAY_MS = 86_400_000
 
 /** Merge incoming calendar events into existing state by eventId, keeping incoming authoritative and sorted by startAt. */
 export function mergeCalendarEvents(
@@ -106,6 +107,7 @@ export function mergeCalendarRanges(
 
 const SENSITIVE_LABELS: Record<string, string> = {
   [IPC_REQUESTS.unscheduleTask]: '确认撤下本地排期并保留任务？',
+  [IPC_REQUESTS.setGanttCompletion]: '将这条任务标记为完成？',
   [IPC_REQUESTS.completeSubtask]: '确认将该任务标记为已完成并验收闭环？',
   [IPC_REQUESTS.stopSubtask]: '确认立即停止当前正在运行的智能体任务？',
   [IPC_REQUESTS.deleteCalendarAutomation]: '确认删除该任务的自动化执行配置？',
@@ -177,17 +179,15 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     return () => clearInterval(timer)
   }, [])
 
+  const askForConfirmation = useCallback((message: string) =>
+    new Promise<boolean>(resolve => setPendingConfirm({ message, resolve })), [])
+
   useEffect(() => {
     controller.setConfirmSensitiveHandler((channel) => {
-      return new Promise<boolean>((resolve) => {
-        setPendingConfirm({
-          message: t((SENSITIVE_LABELS[channel] || '确认执行此敏感操作？') as Parameters<typeof t>[0]),
-          resolve
-        })
-      })
+      return askForConfirmation(t((SENSITIVE_LABELS[channel] || '确认执行此敏感操作？') as Parameters<typeof t>[0]))
     })
     return () => controller.setConfirmSensitiveHandler(undefined)
-  }, [controller])
+  }, [controller, askForConfirmation])
 
   // Board blocks own the task title and time. Only enrich those blocks with calendar metadata.
   const { taskEvents, eventById } = useMemo(() => {
@@ -273,19 +273,22 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
   const anchor = localDay(calendarJumpDateMs ?? nowMs)
   const today = localDay(nowMs)
-  const windowStart = Math.min(today - 14 * DAY_MS, localDay(anchor, -7))
-  const windowEnd = Math.max(today + 30 * DAY_MS, localDay(anchor, 8))
+  // Cover whole month grids (six weeks including adjacent months) and the home workspace.
+  const windowStart = Math.min(localDay(today, -14), localDay(anchor, -36))
+  const windowEnd = Math.max(localDay(today, 30), localDay(anchor, 42))
   const loadSequence = useRef(0)
   const loadedCalendarRangesRef = useRef<Array<{ start: number; end: number }>>([])
   const calendarRangeReqIdRef = useRef(0)
   const activeHostIdRef = useRef<string | null>(snapshot.activeHost?.id ?? null)
 
   useEffect(() => {
+    loadSequence.current++
     activeHostIdRef.current = snapshot.activeHost?.id ?? null
     loadedCalendarRangesRef.current = []
     calendarRangeReqIdRef.current += 1
     setCalendarEvents([])
     setRows([])
+    setIsLoading(false)
     setTriageItems([])
     setAutomations([])
     setProjects([])
@@ -302,7 +305,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setScheduling(null)
     setHomeProgress(null)
     setQuickCreateOpen(false)
-  }, [snapshot.activeHost?.id])
+  }, [snapshot.activeHost?.id, snapshot.activeHost?.deviceId])
 
   const loadWorkspaceData = useCallback(async () => {
     if (snapshot.status !== 'connected') return
@@ -324,6 +327,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
       if (request !== loadSequence.current || activeHostIdRef.current !== hostIdAtStart) return
       if (boardRes.status === 'fulfilled' && boardRes.value) setRows(boardRes.value.rows)
+      else showToast(t('同步桌面端数据失败'), 'error')
       if (triageRes.status === 'fulfilled' && Array.isArray(triageRes.value)) setTriageItems(triageRes.value)
       if (calCacheRes.status === 'fulfilled' && calCacheRes.value) {
         const effectiveCacheEvents = applyPendingOpsToEvents(
@@ -348,7 +352,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
   useEffect(() => {
     void loadWorkspaceData()
-  }, [snapshot.activeHost?.id, loadWorkspaceData])
+  }, [snapshot.activeHost?.id, snapshot.activeHost?.deviceId, loadWorkspaceData])
 
   const handleCalendarRangeChange = useCallback(
     async (startAt: number, endAt: number) => {
@@ -359,29 +363,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       try {
         const res = await window.api.listCalendarEvents(startAt, endAt)
         if (reqId !== calendarRangeReqIdRef.current) return
-        if (!res.ok) {
-          // On Windows or macOS without EventKit permission, fall back silently to local calendar cache
-          loadedCalendarRangesRef.current = mergeCalendarRanges(loadedCalendarRangesRef.current, {
-            start: startAt,
-            end: endAt
-          })
-          return
-        }
-        // Re-read effective local cache so pendingOps (local creates/updates/deletes) are never overwritten by raw EventKit pulls
-        const freshCache = await window.api.getCalendarCache().catch(() => null)
+        // A successful pull re-indexes tasks. Refresh rows and metadata together.
+        if (res.ok) await loadWorkspaceData()
         if (reqId !== calendarRangeReqIdRef.current) return
-        if (freshCache) {
-          setCalendarEvents(
-            applyPendingOpsToEvents(
-              freshCache.events ?? [],
-              freshCache.pendingOps ?? [],
-              freshCache.calendars ?? [],
-              freshCache.defaultCalendarName ?? ''
-            )
-          )
-        } else {
-          setCalendarEvents((prev) => mergeCalendarEvents(prev, res.events))
-        }
         loadedCalendarRangesRef.current = mergeCalendarRanges(loadedCalendarRangesRef.current, {
           start: startAt,
           end: endAt
@@ -391,19 +375,21 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         showToast(err instanceof Error ? err.message : t('同步桌面端数据失败'), 'error')
       }
     },
-    [snapshot.status, showToast]
+    [snapshot.status, showToast, loadWorkspaceData]
   )
 
   // Real-time SSE updates & reconnect resync compensation
   useEffect(() => {
-    const unsubBoard = controller.api.onBoardUpdated((snap) => {
-      if (snap?.window && (snap.window.start !== windowStart || snap.window.end !== windowEnd)) {
+    // The desktop foreground snapshot can omit backlog rows even for the same date range.
+    let refreshTimer: ReturnType<typeof setTimeout> | undefined
+    const refresh = () => {
+      if (refreshTimer) return
+      refreshTimer = setTimeout(() => {
+        refreshTimer = undefined
         void loadWorkspaceData()
-        return
-      }
-      if (Array.isArray(snap?.rows)) setRows(snap.rows)
-    })
-
+      }, 150)
+    }
+    const unsubBoard = controller.api.onBoardUpdated(refresh)
     const unsubTriage = controller.api.onTriageUpdated(() => {
       void window.api
         .listTriageQueue()
@@ -411,40 +397,28 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         .catch(() => undefined)
     })
 
-    const refresh = () => void loadWorkspaceData()
     const unsubAuto = controller.api.onCalendarAutomationUpdated(refresh)
     const unsubResync = controller.onResyncRequired(refresh)
     const unsubSession = controller.api.onSessionUpdated((state) => {
-      setRows((prev) =>
-        prev.map((row) =>
-          row.tool === state.tool && row.sessionId === state.sessionId
-            ? {
-                ...row,
-                status: state.status,
-                turns: state.turns,
-                lastMessageTs: state.lastMessageTs,
-                startedAt: state.startedAt,
-                endedAt: state.endedAt
-              }
-            : row
-        )
-      )
+      if (state.archived || state.status === 'completed') refresh()
+      setRows(prev => applySessionUpdate(prev, state))
     })
     return () => {
+      clearTimeout(refreshTimer)
       unsubBoard()
       unsubTriage()
       unsubAuto()
       unsubResync()
       unsubSession()
     }
-  }, [controller, loadWorkspaceData, windowStart, windowEnd])
+  }, [controller, loadWorkspaceData])
 
   const overview = useMemo(
     () => buildHomeOverview(rows, triageItems, automations),
     [rows, triageItems, automations, language]
   )
 
-  const isReadOnly = snapshot.activeHost?.scope === 'read'
+  const isReadOnly = snapshot.activeHost?.scope === 'read' || snapshot.status === 'revoked'
   const homeAction = useHomeAction(
     overview.cards,
     snapshot.activeHost?.id ?? null,
@@ -500,7 +474,15 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
   const handleRetryTask = async (eventId: string) => {
     try {
-      const res = await window.api.triggerCalendarAutomationNow(eventId, true)
+      const interrupted = automations.some(a => a.eventId === eventId && a.status === 'interrupted')
+      if (interrupted) {
+        const confirmed = await askForConfirmation(
+          t('上次启动中断，智能体可能仍在运行。请先核查原客户端和工作目录，确认未执行再重试。')
+        )
+        if (!confirmed) return false
+      }
+      if (controller.getActiveHost()?.id !== snapshot.activeHost?.id) return false
+      const res = await window.api.triggerCalendarAutomationNow(eventId, interrupted)
       if (!res.ok) throw new Error(res.error || t('重试失败'))
       showToast(t('已触发重新执行'), 'success')
       await loadWorkspaceData()
@@ -524,28 +506,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
   const handleAcceptTask = async (
     row: GanttRow,
-    eventId: string | null = row.plannedBlocks[0]?.eventId ?? null
+    eventId: string | null = singlePlannedBlock(row)?.eventId ?? null
   ) => {
     try {
-      if (eventId) {
-        const res = await window.api.completeSubtask({
-          eventId,
-          closedReason: 'Accepted by human on Android client',
-          autoCleanIfClean: true
-        })
-        if (!res.ok) throw new Error(res.error || t('验收失败'))
-      } else {
-        await window.api.setGanttCompletion({
-          taskKey: row.taskKey,
-          tool: row.tool,
-          sessionId: row.sessionId,
-          bindingSource: row.bindingSource,
-          lastMessageTs: row.lastMessageTs ?? null,
-          eventId: null,
-          previous: row.completion ?? null,
-          confirmed: true
-        })
-      }
+      await acceptMobileTask(window.api, row, eventId, automations)
       showToast(t('已人工验收完成'), 'success')
       await loadWorkspaceData()
       return true
@@ -635,19 +599,11 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         startAt,
         endAt,
         allDay: ev.allDay,
-        ...(priority ? { priority } : {}),
-        ...(meta?.title !== undefined ? { title: meta.title } : {}),
-        ...(meta?.notes !== undefined ? { notes: meta.notes } : {})
+        priority,
+        ...meta
       })
-      if (!res.ok) throw new Error(res.error || t('更新排期失败'))
-      const updatedEvent: CalendarEventItem = res.event ?? {
-        ...ev,
-        startAt,
-        endAt,
-        title: meta?.title ?? ev.title,
-        notes: meta?.notes ?? ev.notes
-      }
-      // Optimistically update Calendar, Gantt rows, and automations immediately for 0ms feedback
+      if (!res.ok) throw new Error(res.error)
+      const updatedEvent = res.event
       setCalendarEvents((prev) => mergeCalendarEvents(prev, [updatedEvent]))
       setRows((prev) =>
         prev.map((row) => {
@@ -685,7 +641,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   }
 
   const handleRescheduleRow = async (row: GanttRow, startAt: number, endAt: number) => {
-    const eventId = row.plannedBlocks[0]?.eventId
+    const eventId = singlePlannedBlock(row)?.eventId
     if (!eventId) {
       showToast(t('该会话未绑定日程，暂不支持直接拖动改期'), 'info')
       return
@@ -695,7 +651,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       showToast(t('未找到关联日程'), 'error')
       return
     }
-    await handleRescheduleEvent(existingEv, startAt, endAt, row.priority)
+    await handleRescheduleEvent(existingEv, startAt, endAt)
   }
 
   const handleDeleteAutomation = async (eventId: string) => {
@@ -704,31 +660,22 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       if (!res.ok) throw new Error(t('删除任务配置失败'))
       showToast(t('已删除任务配置'), 'info')
       void loadWorkspaceData()
+      return true
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('删除任务配置失败'), 'error')
+      return false
     }
   }
 
   const handleSendFollowup = async (row: GanttRow, prompt: string) => {
-    const eventId = row.plannedBlocks[0]?.eventId ?? null
     try {
-      if (eventId) {
-        const res = await window.api.attachSubtaskFollowup({
-          eventId,
-          prompt,
-          expectedTool: row.tool ?? undefined,
-          expectedSessionId: row.sessionId ?? undefined
-        })
-        if (!res.ok) throw new Error(res.error || t('追加指令失败'))
-      } else if (row.tool && row.sessionId) {
-        const res = await window.api.sendSessionMessage({
-          tool: row.tool,
-          sessionId: row.sessionId,
-          text: prompt
-        })
-        if (!res.ok) throw new Error(res.error || t('追加指令失败'))
+      if (row.tool && row.sessionId) {
+        await dispatchSessionChatFollowup({ row, text: prompt, api: window.api })
       } else {
-        throw new Error(t('该任务尚未关联会话或日程'))
+        const eventId = singlePlannedBlock(row)?.eventId
+        if (!eventId) throw new Error(t('该任务尚未关联会话或日程'))
+        const res = await window.api.attachSubtaskFollowup({ eventId, prompt })
+        if (!res.ok) throw new Error(res.error || t('追加指令失败'))
       }
       showToast(t('已追加指令给智能体'), 'success')
       await loadWorkspaceData()
@@ -943,6 +890,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
                 />
               ) : (
                 <MobileGanttView
+                  day={anchor}
+                  onDayChange={setCalendarJumpDateMs}
                   rows={visible}
                   nowMs={nowMs}
                   isReadOnly={isReadOnly}
@@ -1092,6 +1041,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
       {/* Quick Create Sheet */}
       <MobileQuickCreateSheet
+        key={snapshot.activeHost?.id}
         isOpen={quickCreateOpen}
         initialStartAt={quickCreateStartAt}
         projects={projects}

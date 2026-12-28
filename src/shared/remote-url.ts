@@ -1,9 +1,8 @@
+import { t } from './i18n'
+
 export type RemoteUrlValidationResult =
   | { ok: true; baseUrl: string; isInsecureHttp: boolean }
   | { ok: false; error: string }
-
-const PUBLIC_HTTP_ERROR =
-  '公网地址必须使用 HTTPS 协议（仅回环/局域网/Tailscale 私有网段允许 HTTP）'
 
 const NON_HTTP_SCHEME_RE = /^(?:javascript|data|vbscript|file|mailto|tel|blob):/i
 
@@ -38,9 +37,8 @@ export function isTrustedPrivateHost(hostname: string): boolean {
   if (!octets) return false
 
   const [a, b, c, d] = octets
-  // Loopback (127.0.0.1) & Android emulator host alias (10.0.2.2)
+  // IPv4 loopback
   if (a === 127 && b === 0 && c === 0 && d === 1) return true
-  if (a === 10 && b === 0 && c === 2 && d === 2) return true
 
   // RFC1918 private IPv4: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
   if (a === 10) return true
@@ -56,7 +54,7 @@ export function isTrustedPrivateHost(hostname: string): boolean {
 export function validateRemoteUrl(raw: string): RemoteUrlValidationResult {
   const trimmed = raw.trim()
   if (!trimmed) {
-    return { ok: false, error: '请输入远程服务地址' }
+    return { ok: false, error: t('请输入远程服务地址') }
   }
 
   const hasExplicitScheme =
@@ -67,24 +65,24 @@ export function validateRemoteUrl(raw: string): RemoteUrlValidationResult {
   try {
     parsed = new URL(candidate)
   } catch {
-    return { ok: false, error: '无效的远程服务 URL' }
+    return { ok: false, error: t('无效的远程服务 URL') }
   }
 
   if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return { ok: false, error: '仅支持 HTTP 或 HTTPS 协议' }
+    return { ok: false, error: t('仅支持 HTTP 或 HTTPS 协议') }
   }
 
   if (parsed.username !== '' || parsed.password !== '') {
-    return { ok: false, error: '远程服务地址不允许包含用户名或密码' }
+    return { ok: false, error: t('远程服务地址不允许包含用户名或密码') }
   }
 
   if (!parsed.hostname) {
-    return { ok: false, error: '无效的远程服务主机名' }
+    return { ok: false, error: t('无效的远程服务主机名') }
   }
 
   const isInsecureHttp = parsed.protocol === 'http:'
   if (isInsecureHttp && !isTrustedPrivateHost(parsed.hostname)) {
-    return { ok: false, error: PUBLIC_HTTP_ERROR }
+    return { ok: false, error: t('公网地址必须使用 HTTPS 协议（仅回环/局域网/Tailscale 私有网段允许 HTTP）') }
   }
 
   const normalizedPath = parsed.pathname.replace(/\/+$/, '')

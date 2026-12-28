@@ -17,6 +17,7 @@ export function sameDecision(before: HomeActionCard, after: HomeActionCard) {
     before.id === after.id &&
     before.bucket === after.bucket &&
     before.eventId === after.eventId &&
+    before.canRetry === after.canRetry &&
     before.row?.taskKey === after.row?.taskKey &&
     before.row?.sessionId === after.row?.sessionId &&
     before.row?.lastMessageTs === after.row?.lastMessageTs &&

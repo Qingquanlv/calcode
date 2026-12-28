@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useEffectEvent, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import {
   CheckCircle2,
   ClipboardPaste,
@@ -65,7 +65,10 @@ export function MobileOnboardingView({
     baseUrl: string
     requestId: string
     pollSecret: string
+    expiresAt: number
   } | null>(null)
+  const pairingAttempt = useRef(0)
+  useEffect(() => () => { pairingAttempt.current++ }, [])
 
   useEffect(() => {
     if (initialUrl) setServerUrl(initialUrl)
@@ -137,6 +140,7 @@ export function MobileOnboardingView({
       return
     }
 
+    const attempt = ++pairingAttempt.current
     setSubmitting(true)
     setError(null)
     try {
@@ -145,7 +149,7 @@ export function MobileOnboardingView({
         deviceName: deviceName.trim() || 'Android Device',
         devicePlatform: /Android/i.test(navigator.userAgent) ? 'android' : 'mobile-web'
       })
-      await handlePairingResult(normalized, result)
+      if (attempt === pairingAttempt.current) await handlePairingResult(normalized, result)
     } finally {
       setSubmitting(false)
     }
@@ -153,7 +157,10 @@ export function MobileOnboardingView({
 
   const handlePairingResult = async (baseUrl: string, result: PairingResult) => {
     if (result.status === 'pending') {
-      setPendingState({ baseUrl, requestId: result.requestId, pollSecret: result.pollSecret })
+      setPendingState({
+        baseUrl, requestId: result.requestId, pollSecret: result.pollSecret,
+        expiresAt: result.expiresAt ?? Date.now() + 180_000
+      })
       return
     }
     setPendingState(null)
@@ -175,7 +182,7 @@ export function MobileOnboardingView({
   const finishPairing = useEffectEvent(handlePairingResult)
   useEffect(() => {
     if (!pendingState) return
-    const { baseUrl, requestId, pollSecret } = pendingState
+    const { baseUrl, requestId, pollSecret, expiresAt } = pendingState
     let cancelled = false
     const poll = async () => {
       const result = await requestPairing(baseUrl, { requestId, pollSecret })
@@ -187,7 +194,13 @@ export function MobileOnboardingView({
       }
     }
     let timer = setTimeout(poll, 1500)
+    const expiry = setTimeout(() => {
+      cancelled = true
+      clearTimeout(timer)
+      void finishPairing(baseUrl, { status: 'expired' })
+    }, Math.max(0, expiresAt - Date.now()))
     return () => {
+      clearTimeout(expiry)
       cancelled = true
       clearTimeout(timer)
     }
