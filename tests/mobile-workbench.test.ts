@@ -319,4 +319,185 @@ describe('Android workspace', () => {
     expect(accept).toHaveBeenCalledWith(rows[2], 'block2')
     expect(send).not.toHaveBeenCalled()
   })
+
+  it('renders Chief of Staff briefing, ETR ranges, Tag main chats with plan checkboxes, Tag rollup badges, and purple review windows on mobile', async () => {
+    const { MobileChatView } = await vi.importActual<{ MobileChatView: ComponentType<Record<string, unknown>> }>(
+      '../src/renderer/src/components/mobile/MobileChatView'
+    )
+    const { MobileGanttView } = await vi.importActual<{ MobileGanttView: ComponentType<Record<string, unknown>> }>(
+      '../src/renderer/src/components/mobile/MobileGanttView'
+    )
+
+    const onOpenMemory = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(MobileHomeView, {
+          overview: buildHomeOverview(rows, [{ ...triage, lastMessageTs: 1 }], []),
+          rows,
+          nowMs: 100,
+          events: [],
+          onRangeChange: vi.fn(),
+          pendingAction: false,
+          deferAction: vi.fn(async () => true),
+          onQuickReplyTriage: send,
+          onAcceptTask: accept,
+          onRetryTask: retry,
+          onStopTask: vi.fn(),
+          onOpenSession: vi.fn(),
+          onOpenTaskDetail: vi.fn(),
+          isLoading: false,
+          isReadOnly: false,
+          briefing: {
+            kind: 'morning',
+            dayBucket: '2026-12-29',
+            generatedAt: 100,
+            headline: '当前有 3 项待处理，优先处理最高杠杆阻塞项',
+            metrics: {
+              waitingCount: 3,
+              windowUsedMin: 20,
+              windowTotalMin: 60,
+              flowEfficiencyPct: 72,
+              activeConcurrency: 2,
+              pendingMemories: 2
+            },
+            topActions: [
+              { rank: 1, kind: 'unblock', title: '确认品牌名替换范围', reason: '拍板后立即解锁 2 项下游任务', targetKey: 'ev-1' }
+            ],
+            degradedWithoutLlm: true
+          },
+          memoryPendingCount: 2,
+          onOpenMemoryGovernance: onOpenMemory
+        })
+      )
+    )
+    expect(host.querySelector('[data-mobile-cos-briefing]')).toBeTruthy()
+    expect(host.textContent).toContain('幕僚长今日简报')
+    expect(host.textContent).toContain('确认品牌名替换范围')
+    expect(host.textContent).toContain('记忆治理 · 2')
+    expect(host.textContent).toMatch(/\d+–\d+m/)
+
+    // MobileChatView lists Tag main sessions with rollup status and renders draft plan checkboxes
+    const tag = {
+      id: 'tag-1',
+      name: '上线前准备',
+      projectId: null,
+      projectName: null,
+      goal: '完成移动端与桌面端联动验收',
+      orchestrationState: 'plan_pending',
+      createdAt: 1,
+      updatedAt: 1
+    }
+    const onSelectTagId = vi.fn()
+    vi.stubGlobal('api', {
+      getTaskChatHistory: vi.fn(async () => []),
+      getTagPlan: vi.fn(async () => ({
+        id: 'plan-1',
+        tagId: 'tag-1',
+        projectId: null,
+        steps: [
+          { title: '补齐移动端能力', criteria: '测试全绿', startAt: 100, endAt: 500, after: [], agentTool: 'codex', gate: 'auto' },
+          { title: '人工预览验收', criteria: '界面正常', startAt: 600, endAt: 900, after: [1], agentTool: 'claude-code', gate: 'human' }
+        ]
+      })),
+      getSettings: vi.fn(async () => ({ llmProviders: [] })),
+      getAgentLaunchOptions: vi.fn(async () => []),
+      getTaskChatMemoryStatus: vi.fn(async () => null),
+      onTaskChatProgress: vi.fn(() => () => {}),
+      onTaskChatUpdated: vi.fn(() => () => {})
+    })
+    await act(async () =>
+      root.render(
+        createElement(MobileChatView, {
+          mainChat: false,
+          onMainChat: vi.fn(),
+          tags: [tag],
+          activeTagId: null,
+          onSelectTagId,
+          memoryPendingCount: 2,
+          onOpenMemoryGovernance: onOpenMemory,
+          onTask: vi.fn(),
+          rows: [],
+          triageItems: [],
+          attachedRows: [],
+          attachedEvents: [],
+          selectedSessionRowId: null,
+          onSelectSessionRowId: vi.fn(),
+          onToggleAttachRow: vi.fn(),
+          onRemoveAttachedRow: vi.fn(),
+          onRemoveAttachedEvent: vi.fn(),
+          onClearChatAttachments: vi.fn(),
+          windowStart: 0,
+          windowEnd: 1000,
+          nowMs: 100,
+          onSelectRowById: vi.fn(),
+          onOpenCalendarDate: vi.fn(),
+          onRefreshTriage: vi.fn(),
+          onBoardChanged: vi.fn(),
+          onCalendarMutated: vi.fn(),
+          onSummaryUpdated: vi.fn(),
+          onToast: vi.fn()
+        })
+      )
+    )
+    expect(host.querySelector('[data-mobile-tag-list]')).toBeTruthy()
+    expect(host.textContent).toContain('上线前准备')
+    expect(host.textContent).toContain('草案待确认')
+
+    // MobileGanttView renders tag rollup badge when grouped by tag
+    const startAt = new Date(2026, 11, 28, 9).getTime()
+    await act(async () =>
+      root.render(
+        createElement(MobileGanttView, {
+          rows: [
+            {
+              ...rows[0],
+              tagId: 'tag-1',
+              tagName: '上线前准备',
+              tool: 'codex',
+              plannedBlocks: [{ eventId: 'b1', startAt, endAt: startAt + 3_600_000 }]
+            }
+          ],
+          tags: [tag],
+          nowMs: startAt,
+          day: startAt,
+          onDayChange: vi.fn(),
+          onSelectRow: vi.fn()
+        })
+      )
+    )
+    const tagGroupBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '按标签')
+    expect(tagGroupBtn).toBeTruthy()
+    await act(async () => {
+      tagGroupBtn!.click()
+    })
+    expect(host.querySelector('[data-mobile-tag-rollup="plan_pending"]')).toBeTruthy()
+
+    // MobileCalendarView highlights reviewScope windows in purple (#7246CE)
+    const day = new Date(2026, 11, 28).getTime()
+    await act(async () =>
+      root.render(
+        createElement(MobileCalendarView, {
+          day,
+          nowMs: day,
+          events: [
+            {
+              eventId: 'rev-1',
+              title: '集中验收',
+              reviewScope: 'all',
+              allDay: false,
+              startAt: new Date(2026, 11, 28, 11).getTime(),
+              endAt: new Date(2026, 11, 28, 12).getTime()
+            }
+          ],
+          rows: [],
+          onSelectEvent: vi.fn(),
+          isReadOnly: true,
+          onDayChange: vi.fn(),
+          onCreateAtSlot: vi.fn(),
+          onRescheduleEvent: vi.fn()
+        })
+      )
+    )
+    expect(host.innerHTML).toMatch(/#7246CE|rgb\(114,\s*70,\s*206\)/i)
+  })
 })

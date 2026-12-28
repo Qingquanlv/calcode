@@ -1,7 +1,11 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import {
+  Brain,
   Check,
   ChevronDown,
+  Clock3,
+  GitBranch,
+  Sparkles,
   TriangleAlert,
   ClipboardCheck,
   MessageSquareReply,
@@ -12,12 +16,14 @@ import {
 import { canLaunchTask, clock, dayLabel, localDay } from './mobile-tasks'
 import { t } from '../../../../shared/i18n'
 import { formatCliToolLabel } from '../../../../shared/agents'
+import { estimateHumanReviewRange } from '../../../../shared/workbench'
 import { mobilePreviewText } from './MobileTaskSummary'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileToday, type ProgressFilter } from './MobileToday'
 import type {
   CalendarEventAutomation,
   CalendarEventItem,
+  DeterministicBriefing,
   GanttRow,
   TriageQueueItem
 } from '../../../../shared/types'
@@ -43,6 +49,10 @@ export interface MobileHomeViewProps {
   onRetryTask: (eventId: string) => Promise<boolean>
   onStopTask: (eventId: string) => Promise<void>
   onAcceptTask: (row: GanttRow, eventId: string | null) => Promise<boolean>
+  briefing?: DeterministicBriefing | null
+  memoryPendingCount?: number
+  onOpenMemoryGovernance?: () => void
+  onToast?: (message: string, type?: 'info' | 'success' | 'error') => void
 }
 
 export interface HomeActionCard {
@@ -218,7 +228,14 @@ function Decision({
   const { bucket: group, row, eventId, triage } = card
   const { icon: Icon, tone } = appearance[group]
   const [busy, setBusy] = useState(false)
+  const [sideOpen, setSideOpen] = useState(false)
+  const [sideInput, setSideInput] = useState('')
+  const [sideBusy, setSideBusy] = useState(false)
+  const [sideReply, setSideReply] = useState<string | null>(null)
   const editor = useRef<HTMLTextAreaElement>(null)
+  const rangeEstimate = estimateHumanReviewRange({
+    kind: group === 'questioning' ? 'question' : group === 'review' ? 'code_review' : 'permit'
+  })
   const session = row?.sessionId ? row : null
   const direct = group === 'questioning' && triage?.canDirectReply && triage.tool !== 'event'
   const canWrite = !isReadOnly && (direct || (onSendSessionReply && session))
@@ -286,6 +303,30 @@ function Decision({
       {t('会话')}
     </button>
   )
+  const submitSideChat = async () => {
+    const clean = sideInput.trim()
+    if (!clean || sideBusy || isReadOnly) return
+    setSideBusy(true)
+    try {
+      const res = await window.api?.sendSideChatMessage?.({
+        parentThreadId: row?.tagId ? `tag:${row.tagId}` : 'main',
+        reviewKey: card.id,
+        reviewVersion: triage?.automation?.updatedAt ?? triage?.lastMessageTs ?? actions.nowMs,
+        text: clean,
+        selectedContext: [card.title, card.snippet].filter(Boolean).join('\n')
+      })
+      if (res?.ok && res.content) {
+        setSideReply(res.content)
+        setSideInput('')
+      } else {
+        actions.onToast?.(res?.error || t('尚未配置大模型 API Key，无法发起只读侧聊'), 'error')
+      }
+    } catch (err) {
+      actions.onToast?.(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSideBusy(false)
+    }
+  }
   return (
     <article className="mobile-decision" data-tone={tone}>
       <div className="item">
@@ -310,8 +351,70 @@ function Decision({
       </div>
       {open && (
         <div className="inlinebody" role="group" aria-label={card.title}>
+          <div className="flex items-center justify-between gap-2 text-xs mb-1" style={{ color: 'var(--m-text-secondary)' }}>
+            <span className="inline-flex items-center gap-1 tabular-nums" title={rangeEstimate.basis}>
+              <Clock3 size={12} />
+              {rangeEstimate.minMinutes}–{rangeEstimate.maxMinutes}m · {rangeEstimate.basis}
+            </span>
+            {!isReadOnly && (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer"
+                style={{ color: 'var(--m-primary)' }}
+                onClick={() => setSideOpen((prev) => !prev)}
+              >
+                <GitBranch size={12} />
+                {t('发起侧聊')}
+              </button>
+            )}
+          </div>
           {text && <DecisionPreview key={text} text={text} />}
           {card.prBadge && <p className="sub">PR {card.prBadge}</p>}
+          {sideOpen && (
+            <div
+              className="rounded-xl p-2.5 my-2 space-y-2 text-xs"
+              style={{
+                backgroundColor: 'var(--m-surface-elevated)',
+                border: '1px solid var(--m-border)'
+              }}
+            >
+              <div className="font-medium" style={{ color: 'var(--m-primary)' }}>
+                {t('只读侧聊（仅追问上下文，不会自动提交审批）')}
+              </div>
+              {sideReply && (
+                <p
+                  className="whitespace-pre-wrap break-words rounded-lg p-2"
+                  style={{ backgroundColor: 'var(--m-surface)', color: 'var(--m-text-primary)' }}
+                >
+                  {sideReply}
+                </p>
+              )}
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={sideInput}
+                  disabled={sideBusy}
+                  onChange={(e) => setSideInput(e.target.value)}
+                  placeholder={t('输入追问内容（只读讨论，不触发审批）')}
+                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs"
+                  style={{
+                    backgroundColor: 'var(--m-surface)',
+                    border: '1px solid var(--m-border)',
+                    color: 'var(--m-text-primary)'
+                  }}
+                />
+                <button
+                  type="button"
+                  disabled={sideBusy || !sideInput.trim()}
+                  onClick={() => void submitSideChat()}
+                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                  style={{ backgroundColor: 'var(--m-solid)' }}
+                >
+                  {sideBusy ? t('思考中…') : t('追问')}
+                </button>
+              </div>
+            </div>
+          )}
           {canWrite && editing && (
             <textarea
               ref={editor}
@@ -433,6 +536,70 @@ export function MobileHomeView(props: MobileHomeViewProps) {
     <div className="mw mobile-home flex-1 min-h-0 mobile-scroll-y">
       {props.toolbar}
       <MobileToday {...props}>
+        {props.briefing && (
+          <section className="sectionwrap" data-mobile-cos-briefing="">
+            <div
+              className="rounded-2xl p-3.5 space-y-2 text-xs"
+              style={{
+                backgroundColor: 'var(--m-surface-elevated)',
+                border: '1px solid var(--m-border)'
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-sm" style={{ color: 'var(--m-text-primary)' }}>
+                  <Sparkles size={15} style={{ color: 'var(--m-primary)' }} />
+                  {t('幕僚长今日简报')}
+                </span>
+                {props.onOpenMemoryGovernance && (
+                  <button
+                    type="button"
+                    onClick={props.onOpenMemoryGovernance}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium cursor-pointer"
+                    style={{
+                      backgroundColor: (props.memoryPendingCount ?? 0) > 0 ? 'var(--m-warn-container)' : 'var(--m-surface-variant)',
+                      color: (props.memoryPendingCount ?? 0) > 0 ? 'var(--m-warn)' : 'var(--m-text-secondary)'
+                    }}
+                  >
+                    <Brain size={12} />
+                    <span>
+                      {t('记忆治理')}
+                      {(props.memoryPendingCount ?? 0) > 0 ? ` · ${props.memoryPendingCount}` : ''}
+                    </span>
+                  </button>
+                )}
+              </div>
+              <p className="text-xs leading-relaxed" style={{ color: 'var(--m-text-secondary)' }}>
+                {props.briefing.headline}
+              </p>
+              <div className="text-[11px] tabular-nums" style={{ color: 'var(--m-text-muted)' }}>
+                {t(
+                  '待处理 {0} · 并发 {1} · 候选记忆 {2}',
+                  props.briefing.metrics.waitingCount,
+                  props.briefing.metrics.activeConcurrency,
+                  props.briefing.metrics.pendingMemories
+                )}
+              </div>
+              {props.briefing.topActions.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  {props.briefing.topActions.slice(0, 3).map((act) => (
+                    <div
+                      key={act.targetKey}
+                      className="rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2"
+                      style={{ backgroundColor: 'var(--m-surface)' }}
+                    >
+                      <span className="truncate font-medium" style={{ color: 'var(--m-text-primary)' }}>
+                        {act.title}
+                      </span>
+                      <span className="shrink-0 text-[11px]" style={{ color: 'var(--m-primary)' }}>
+                        {act.reason}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        )}
         <section className="sectionwrap">
           <div className="heading">
             <h2>

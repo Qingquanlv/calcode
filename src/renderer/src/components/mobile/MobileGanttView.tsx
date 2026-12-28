@@ -11,7 +11,9 @@ import {
   ZoomOut
 } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
-import type { GanttRow } from '../../../../shared/types'
+import type { GanttRow, TagRecord } from '../../../../shared/types'
+import { deriveTagRollupStatus, type TagRollupStatus } from '../../../../shared/workbench'
+import { ProviderBrandIcon, toolToBrandPreset } from '../ProviderBrandIcon'
 
 export type MobileGanttScale = MobileTimeScale
 export type MobileGanttGroupBy = 'project' | 'tag' | 'all'
@@ -19,6 +21,7 @@ export type MobileGanttScope = 'window' | 'all'
 
 export interface MobileGanttViewProps {
   rows: GanttRow[]
+  tags?: TagRecord[]
   nowMs: number
   day: number
   onDayChange: (day: number) => void
@@ -79,6 +82,7 @@ interface MobileGanttTimelineSpec {
 
 export function MobileGanttView({
   rows: allRows,
+  tags = [],
   nowMs,
   day = nowMs,
   onDayChange,
@@ -524,6 +528,43 @@ export function MobileGanttView({
             {/* Grouped Feishu Single-Row Task Tracks */}
             {groups.map((group) => {
               const collapsed = Boolean(collapsedGroups[group.name])
+              const groupTagId = groupBy === 'tag' ? group.items[0]?.row.tagId ?? null : null
+              const groupTag = groupTagId ? tags.find((item) => item.id === groupTagId) : undefined
+              const tagRollup: TagRollupStatus | null =
+                groupBy === 'tag' && groupTagId
+                  ? deriveTagRollupStatus(
+                      groupTag ?? {},
+                      group.items.map(({ row }) => ({
+                        status: row.status === 'answering' ? 'running' : row.status === 'error' ? 'failed' : row.status,
+                        runState:
+                          row.completion || row.status === 'completed'
+                            ? 'completed'
+                            : row.status === 'answering'
+                              ? 'running'
+                              : row.status === 'questioning'
+                                ? 'waiting_human'
+                                : row.status === 'error'
+                                  ? 'failed'
+                                  : undefined,
+                        closedAt: row.completion ? 1 : null
+                      })),
+                      []
+                    )
+                  : null
+              const rollupLabel =
+                tagRollup === 'closed'
+                  ? t('已收口')
+                  : tagRollup === 'plan_pending'
+                    ? t('草案待确认')
+                    : tagRollup === 'waiting_reply'
+                      ? t('待答复')
+                      : tagRollup === 'error'
+                        ? t('已报错')
+                        : tagRollup === 'waiting_review'
+                          ? t('待验收')
+                          : tagRollup === 'ready_to_close'
+                            ? t('待整单收口')
+                            : null
               return (
                 <div key={group.name} className="relative">
                   {/* Sticky Group Header */}
@@ -561,6 +602,28 @@ export function MobileGanttView({
                       >
                         {group.items.length}
                       </span>
+                      {rollupLabel && (
+                        <span
+                          data-mobile-tag-rollup={tagRollup ?? undefined}
+                          className="px-1.5 py-0.5 rounded-full text-[11px] font-medium"
+                          style={{
+                            backgroundColor:
+                              tagRollup === 'error'
+                                ? 'var(--m-danger-container, #FEE4E2)'
+                                : tagRollup === 'ready_to_close'
+                                  ? 'var(--m-ok-container, #ECFDF3)'
+                                  : 'var(--m-warn-container, #FEF3C7)',
+                            color:
+                              tagRollup === 'error'
+                                ? 'var(--m-danger, #B42318)'
+                                : tagRollup === 'ready_to_close'
+                                  ? 'var(--m-ok, #087354)'
+                                  : 'var(--m-warn, #B45309)'
+                          }}
+                        >
+                          {rollupLabel}
+                        </span>
+                      )}
                     </button>
                   </div>
 
@@ -585,6 +648,7 @@ export function MobileGanttView({
                         barLeft, barWidth, viewLeft, viewportMetrics.clientWidth
                       )
                       const barFitsTitle = visibleWidth >= 120
+                      const brandPreset = toolToBrandPreset(row.tool)
 
                       const isDraggingThis = barDrag?.row.rowId === row.rowId
                       const dragShiftPx = isDraggingThis ? barDrag.deltaPx : 0
@@ -649,6 +713,9 @@ export function MobileGanttView({
                               >
                                 {row.status === 'answering' && (
                                   <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse shrink-0" />
+                                )}
+                                {brandPreset && (
+                                  <ProviderBrandIcon presetId={brandPreset} className="size-3.5 shrink-0 text-white" />
                                 )}
                                 {barFitsTitle && (
                                   <span className="sticky left-2.5 text-mobile-body font-medium truncate leading-5"

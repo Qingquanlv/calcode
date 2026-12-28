@@ -35,6 +35,7 @@ function isMultiDayEvent(ev: CalendarEventItem): boolean {
 }
 
 function colorForEvent(ev: CalendarEventItem): string {
+  if (ev.reviewScope) return '#7246CE'
   if (ev.calendarColor) return ev.calendarColor
   const key = ev.projectName || ev.calendarName || ev.title
   let hash = 0
