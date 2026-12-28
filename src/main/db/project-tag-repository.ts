@@ -354,19 +354,65 @@ export class ProjectTagRepository {
     }
 
     const createdAt = existing?.createdAt ?? now
+    const goal = input.goal !== undefined ? input.goal : (existing?.goal ?? null)
+    const acceptanceCriteria =
+      input.acceptanceCriteria !== undefined
+        ? input.acceptanceCriteria
+        : (existing?.acceptanceCriteria ?? null)
+    const constraintsText =
+      input.constraintsText !== undefined
+        ? input.constraintsText
+        : (existing?.constraintsText ?? null)
+    const handoffMode = input.handoffMode ?? existing?.handoffMode ?? 'managed'
+    const orchestrationState = input.orchestrationState ?? existing?.orchestrationState ?? 'idle'
+    const maxActiveTasks = input.maxActiveTasks ?? existing?.maxActiveTasks ?? 12
+    const maxRevisions = input.maxRevisions ?? existing?.maxRevisions ?? 5
+    const budgetUsd = input.budgetUsd !== undefined ? input.budgetUsd : (existing?.budgetUsd ?? null)
+    const closedAt = input.closedAt !== undefined ? input.closedAt : (existing?.closedAt ?? null)
+
     this.db
       .prepare(
         `
-        INSERT INTO tags (id, name, project_id, project_name, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO tags (
+          id, name, project_id, project_name,
+          goal, acceptance_criteria, constraints_text, handoff_mode,
+          orchestration_state, max_active_tasks, max_revisions, budget_usd, closed_at,
+          created_at, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           project_id = excluded.project_id,
           project_name = excluded.project_name,
+          goal = excluded.goal,
+          acceptance_criteria = excluded.acceptance_criteria,
+          constraints_text = excluded.constraints_text,
+          handoff_mode = excluded.handoff_mode,
+          orchestration_state = excluded.orchestration_state,
+          max_active_tasks = excluded.max_active_tasks,
+          max_revisions = excluded.max_revisions,
+          budget_usd = excluded.budget_usd,
+          closed_at = excluded.closed_at,
           updated_at = excluded.updated_at
         `
       )
-      .run(id, name, projectId, projectName, createdAt, now)
+      .run(
+        id,
+        name,
+        projectId,
+        projectName,
+        goal,
+        acceptanceCriteria,
+        constraintsText,
+        handoffMode,
+        orchestrationState,
+        maxActiveTasks,
+        maxRevisions,
+        budgetUsd,
+        closedAt,
+        createdAt,
+        now
+      )
 
     if (existing && existing.name !== name) {
       this.db

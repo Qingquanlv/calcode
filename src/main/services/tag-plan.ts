@@ -234,6 +234,15 @@ export function confirmPlanRevision(
       throw new Error(t('请至少勾选一项要排期的步骤'))
     }
 
+    const chosenSet = new Set(chosenIndices)
+    for (const stepIdx of chosenIndices) {
+      const step = rev.steps[stepIdx]
+      const missingDep = step.after.some((n) => !chosenSet.has(n - 1))
+      if (missingDep) {
+        throw new Error(t('所选步骤依赖了未勾选的前置任务，请同时勾选或调整顺序'))
+      }
+    }
+
     const project = tag.projectId ? cache.getProjectById(tag.projectId) : null
     const existing = new Set(cache.listCalendarAutomationsForTag(input.tagId).map((a) => a.eventId))
     const events = cache.getEffectiveCalendarEvents().filter((e) => existing.has(e.eventId))
@@ -252,11 +261,12 @@ export function confirmPlanRevision(
       const mappedDeps = step.after
         .map((n) => indexToEventId.get(n - 1))
         .filter((id): id is string => Boolean(id))
+      const gateTag = step.gate === 'human' ? `[${t('关键节点·需人工确认')}]` : `[${t('托管串联·主会话自动放行')}]`
       const { event } = tasks.createScheduledTask({
         title,
         startAt,
         endAt,
-        description: criteria,
+        description: `${gateTag}\n${criteria}`,
         calendarName,
         projectId: tag.projectId,
         tagId: input.tagId,
@@ -302,13 +312,22 @@ export function getPlan(cache: AppCacheDb, tagId: string): Breakdown | null {
 
 export function confirmPlan(
   cache: AppCacheDb,
-  input: { tagId: string; id: string; action: 'schedule' | 'discard' | 'launch'; selectedStepIndices?: number[] },
+  input: {
+    tagId: string
+    id: string
+    action: 'schedule' | 'discard' | 'launch'
+    selectedStepIndices?: number[]
+    idempotencyKey?: string
+  },
   calendarName: string,
   now: number,
   baseBranch: string | null = null
 ) {
   const rev = cache.getTagPlanRevision(input.id)
   if (rev) {
+    if (rev.status === 'confirmed' && input.idempotencyKey) {
+      return rev.createdEventIds
+    }
     if (rev.status !== 'draft') {
       throw new Error(t('草案已变更或已处理，请刷新'))
     }
@@ -318,7 +337,8 @@ export function confirmPlan(
         tagId: input.tagId,
         planId: input.id,
         action: input.action,
-        selectedStepIndices: input.selectedStepIndices
+        selectedStepIndices: input.selectedStepIndices,
+        idempotencyKey: input.idempotencyKey
       },
       calendarName,
       now,

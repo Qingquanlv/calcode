@@ -35,6 +35,11 @@ import type {
 import type { AppCacheDb } from '../db/app-cache'
 import { callCliChatCompletion } from './cli-chat-transport'
 import { checkReviewVersionToken, type ReviewSubmitResult, type ReviewVersionToken } from '../../shared/workbench'
+import {
+  probeApprovalCapability,
+  SingleRunApprovalCoordinator,
+  type ExecutorApprovalCapability
+} from './executor-approval-service'
 import { redactSecrets } from './secret-redaction'
 import type { MemoryStore } from './memory-store'
 import { callChatCompletion, extractChoiceText, parseJsonFromModel } from './openai-client'
@@ -326,9 +331,42 @@ export class TriageQueueService {
   }>()
   private readonly pendingRepliedSessions = new Map<string, string | null>()
   private readonly processedIdempotencyKeys = new Map<string, { ok: boolean; receiptMessageId?: string }>()
+  private readonly approvalCoordinator: SingleRunApprovalCoordinator
 
   constructor(deps: TriageQueueServiceDeps) {
     this.deps = deps
+    this.approvalCoordinator = new SingleRunApprovalCoordinator({
+      probe: (item) => probeApprovalCapability(item),
+      getCurrentVersion: (item) => {
+        const latest = this.listQueue().find((q) => q.itemId === item.itemId)
+        if (!latest) return null
+        const auto = latest.eventId ? this.deps.cache.getCalendarAutomation(latest.eventId) : null
+        return {
+          lastMessageTs: latest.lastMessageTs,
+          runVersion: auto?.updatedAt ?? latest.lastMessageTs
+        }
+      },
+      dispatchApproval: async () => ({
+        ok: false,
+        code: 'CAPABILITY_UNSUPPORTED',
+        error: t('当前执行客户端不支持远程单次授权，请前往原会话处理')
+      }),
+      now: () => this.now()
+    })
+  }
+
+  probeApprovalCapability(item: TriageQueueItem): Promise<ExecutorApprovalCapability> {
+    return probeApprovalCapability(item)
+  }
+
+  submitSingleRunApproval(input: {
+    item: TriageQueueItem
+    requestId: string
+    expectedVersion: ReviewVersionToken
+    decision: 'allow_once' | 'reject'
+    idempotencyKey: string
+  }): Promise<ReviewSubmitResult> {
+    return this.approvalCoordinator.submitSingleRunApproval(input)
   }
 
   private now(): number {
@@ -1177,9 +1215,11 @@ export class TriageQueueService {
     const key = sessionKey(tool, input.sessionId)
     const current = this.listQueue().find(item => item.itemId === key)
     if (input.expectedVersion && current) {
+      const auto = current.eventId ? this.deps.cache.getCalendarAutomation(current.eventId) : null
+      const currentRunVersion = auto?.updatedAt ?? current.lastMessageTs
       const check = checkReviewVersionToken(input.expectedVersion, {
         lastMessageTs: current.lastMessageTs,
-        runVersion: input.expectedVersion.runVersion
+        runVersion: currentRunVersion
       })
       if (!check.ok) {
         return { ok: false, code: 'STALE_VERSION', error: check.error }

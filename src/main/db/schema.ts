@@ -844,6 +844,7 @@ export function initSchema(
       CREATE TABLE IF NOT EXISTS memory_entries_meta (
         id TEXT PRIMARY KEY,
         bucket TEXT NOT NULL,
+        target_bucket TEXT,
         title TEXT NOT NULL,
         content TEXT NOT NULL,
         provenance TEXT NOT NULL,
@@ -886,6 +887,13 @@ export function initSchema(
   if (!tagColNames.has('max_revisions')) db.exec(`ALTER TABLE tags ADD COLUMN max_revisions INTEGER NOT NULL DEFAULT 5;`)
   if (!tagColNames.has('budget_usd')) db.exec(`ALTER TABLE tags ADD COLUMN budget_usd REAL;`)
   if (!tagColNames.has('closed_at')) db.exec(`ALTER TABLE tags ADD COLUMN closed_at INTEGER;`)
+
+  const memMetaCols = db
+    .prepare(`PRAGMA table_info(memory_entries_meta)`)
+    .all() as unknown as Array<{ name: string }>
+  if (memMetaCols.length > 0 && !memMetaCols.some((c) => c.name === 'target_bucket')) {
+    db.exec(`ALTER TABLE memory_entries_meta ADD COLUMN target_bucket TEXT;`)
+  }
 
   return { ftsEnabled }
 }

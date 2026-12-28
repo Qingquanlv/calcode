@@ -5,6 +5,7 @@ import type { RunInTransaction } from './schema'
 interface MemoryMetaRow {
   id: string
   bucket: MemoryEntryMeta['bucket']
+  target_bucket?: 'user' | 'memory' | 'daily' | null
   title: string
   content: string
   provenance: MemoryProvenance
@@ -28,6 +29,7 @@ export class MemoryMetaRepository {
     return {
       id: row.id,
       bucket: row.bucket,
+      targetBucket: row.target_bucket ?? (row.bucket === 'candidate' ? 'memory' : row.bucket),
       title: row.title,
       content: row.content,
       provenance: row.provenance,
@@ -46,14 +48,15 @@ export class MemoryMetaRepository {
     this.db
       .prepare(
         `INSERT INTO memory_entries_meta (
-          id, bucket, title, content, provenance, status,
+          id, bucket, target_bucket, title, content, provenance, status,
           source_thread_id, source_message_id, user_quote, conflict_with_id,
           expires_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         entry.id,
         entry.bucket,
+        entry.targetBucket ?? (entry.bucket === 'candidate' ? 'memory' : entry.bucket),
         entry.title,
         entry.content,
         entry.provenance,

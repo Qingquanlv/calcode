@@ -1,5 +1,7 @@
 import { tagContext, scopedProfile } from './workbench'
 import { proposePlanTool } from './tag-plan'
+import { executeReadOnlySideChat } from './side-chat-service'
+import { callChatCompletion, extractChoiceText } from './openai-client'
 import { getLocale, t } from '../../shared/i18n'
 import { AGENT_DEFAULT_MODEL_ID, parseAgentProviderId, TOOL_LABELS } from '../../shared/agents'
 import { parseChatControl } from '../../shared/chat-commands'
@@ -516,7 +518,7 @@ export class TaskChatService {
     this.attachmentStore = deps.attachmentStore
     this.memoryStore =
       deps.memoryStore ??
-      new MemoryStore(deps.memoryDir ?? join(tmpdir(), `calcode-memory-${randomUUID()}`))
+      new MemoryStore(deps.memoryDir ?? join(tmpdir(), `calcode-memory-${randomUUID()}`), deps.cache)
     this.explicitContextBudgetTokens = deps.contextBudgetTokens
   }
 
@@ -1697,5 +1699,58 @@ export class TaskChatService {
     } catch (err) {
       return { ok: false, message: msg, error: err instanceof Error ? err.message : String(err) }
     }
+  }
+
+  listMemoryEntriesMeta(filter?: {
+    status?: import('../../shared/types').MemoryEntryStatus
+    bucket?: import('../../shared/types').MemoryEntryMeta['bucket']
+  }) {
+    return this.deps.cache.listMemoryEntriesMeta(filter)
+  }
+
+  approveCandidateMemory(entryId: string) {
+    return this.memoryStore.approveCandidateMemory(entryId, this.now())
+  }
+
+  resolveMemoryConflict(entryId: string, resolution: 'keep_new' | 'keep_old') {
+    return this.memoryStore.resolveMemoryConflict(entryId, resolution, this.now())
+  }
+
+  deleteMemoryEntryMeta(entryId: string): { ok: boolean } {
+    const updated = this.deps.cache.updateMemoryEntryMeta(entryId, {
+      status: 'deleted',
+      updatedAt: this.now()
+    })
+    return { ok: Boolean(updated) }
+  }
+
+  async sendSideChatMessage(input: {
+    parentThreadId: string
+    reviewKey: string
+    reviewVersion: number
+    text: string
+    selectedContext: string
+  }) {
+    const creds = this.deps.settingsStore.resolveLlmCredentials()
+    const fetchFn = this.deps.fetchFn ?? globalThis.fetch
+    return executeReadOnlySideChat({
+      ...input,
+      invokeModel: async ({ systemPrompt, userPrompt }) => {
+        if (!creds) {
+          throw new Error(t('尚未配置大模型 API Key，无法发起只读侧聊'))
+        }
+        const res = await callChatCompletion({
+          baseUrl: creds.baseUrl,
+          apiKey: creds.apiKey,
+          model: creds.model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt }
+          ],
+          fetchFn
+        })
+        return extractChoiceText(res)
+      }
+    })
   }
 }

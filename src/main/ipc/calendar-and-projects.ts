@@ -625,6 +625,20 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     }
     return ids
   })
+  handle('previewCloseTagGoal', async tagId => {
+    if (!workTaskService) {
+      return { tagId, unfinishedTaskIds: [], cleanWorktrees: [], dirtyWorktrees: [], sharedFileCount: 0 }
+    }
+    return workTaskService.previewCloseTagGoal(tagId)
+  })
+  handle('closeTagGoal', async input => {
+    if (!workTaskService) {
+      return { ok: false, cleanedWorktrees: 0, preservedDirtyWorktrees: 0, error: t('任务生命周期服务未初始化') }
+    }
+    const res = await workTaskService.closeTagGoal(input)
+    triageQueueService?.notifyBoardUpdated()
+    return res
+  })
   handle('openTagSharedDir', async tagId => {
     const cleanId = typeof tagId === 'string' ? tagId.trim() : ''
     if (!cleanId || !cache.getTag(cleanId)) {

@@ -217,17 +217,42 @@ export class MemoryStore {
     }
   }
 
+  hasMetadataCache(): boolean {
+    return this.cache !== null
+  }
+
+  private filterExpiredLines(target: 'user' | 'memory', rawText: string, nowMs: number): string {
+    if (!this.cache) return rawText
+    const inactiveContents = new Set(
+      this.cache
+        .listMemoryEntriesMeta({ bucket: target })
+        .filter((e) => e.status !== 'active' || (e.expiresAt !== null && e.expiresAt <= nowMs))
+        .map((e) => `${e.title}: ${e.content}`.trim())
+    )
+    if (inactiveContents.size === 0) return rawText
+    return rawText
+      .split('\n')
+      .filter((line) => {
+        const cleaned = line.trim().replace(/^[-*+]\s+/, '')
+        return !inactiveContents.has(cleaned)
+      })
+      .join('\n')
+      .trim()
+  }
+
   /** Capture once per session. Full documents remain available through memory_get. */
   buildFrozenSnapshot(nowMs = Date.now()): string {
     const sections: string[] = []
-    const add = (path: string, label: string, limit: number) => {
-      const text = this.readForModel(path)?.trim()
+    const add = (path: string, label: string, limit: number, bucket?: 'user' | 'memory') => {
+      const raw = this.readForModel(path)?.trim()
+      if (!raw) return
+      const text = bucket ? this.filterExpiredLines(bucket, raw, nowMs) : raw
       if (!text) return
       const excerpt = text.length > limit ? text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '') + '…' : text
       sections.push(`### ${label} (${path})\n${excerpt}`)
     }
-    add('USER.md', '用户画像与偏好', USER_MD_MAX_CHARS)
-    add('MEMORY.md', '长期项目与决策记忆', MEMORY_MD_MAX_CHARS)
+    add('USER.md', '用户画像与偏好', USER_MD_MAX_CHARS, 'user')
+    add('MEMORY.md', '长期项目与决策记忆', MEMORY_MD_MAX_CHARS, 'memory')
 
     const today = computeLogicalDayBucket(nowMs)
     const daily: string[] = []
@@ -480,6 +505,7 @@ export class MemoryStore {
         const conflictEntry: MemoryEntryMeta = {
           id: `mem-${randomUUID().slice(0, 12)}`,
           bucket: 'candidate',
+          targetBucket: input.target,
           title: cleanTitle,
           content: cleanContent,
           provenance: input.provenance,
@@ -500,6 +526,7 @@ export class MemoryStore {
     const entry: MemoryEntryMeta = {
       id: `mem-${randomUUID().slice(0, 12)}`,
       bucket: requiresStaging ? 'candidate' : input.target,
+      targetBucket: input.target,
       title: cleanTitle,
       content: cleanContent,
       provenance: requiresStaging ? 'agent_candidate' : input.provenance,
@@ -532,7 +559,8 @@ export class MemoryStore {
     if (!this.cache) return { ok: false, error: t('未初始化记忆元数据存储') }
     const existing = this.cache.getMemoryEntryMeta(entryId)
     if (!existing) return { ok: false, error: t('未找到对应的候选记忆') }
-    const targetBucket: 'user' | 'memory' = existing.bucket === 'user' ? 'user' : 'memory'
+    const targetBucket: 'user' | 'memory' =
+      existing.targetBucket === 'user' || existing.bucket === 'user' ? 'user' : 'memory'
     const updated = this.cache.updateMemoryEntryMeta(entryId, {
       bucket: targetBucket,
       provenance: 'user_confirmed',
@@ -562,10 +590,12 @@ export class MemoryStore {
       this.cache.updateMemoryEntryMeta(entryId, { status: 'deleted', updatedAt: nowMs })
       return { ok: true }
     }
+    const targetBucket: 'user' | 'memory' =
+      entry.targetBucket === 'user' || entry.bucket === 'user' ? 'user' : 'memory'
+    const oldEntry = entry.conflictWithId ? this.cache.getMemoryEntryMeta(entry.conflictWithId) : null
     if (entry.conflictWithId) {
       this.cache.updateMemoryEntryMeta(entry.conflictWithId, { status: 'expired', updatedAt: nowMs })
     }
-    const targetBucket: 'user' | 'memory' = entry.bucket === 'user' ? 'user' : 'memory'
     this.cache.updateMemoryEntryMeta(entryId, {
       bucket: targetBucket,
       provenance: 'user_confirmed',
@@ -573,10 +603,20 @@ export class MemoryStore {
       conflictWithId: null,
       updatedAt: nowMs
     })
+    const existingDoc = targetBucket === 'user' ? this.getUserMd() : this.getMemoryMd()
+    const oldLineKey = oldEntry ? `${oldEntry.title}: ${oldEntry.content}`.trim() : null
+    const cleanedDoc = oldLineKey
+      ? existingDoc
+          .split('\n')
+          .filter((line) => line.trim().replace(/^[-*+]\s+/, '') !== oldLineKey)
+          .join('\n')
+          .trim()
+      : existingDoc.trim()
+    const nextDoc = cleanedDoc ? `${cleanedDoc}\n- ${entry.title}: ${entry.content}` : `- ${entry.title}: ${entry.content}`
     this.writeMemory({
       target: targetBucket,
-      content: `${entry.title}: ${entry.content}`,
-      mode: 'append',
+      content: nextDoc,
+      mode: 'replace',
       nowMs
     })
     return { ok: true }

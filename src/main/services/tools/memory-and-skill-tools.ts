@@ -146,7 +146,7 @@ function executeMemoryTool(
   }
 
   if (name !== 'memory_write') return fail('不支持此记忆工具')
-  const { target, content, mode, dateStr } = args
+  const { target, content, mode, dateStr, title, explicitUserCommand, userQuote } = args
   if (target !== 'memory' && target !== 'user' && target !== 'daily') {
     return fail('target 必须为 memory、user 或 daily 之一')
   }
@@ -154,6 +154,22 @@ function executeMemoryTool(
   if (mode !== undefined && mode !== 'append' && mode !== 'replace') return fail('mode 必须为 append 或 replace')
   if (dateStr !== undefined && (typeof dateStr !== 'string' || target !== 'daily')) {
     return fail('仅 daily 可指定 YYYY-MM-DD 格式的日期')
+  }
+  if (store.hasMetadataCache() && (target === 'memory' || target === 'user')) {
+    try {
+      const tracked = store.proposeOrWriteTrackedMemory({
+        target,
+        title: typeof title === 'string' && title.trim() ? title.trim() : content.trim().slice(0, 24),
+        content: content.trim(),
+        provenance: explicitUserCommand === true ? 'user_confirmed' : 'agent_candidate',
+        explicitUserCommand: explicitUserCommand === true,
+        userQuote: typeof userQuote === 'string' ? userQuote : null,
+        nowMs
+      })
+      return { ok: tracked.ok, result: tracked }
+    } catch (err) {
+      return fail(err instanceof Error ? err.message : String(err))
+    }
   }
   const result = store.writeMemory({ target, content, mode, dateStr, nowMs })
   return { ok: result.ok, result }

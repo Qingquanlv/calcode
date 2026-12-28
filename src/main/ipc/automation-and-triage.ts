@@ -66,6 +66,16 @@ export const registerAutomationAndTriageIpc: IpcRegistrar = ({ deps, handle }) =
       ? triageQueueService.replyItem(input)
       : Promise.resolve({ ok: false, error: t('待决策服务未初始化') })
   )
+  handle('probeApprovalCapability', item =>
+    triageQueueService
+      ? triageQueueService.probeApprovalCapability(item)
+      : Promise.resolve({ supported: false })
+  )
+  handle('submitSingleRunApproval', input =>
+    triageQueueService
+      ? triageQueueService.submitSingleRunApproval(input)
+      : Promise.resolve({ ok: false, code: 'CAPABILITY_UNSUPPORTED' as const, error: t('待决策服务未初始化') })
+  )
   handle('snoozeTriageItem', input =>
     triageQueueService ? triageQueueService.snoozeItem(input) : { ok: false }
   )

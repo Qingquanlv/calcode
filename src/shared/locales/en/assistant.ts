@@ -471,5 +471,6 @@ export default {
   '已挂载标签目标与 {0} 个共享文件': 'Tag goal & {0} shared files attached',
   '已挂载标签目标与子会话状态': 'Tag goal & sub-session status attached',
   '跨项目只读上下文': 'Cross-project read-only context',
-  '请输入要讨论的问题': 'Enter a question to discuss'
+  '请输入要讨论的问题': 'Enter a question to discuss',
+  '尚未配置大模型 API Key，无法发起只读侧聊': 'Configure an LLM API key before starting a read-only side chat'
 } as const

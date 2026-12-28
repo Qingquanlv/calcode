@@ -223,6 +223,7 @@ export type MemoryEntryStatus = 'active' | 'pending_review' | 'conflict' | 'expi
 export interface MemoryEntryMeta {
   id: string
   bucket: 'user' | 'memory' | 'daily' | 'candidate'
+  targetBucket?: 'user' | 'memory' | 'daily'
   title: string
   content: string
   provenance: MemoryProvenance

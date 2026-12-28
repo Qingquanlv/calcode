@@ -62,6 +62,7 @@ import type {
   SubtaskDeliverySnapshot,
   SubtaskPublishActionInput,
   SubtaskPublishActionResult,
+  TagClosePreview,
   TagRecord,
   TagSharedFileEntry,
   TaskPriority,
@@ -70,7 +71,11 @@ import type {
 import type {
   AttachedCalendarEventRef,
   AttachedTaskRowRef,
+  ChiefOfStaffProactivity,
+  DeterministicBriefing,
   ListReviewReportsInput,
+  MemoryEntryMeta,
+  MemoryEntryStatus,
   ReviewRange,
   ReviewReport,
   SessionChatStreamEvent,
@@ -187,6 +192,33 @@ export interface ElectronAPI {
     content: string
     dateStr?: string
   }): Promise<TaskChatMemoryFiles>
+  listMemoryEntriesMeta(filter?: {
+    status?: MemoryEntryStatus
+    bucket?: MemoryEntryMeta['bucket']
+  }): Promise<MemoryEntryMeta[]>
+  approveCandidateMemory(entryId: string): Promise<{ ok: boolean; entry?: MemoryEntryMeta; error?: string }>
+  resolveMemoryConflict(input: {
+    entryId: string
+    resolution: 'keep_new' | 'keep_old'
+  }): Promise<{ ok: boolean }>
+  deleteMemoryEntryMeta(entryId: string): Promise<{ ok: boolean }>
+  getChiefOfStaffBriefing(input: {
+    kind: DeterministicBriefing['kind']
+  }): Promise<DeterministicBriefing>
+  evaluateChiefOfStaffTick(input: {
+    proactivity: ChiefOfStaffProactivity
+  }): Promise<{
+    action: 'NO_ACTION' | 'DELIVER'
+    suppressedReason?: 'silent_mode' | 'focus_block' | 'cooldown' | 'no_high_leverage'
+    briefing?: DeterministicBriefing
+  }>
+  sendSideChatMessage(input: {
+    parentThreadId: string
+    reviewKey: string
+    reviewVersion: number
+    text: string
+    selectedContext: string
+  }): Promise<{ ok: boolean; content: string; discarded: boolean; error?: string }>
   compactTaskChatNow(input?: {
     providerId?: string
     model?: string
@@ -239,7 +271,23 @@ export interface ElectronAPI {
   getWorkbench(): Promise<import('./workbench').WorkSnapshot>
   saveWorkProfile(scope: import('./workbench').WorkScope, patch: import('./workbench').WorkProfile): Promise<import('./workbench').WorkProfile>
   getTagPlan(tagId: string): Promise<import('./workbench').Breakdown | null>
-  confirmTagPlan(input: {tagId:string; id:string; action:'schedule'|'discard'|'launch'}): Promise<string[]>
+  confirmTagPlan(input: {
+    tagId: string
+    id: string
+    action: 'schedule' | 'discard' | 'launch'
+    selectedStepIndices?: number[]
+    idempotencyKey?: string
+  }): Promise<string[]>
+  previewCloseTagGoal(tagId: string): Promise<TagClosePreview>
+  closeTagGoal(input: {
+    tagId: string
+    cleanCleanWorktrees: boolean
+  }): Promise<{
+    ok: boolean
+    cleanedWorktrees: number
+    preservedDirtyWorktrees: number
+    error?: string
+  }>
   openTagSharedDir(tagId: string): Promise<{ ok: boolean; path?: string; error?: string }>
   listTagSharedFiles(tagId: string): Promise<{ dirPath: string; files: TagSharedFileEntry[] }>
   readTagSharedFile(input: {
@@ -298,7 +346,28 @@ export interface ElectronAPI {
     optionLabel?: string
     action?: HandoffOptionAction
     decidedBy?: 'human' | 'auto_orchestrator'
-  }): Promise<{ ok: boolean; error?: string; receiptMessageId?: string }>
+    expectedVersion?: import('./workbench').ReviewVersionToken
+    idempotencyKey?: string
+  }): Promise<{
+    ok: boolean
+    error?: string
+    code?: import('./workbench').ReviewSubmitResult['code']
+    receiptMessageId?: string
+  }>
+  probeApprovalCapability(item: TriageQueueItem): Promise<{
+    supported: boolean
+    requestId?: string
+    command?: string
+    cwd?: string
+    expiresAt?: number
+  }>
+  submitSingleRunApproval(input: {
+    item: TriageQueueItem
+    requestId: string
+    expectedVersion: import('./workbench').ReviewVersionToken
+    decision: 'allow_once' | 'reject'
+    idempotencyKey: string
+  }): Promise<import('./workbench').ReviewSubmitResult>
   snoozeTriageItem(input: {
     tool: TriageStateTool
     sessionId: string

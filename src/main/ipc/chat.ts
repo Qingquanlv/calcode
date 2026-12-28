@@ -226,6 +226,41 @@ export const registerChatIpc: IpcRegistrar = ({ deps, handle }) => {
   handle('getTaskChatMemoryStatus', threadId => taskChatService.getMemoryStatus(threadId))
   handle('getTaskChatMemoryFiles', () => taskChatService.getMemoryFiles())
   handle('saveTaskChatMemoryFile', input => taskChatService.saveMemoryFile(input))
+  handle('listMemoryEntriesMeta', filter => taskChatService.listMemoryEntriesMeta(filter))
+  handle('approveCandidateMemory', entryId => taskChatService.approveCandidateMemory(entryId))
+  handle('resolveMemoryConflict', input => taskChatService.resolveMemoryConflict(input.entryId, input.resolution))
+  handle('deleteMemoryEntryMeta', entryId => taskChatService.deleteMemoryEntryMeta(entryId))
+  handle('getChiefOfStaffBriefing', async input => {
+    if (!deps.chiefOfStaffService) {
+      return {
+        kind: input.kind,
+        dayBucket: '',
+        generatedAt: Date.now(),
+        headline: t('当前无阻塞待决项，可按计划专注推进'),
+        metrics: {
+          waitingCount: 0,
+          windowUsedMin: 0,
+          windowTotalMin: 0,
+          flowEfficiencyPct: null,
+          activeConcurrency: 0,
+          pendingMemories: 0
+        },
+        topActions: [],
+        degradedWithoutLlm: true
+      }
+    }
+    return deps.chiefOfStaffService.buildDeterministicBriefing({ kind: input.kind, nowMs: Date.now() })
+  })
+  handle('evaluateChiefOfStaffTick', async input => {
+    if (!deps.chiefOfStaffService) {
+      return { action: 'NO_ACTION' as const, suppressedReason: 'silent_mode' as const }
+    }
+    return deps.chiefOfStaffService.evaluateProactiveTick({
+      nowMs: Date.now(),
+      proactivity: input.proactivity
+    })
+  })
+  handle('sendSideChatMessage', input => taskChatService.sendSideChatMessage(input))
   handle('compactTaskChatNow', input => taskChatService.compactNow(input))
   handle('rotateTaskChatSession', () => taskChatService.rotateSession())
 }

@@ -775,5 +775,6 @@ export default {
   '今日总预算已达上限（${0} / ${1}），新任务派发已暂停': 'Daily budget reached (${0} / ${1}). New task dispatch paused.',
   '已接近预设预算上限（≥80%），请注意控制后续拆解规模': 'Approaching budget limit (≥80%). Keep further plan steps lean.',
   '当前执行客户端不支持远程单次授权，请前往原会话处理': 'This client does not support remote single-run approval. Handle it in the native session.',
-  '该授权请求已过期，请刷新后核对': 'This approval request has expired. Refresh and check again.'
+  '该授权请求已过期，请刷新后核对': 'This approval request has expired. Refresh and check again.',
+  '所选步骤依赖了未勾选的前置任务，请同时勾选或调整顺序': 'A selected step depends on an unchecked prerequisite. Check it too or adjust order.'
 } as const
