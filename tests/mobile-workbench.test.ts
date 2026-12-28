@@ -169,12 +169,14 @@ describe('Android workspace', () => {
     )
     const startAt = new Date(2026, 11, 28, 9).getTime()
     const block = { eventId: 'short', startAt, endAt: startAt + 900000 }
-    const row = { ...rows[0], plannedBlocks: [block], startedAt: startAt - 86400000 }
+    const row = { ...rows[0], status: 'unlinked', plannedBlocks: [block], startedAt: startAt - 86400000 }
     const move = vi.fn()
     await act(async () => root.render(createElement(MobileGanttView, {
       rows: [row, { ...rows[1], plannedBlocks: [] }], nowMs: startAt, onRescheduleRow: move
     })))
     expect(host.querySelectorAll('.mobile-gantt-track')).toHaveLength(1)
+    expect(host.textContent).toContain('未分组')
+    expect(host.textContent).toContain('未开始')
     const bar = host.querySelector('.mobile-gantt-track .select-none')!
     const touch = (type: string, clientX: number) => act(async () => {
       const event = new window.Event(type, { bubbles: true })

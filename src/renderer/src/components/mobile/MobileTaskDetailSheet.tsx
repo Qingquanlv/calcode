@@ -15,7 +15,7 @@ import {
   Trash2
 } from 'lucide-react'
 import { t } from '../../../../shared/i18n'
-import { canReturnToBacklog } from '../../../../shared/calendar-events'
+import { canReturnToBacklog, isSubtaskClosed, singlePlannedBlock } from '../../../../shared/calendar-events'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import type {
   CalendarEventAutomation,
@@ -224,6 +224,10 @@ export function MobileTaskDetailSheet({
         (localDay(event.startAt) === localDay(event.endAt)
           ? clock(event.endAt)
           : toLocalInput(event.endAt).replace('T', ' ')))
+  const hasSession = !!(row?.tool && row.sessionId)
+  const appendNotes = !hasSession && !automation?.createdSessionId
+  const canAttach = row && automation && singlePlannedBlock(row)?.eventId === automation.eventId &&
+    !isSubtaskClosed(automation) && automation.runState !== 'stopping' && !(appendNotes && event?.isReadOnly)
   const canTrigger = !!eventId && canLaunchTask(automation) && !isRunning && !isCompleted && !isReadOnly
   const canStop = !!eventId && !!automation?.agentTool && isRunning && !isReadOnly
   const canAccept = !!row && !isCompleted && !isRunning && !isReadOnly && row.bindingSource !== 'unavailable'
@@ -543,10 +547,9 @@ export function MobileTaskDetailSheet({
           </div>
         )}
 
-        {/* Append Follow-up Instruction */}
-        {row && !isCompleted && !isReadOnly && (
+        {row && !isCompleted && !isReadOnly && (hasSession || canAttach) && (
           <div className="mobile-form">
-            <label htmlFor="task-followup">{t('追加指令给智能体')}</label>
+            <label htmlFor="task-followup">{appendNotes ? t('追加到任务备注') : t('追加指令给智能体')}</label>
             <div className="detail-reply">
               <input
                 id="task-followup"
@@ -565,7 +568,7 @@ export function MobileTaskDetailSheet({
                     setBusyAction(null)
                   }
                 }}
-                aria-label={t('发送追加指令')}
+                aria-label={appendNotes ? t('追加到任务备注') : t('发送追加指令')}
                 className="w-11 h-11 rounded-xl text-white flex items-center justify-center shrink-0 cursor-pointer touch-manipulation disabled:opacity-50"
                 style={{ backgroundColor: 'var(--m-solid)' }}
               >

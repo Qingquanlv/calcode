@@ -444,6 +444,8 @@ export default {
   '已触发重新执行': 'Retry triggered',
   '已连接': 'Connected',
   '已连通 {0}（{1} · {2}ms）{3}': 'Connected to {0} ({1} · {2}ms){3}',
+  '追加到任务备注': 'Add to task notes',
+  '已追加到任务备注': 'Added to task notes',
   '已追加指令给智能体': 'Follow-up instruction sent',
   '已配对的电脑（{0}）': 'Paired Computers ({0})',
   '应用中...': 'Applying...',

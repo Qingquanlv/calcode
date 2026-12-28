@@ -221,8 +221,7 @@ function Decision({
   const editor = useRef<HTMLTextAreaElement>(null)
   const session = row?.sessionId ? row : null
   const direct = group === 'questioning' && triage?.canDirectReply && triage.tool !== 'event'
-  const canWrite =
-    !isReadOnly && (direct || (onSendSessionReply && row && (session || row.plannedBlocks.length)))
+  const canWrite = !isReadOnly && (direct || (onSendSessionReply && session))
   const options = direct ? (triage?.analysis?.quickOptions ?? []) : []
   const answer = group === 'questioning'
   const editing = draft !== undefined

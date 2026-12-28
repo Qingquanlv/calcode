@@ -1,5 +1,5 @@
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
-import { localDay } from './mobile-tasks'
+import { localDay, projectLabel, taskStyles } from './mobile-tasks'
 import { MobilePeriodBar, type MobileTimeScale } from './MobilePeriodBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
 import {
@@ -12,7 +12,6 @@ import {
 } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
 import type { GanttRow } from '../../../../shared/types'
-import { STATUS_META } from '../../utils/ui-tokens'
 
 export type MobileGanttScale = MobileTimeScale
 export type MobileGanttGroupBy = 'project' | 'tag' | 'all'
@@ -348,7 +347,7 @@ export function MobileGanttView({
             ? row.tagName
               ? `#${row.tagName}`
               : t('未分组标签')
-            : row.projectName || t('未归属项目')
+            : projectLabel(row)
       const list = map.get(key) ?? []
       list.push(entry)
       map.set(key, list)
@@ -576,7 +575,7 @@ export function MobileGanttView({
                       const rawWidthPx = ((clampedEnd - clampedStart) / spanTotal) * timelineSpec.totalWidthPx
                       const barLeft = Math.max(2, Math.min(timelineSpec.totalWidthPx - 28, leftPx))
                       const barWidth = Math.max(32, Math.min(timelineSpec.totalWidthPx - barLeft, rawWidthPx))
-                      const statusLabel = STATUS_META[row.status]?.label ?? row.status
+                      const statusLabel = taskStyles[row.status].label()
 
                       const viewLeft = viewportMetrics.scrollLeft
                       const viewRight = viewportMetrics.scrollLeft + viewportMetrics.clientWidth

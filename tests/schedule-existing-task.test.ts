@@ -34,6 +34,13 @@ describe('scheduling an existing task', () => {
     expect(cache.getCalendarTask(key!)?.plannedBlocks).toMatchObject([{ ...times, eventId: event.eventId }])
   })
 
+  it('appends pre-launch instructions to the scheduled task without sending to an agent', async () => {
+    const { event } = service.createScheduledTask({ title: 'Standalone', startAt, endAt: input.endAt })
+    const result = await service.attachToSubtask(event.eventId, 'Extra context')
+    expect(result).toMatchObject({ ok: true, mode: 'appended_notes', sessionId: null })
+    expect(cache.getEffectiveCalendarEvent(event.eventId)?.notes).toBe('Extra context')
+  })
+
   it('rejects invalid reschedules and preserves automation metadata when only the time changes', () => {
     const { event } = service.createScheduledTask({
       title: 'Existing', projectName: 'Test', notes: '', description: 'Automation instructions',

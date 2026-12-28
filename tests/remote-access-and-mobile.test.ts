@@ -317,6 +317,11 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(html.match(/aria-label="查看会话 · 核对结果"/g)).toHaveLength(1)
     expect(renderHome(true)).not.toContain('aria-label="编辑回复"')
     expect(row.turns[0].waitingPrompt).toBe(waitingPrompt)
+    const noSession = { ...row, sessionId: null, tool: null, plannedBlocks: [{ eventId: 'plan' }] }
+    const noReply = renderToStaticMarkup(createElement(MobileHomeView, {
+      overview: buildHomeOverview([noSession], [], []), nowMs: 0, isReadOnly: false, onSendSessionReply: vi.fn()
+    }))
+    expect(noReply).not.toContain('aria-label="编辑回复"')
   })
 
   it('shows multiple independent decisions on home and keeps unrelated tasks in the full list', () => {
@@ -602,8 +607,9 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       rowId: 'sample', status: 'error', plannedBlocks: [event], taskTitle: event.title,
       priority: 'P2', turns: [], projectName: 'Demo', tool: 'codex'
     }
-    const render = (isReadOnly: boolean, agentTool = 'codex') => renderToStaticMarkup(createElement(MobileTaskDetailSheet, {
-      target: { row, event, automation: { agentTool, status: 'failed' } }, isReadOnly, view: 'calendar', errorSummary: '构建失败'
+    const render = (isReadOnly: boolean, agentTool = 'codex', sessionId: string | null = null) => renderToStaticMarkup(createElement(MobileTaskDetailSheet, {
+      target: { row: { ...row, sessionId }, event, automation: { eventId: event.eventId, agentTool, status: 'failed' } },
+      isReadOnly, view: 'calendar', errorSummary: '构建失败'
     }))
     const readOnly = render(true)
     expect(readOnly).toContain('10:30 – 11:15')
@@ -615,7 +621,13 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(editable).toContain('重试执行')
     expect(render(false, '')).not.toContain('重试执行')
     expect(editable).toContain('保存排期')
-    expect(editable).toContain('发送追加指令')
+    expect(editable).toContain('追加到任务备注')
+    expect(editable).not.toContain('发送追加指令')
+    expect(render(false, '', 'manual-session')).toContain('发送追加指令')
+    const backlog = renderToStaticMarkup(createElement(MobileTaskDetailSheet, {
+      target: { row: { ...row, plannedBlocks: [] } }, isReadOnly: false, view: 'list'
+    }))
+    expect(backlog).not.toContain('task-followup')
   })
 
   it('opens pairing as a dismissible sheet only when another computer is already paired', () => {

@@ -669,6 +669,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
   const handleSendFollowup = async (row: GanttRow, prompt: string) => {
     try {
+      let message = t('已追加指令给智能体')
       if (row.tool && row.sessionId) {
         await dispatchSessionChatFollowup({ row, text: prompt, api: window.api })
       } else {
@@ -676,8 +677,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         if (!eventId) throw new Error(t('该任务尚未关联会话或日程'))
         const res = await window.api.attachSubtaskFollowup({ eventId, prompt })
         if (!res.ok) throw new Error(res.error || t('追加指令失败'))
+        if (res.mode === 'appended_notes') message = t('已追加到任务备注')
       }
-      showToast(t('已追加指令给智能体'), 'success')
+      showToast(message, 'success')
       await loadWorkspaceData()
       return true
     } catch (err) {
