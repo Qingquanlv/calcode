@@ -1,0 +1,1248 @@
+import { EventEmitter } from 'node:events'
+import { existsSync, readFileSync } from 'node:fs'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import { resolve } from 'node:path'
+import { createElement, type ComponentType } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { IPC_EVENTS, IPC_REQUESTS } from '../src/shared/ipc'
+import { getLanguagePreference, setLanguagePreference } from '../src/shared/i18n'
+import { applyPendingOpsToEvents } from '../src/shared/calendar-cache'
+import { classifyViewport, detectRendererPlatform, getPlatformCapabilities } from '../src/shared/platform'
+import { generateQrMatrix, generateQrSvg } from '../src/shared/qr-svg'
+import { isTrustedPrivateHost, validateRemoteUrl } from '../src/shared/remote-url'
+import { getRemoteChannelPolicy, isRemoteScopeAllowed } from '../src/shared/remote-whitelist'
+import { REMOTE_PROTOCOL_VERSION, type RemoteAuthIdentity } from '../src/shared/types/remote'
+import type { CalendarEventItem, GanttRow } from '../src/shared/types'
+import { AppCacheDb } from '../src/main/db/app-cache'
+import { registerRemoteAccessIpc } from '../src/main/ipc/remote-access'
+import { rescheduleCalendarEventAtomic } from '../src/main/services/calendar-sync'
+import { normalizePublicUrl, RemoteAccessService } from '../src/main/services/remote-access-service'
+
+// Load renderer modules dynamically via vi.importActual so tsconfig.node.json (which omits DOM/JSX)
+// stays strictly clean while Vitest executes full React SSR + client controller tests.
+const remoteClientMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/platform/remote-client'
+)
+const mobileCalendarMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/mobile/MobileCalendarView'
+)
+const mobileAppShellMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/mobile/MobileAppShell'
+)
+const mobileGanttMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/mobile/MobileGanttView'
+)
+const mobileCreateMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/mobile/MobileQuickCreateSheet'
+)
+const mobileHomeMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/mobile/MobileHomeView'
+)
+const { buildToday } = await vi.importActual<{
+  buildToday: (rows: unknown[], events: unknown[], now: number, running: Set<string>) => {
+    today: GanttRow[], completed: GanttRow[], running: GanttRow[], agenda: CalendarEventItem[], preview: CalendarEventItem[]
+  }
+}>('../src/renderer/src/components/mobile/MobileToday')
+const mobileOnboardingMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/mobile/MobileOnboardingView'
+)
+const mobileProfileMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/mobile/MobileProfileView'
+)
+const mobileChatMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/mobile/MobileChatView'
+)
+const mobileListMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/mobile/MobileTaskListView'
+)
+const useTaskChatImagesMod = await vi.importActual<Record<string, unknown>>(
+  '../src/renderer/src/components/useTaskChatImages'
+)
+const buildAndroidMod = await vi.importActual<{
+  patchAndroidIndexHtml: (html: string) => string
+  downlevelAndroidCss: (css: string, filename?: string) => string
+}>('../scripts/build-android.mjs')
+
+type RemoteClientControllerCtor = new (opts?: Record<string, unknown>) => {
+  api: Record<string, (...args: unknown[]) => Promise<unknown>>
+  getSnapshot: () => {
+    status: string
+    isInsecureHttp: boolean
+    lastEventSeq: number
+    activeHost: { id: string; baseUrl: string; label: string } | null
+    hosts: Array<{ id: string; baseUrl: string }>
+  }
+  addOrSelectHost: (input: {
+    baseUrl: string
+    label?: string
+    deviceId: string
+    token: string
+    identity: RemoteAuthIdentity
+  }) => Promise<unknown>
+  updateHostLabelOrUrl: (hostId: string, patch: { label?: string; baseUrl?: string }) => void
+  onDeepLink: (cb: (url: string) => void) => () => void
+  dispose: () => void
+}
+
+const RemoteClientController = remoteClientMod.RemoteClientController as RemoteClientControllerCtor
+const loadSavedHosts = remoteClientMod.loadSavedHosts as (s?: unknown) => Array<{ id: string }>
+const parsePairingPayload = remoteClientMod.parsePairingPayload as (
+  raw: string
+) => { url?: string; code?: string; protocolVersion?: number }
+const getSavedThemeMode = remoteClientMod.getSavedThemeMode as (s?: unknown) => string
+const probeRemoteHost = remoteClientMod.probeRemoteHost as (
+  url: string,
+  fetchImpl?: typeof fetch
+) => Promise<{ ok: boolean; error?: string; hostName?: string }>
+const REMOTE_HOSTS_STORAGE_KEY = remoteClientMod.REMOTE_HOSTS_STORAGE_KEY as string
+
+const MobileCalendarView = mobileCalendarMod.MobileCalendarView as ComponentType<Record<string, unknown>>
+const layoutParallelDayEvents = mobileCalendarMod.layoutParallelDayEvents as (
+  dayStart: number,
+  events: CalendarEventItem[]
+) => Array<{ event: CalendarEventItem; col: number; colCount: number }>
+const computeCalendarFetchRange = mobileCalendarMod.computeCalendarFetchRange as (
+  anchorMs: number,
+  mode: 'agenda' | 'day' | 'week' | 'month',
+  weekSpan?: 3 | 7
+) => { startAt: number; endAt: number }
+
+const MobileAppShell = mobileAppShellMod.MobileAppShell as ComponentType<Record<string, unknown>>
+const isCalendarRangeCovered = mobileAppShellMod.isCalendarRangeCovered as (
+  ranges: Array<{ start: number; end: number }>,
+  startAt: number,
+  endAt: number
+) => boolean
+const mergeCalendarRanges = mobileAppShellMod.mergeCalendarRanges as (
+  ranges: Array<{ start: number; end: number }>,
+  next: { start: number; end: number }
+) => Array<{ start: number; end: number }>
+
+const MobileGanttView = mobileGanttMod.MobileGanttView as ComponentType<Record<string, unknown>>
+const buildHomeOverview = mobileHomeMod.buildHomeOverview as (
+  rows: unknown[], triage: unknown[], automations: unknown[]
+) => { attentionCount: number; cards: { bucket: string }[] }
+const MobileHomeView = mobileHomeMod.MobileHomeView as ComponentType<Record<string, unknown>>
+const MobileOnboardingView = mobileOnboardingMod.MobileOnboardingView as ComponentType<Record<string, unknown>>
+const MobileProfileView = mobileProfileMod.MobileProfileView as ComponentType<Record<string, unknown>>
+const MobileChatView = mobileChatMod.MobileChatView as ComponentType<Record<string, unknown>>
+const MobileTaskListView = mobileListMod.MobileTaskListView as ComponentType<Record<string, unknown>>
+
+const isRemoteRendererMode = useTaskChatImagesMod.isRemoteRendererMode as () => boolean
+const pickBrowserImageFiles = useTaskChatImagesMod.pickBrowserImageFiles as (doc?: unknown) => Promise<unknown[]>
+
+function createMemoryCache() {
+  const store = new Map<string, string>()
+  return {
+    getSetting: (key: string) => store.get(key) ?? null,
+    setSetting: (key: string, value: string) => {
+      store.set(key, value)
+    }
+  }
+}
+
+function createMemoryStorage() {
+  const store = new Map<string, string>()
+  return {
+    getItem: (key: string) => store.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      store.set(key, value)
+    },
+    removeItem: (key: string) => {
+      store.delete(key)
+    }
+  }
+}
+
+function makeIdentity(overrides: Partial<RemoteAuthIdentity> = {}): RemoteAuthIdentity {
+  return {
+    deviceId: 'dev_test',
+    deviceName: 'Pixel 9',
+    devicePlatform: 'android',
+    scope: 'operate',
+    protocolVersion: REMOTE_PROTOCOL_VERSION,
+    hostName: 'Office-Mac',
+    platform: 'macos',
+    serverTime: Date.now(),
+    ...overrides
+  }
+}
+
+interface MockHttpResult {
+  statusCode: number
+  headers: Record<string, string>
+  bodyText: string
+  json: () => Record<string, unknown>
+}
+
+async function dispatchMockHttp(
+  service: RemoteAccessService,
+  options: {
+    method: string
+    path: string
+    headers?: Record<string, string>
+    body?: unknown
+    remoteAddress?: string
+  }
+): Promise<MockHttpResult> {
+  const req = new EventEmitter() as unknown as Record<PropertyKey, unknown>
+  req.method = options.method
+  req.url = options.path
+  req.headers = { host: 'calcode.example.com', ...options.headers }
+  req.socket = { remoteAddress: options.remoteAddress ?? '127.0.0.1' }
+
+  const payloadBuf =
+    options.body !== undefined ? Buffer.from(JSON.stringify(options.body), 'utf8') : null
+  req[Symbol.asyncIterator] = async function* () {
+    if (payloadBuf) yield payloadBuf
+  }
+
+  let statusCode = 200
+  const headers: Record<string, string> = {}
+  const chunks: Buffer[] = []
+  let ended = false
+
+  const res = {
+    destroyed: false,
+    writableEnded: false,
+    setHeader(k: string, v: string) {
+      headers[k.toLowerCase()] = String(v)
+    },
+    writeHead(code: number, hdrs?: Record<string, string>) {
+      statusCode = code
+      if (hdrs) {
+        for (const [k, v] of Object.entries(hdrs)) headers[k.toLowerCase()] = String(v)
+      }
+      return this
+    },
+    write(chunk: string | Buffer) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8'))
+      return true
+    },
+    end(chunk?: string | Buffer) {
+      if (chunk !== undefined) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8'))
+      }
+      ended = true
+      this.writableEnded = true
+      return this
+    }
+  }
+
+  await service.dispatchHttp(req as unknown as IncomingMessage, res as unknown as ServerResponse)
+  expect(ended).toBe(true)
+  const bodyText = Buffer.concat(chunks).toString('utf8')
+  return {
+    statusCode,
+    headers,
+    bodyText,
+    json: () => (bodyText ? (JSON.parse(bodyText) as Record<string, unknown>) : {})
+  }
+}
+
+function openMockSse(
+  service: RemoteAccessService,
+  path: string,
+  headers: Record<string, string> = {},
+  remoteAddress = '127.0.0.1'
+) {
+  const req = new EventEmitter() as unknown as Record<PropertyKey, unknown>
+  req.method = 'GET'
+  req.url = path
+  req.headers = { host: 'calcode.example.com', ...headers }
+  req.socket = { remoteAddress }
+  req[Symbol.asyncIterator] = async function* () {}
+
+  let statusCode = 200
+  const resHeaders: Record<string, string> = {}
+  const chunks: string[] = []
+  const res = {
+    destroyed: false,
+    writableEnded: false,
+    setHeader(k: string, v: string) {
+      resHeaders[k.toLowerCase()] = String(v)
+    },
+    writeHead(code: number, hdrs?: Record<string, string>) {
+      statusCode = code
+      if (hdrs) {
+        for (const [k, v] of Object.entries(hdrs)) resHeaders[k.toLowerCase()] = String(v)
+      }
+      return this
+    },
+    write(chunk: string | Buffer) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk)
+      return true
+    },
+    end(chunk?: string | Buffer) {
+      if (chunk !== undefined) {
+        chunks.push(Buffer.isBuffer(chunk) ? chunk.toString('utf8') : chunk)
+      }
+      this.writableEnded = true
+      return this
+    }
+  }
+
+  void service.dispatchHttp(req as unknown as IncomingMessage, res as unknown as ServerResponse)
+  return {
+    get statusCode() {
+      return statusCode
+    },
+    headers: resHeaders,
+    text: () => chunks.join(''),
+    close: () => (req as unknown as EventEmitter).emit('close'),
+    res
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX', () => {
+  it('keeps quick reply and one session action per home card, without exposing Markdown paths in previews', () => {
+    const waitingPrompt = '### **交付文件**\n[验收报告](<docs/review notes.md>)'
+    const row = {
+      rowId: 'sample', taskTitle: '核对结果', status: 'questioning', sessionId: 'fixture',
+      plannedBlocks: [], turns: [{ waitingPrompt }], tool: 'codex'
+    }
+    const overview = buildHomeOverview([row], [], [])
+    const renderHome = (isReadOnly: boolean) => renderToStaticMarkup(createElement(MobileHomeView, {
+      overview, nowMs: 0, isReadOnly, onSendSessionReply: async () => {}
+    }))
+    const html = renderHome(false)
+    expect(html).toContain('交付文件 验收报告')
+    expect(html).not.toContain('review notes.md')
+    expect(html).toContain('aria-label="编辑回复"')
+    expect(html).not.toContain('<textarea')
+    expect(html.match(/aria-label="查看会话 · 核对结果"/g)).toHaveLength(1)
+    expect(renderHome(true)).not.toContain('aria-label="编辑回复"')
+    expect(row.turns[0].waitingPrompt).toBe(waitingPrompt)
+  })
+
+  it('shows multiple independent decisions on home and keeps unrelated tasks in the full list', () => {
+    const nowMs = new Date(2026, 11, 28, 9).getTime()
+    const rows = ['questioning', 'questioning', 'error', 'answered', 'answering', 'completed'].map((status, i) => ({
+      status, rowId: String(i), taskTitle: '核对清单 ' + i, tagName: '核对清单', plannedBlocks: [],
+      turns: [{ waitingPrompt: '[交付包](</tmp/report/file…' }]
+    }))
+    const home = renderToStaticMarkup(createElement(MobileHomeView, {
+      overview: buildHomeOverview(rows, [], []), nowMs, isReadOnly: true,
+      rows, events: [{ eventId: 'meeting', title: '早会', startAt: nowMs, endAt: nowMs + 900000 }]
+    }))
+    expect(home).toContain('需要我处理')
+    expect(home.match(/<article class="mobile-decision"/g)).toHaveLength(4)
+    expect(home).toContain('核对清单 0')
+    expect(home).toContain('早会')
+    expect(home).toContain('进行中')
+    expect(home).toContain('交付包…')
+    expect(home).not.toContain('report/file')
+    expect(home).toContain('核对清单 2')
+    expect(home).toContain('核对清单 3')
+    expect(home).not.toContain('核对清单 4')
+    expect(home).not.toContain('确认验收')
+    const tasks = renderToStaticMarkup(createElement(MobileTaskListView, { rows, projects: [], tags: [] }))
+    for (const row of rows.slice(0, -1)) expect(tasks).toContain(row.taskTitle)
+    expect(tasks).toContain('aria-expanded="false"')
+    expect(tasks).not.toContain(rows[5].taskTitle)
+    const completed = renderToStaticMarkup(createElement(MobileTaskListView, {
+      rows, filters: { query: '', project: '', tag: '', priority: '', status: 'completed' }
+    }))
+    expect(completed).toContain(rows[5].taskTitle)
+    expect(completed).not.toContain(rows[0].taskTitle)
+    expect(tasks).not.toContain('#核对清单')
+  })
+
+  it('counts active, scheduled and completed tasks once per row across local midnight', () => {
+    const at = (h: number) => new Date(2026, 11, 31, h).getTime()
+    const blocks = [8, 10].map(h => ({ startAt: at(h), endAt: at(h + 1), eventId: String(h) }))
+    const rows = [
+      { rowId: 'done', status: 'completed', plannedBlocks: blocks, endedAt: at(11) },
+      { rowId: 'live', status: 'answering', plannedBlocks: [], startedAt: at(-15) },
+      { rowId: 'reply', status: 'questioning', plannedBlocks: [], lastMessageTs: at(0) },
+      { rowId: 'old', status: 'completed', plannedBlocks: [], endedAt: at(-1) },
+      { rowId: 'later', status: 'unlinked', plannedBlocks: [{ startAt: at(24), endAt: at(25) }] },
+      { rowId: 'cancelled', status: 'cancelled', plannedBlocks: blocks }
+    ]
+    const day = buildToday(rows, [], at(12), new Set(['live']))
+    expect(day.today.map(row => row.rowId)).toEqual(['done', 'live', 'reply'])
+    expect(day.completed.map(row => row.rowId)).toEqual(['done'])
+    expect(day.running.map(row => row.rowId)).toEqual(['live'])
+  })
+
+  it('previews current and next appointments without losing all-day and cross-year agenda entries', () => {
+    const at = (h: number) => new Date(2026, 11, 31, h).getTime()
+    const events = [[15, 16], [-1, 0], [24, 25], [0, 24], [10, 13], [11, 14], [-1, 4]].map(([start, end]) =>
+      ({ startAt: at(start), endAt: at(end), eventId: String(start), allDay: start === 0 }))
+    const day = buildToday([], events, at(12), new Set())
+    expect(day.agenda.map(event => event.startAt)).toEqual([-1, 0, 10, 11, 15].map(at))
+    expect(day.preview.map(event => event.startAt)).toEqual([at(10), at(15)])
+    expect(events[0].startAt).toBe(at(15))
+  })
+
+  it('keeps every decision category discoverable even when one queue is long', () => {
+    const rows = [...Array(7).fill('error'), 'answered', 'questioning'].map((status, i) => ({
+      rowId: String(i), taskTitle: '处理事项' + i, status, plannedBlocks: [], turns: []
+    }))
+    const html = renderToStaticMarkup(createElement(MobileHomeView, {
+      rows, overview: buildHomeOverview(rows, [], []), nowMs: 0, events: []
+    }))
+    expect(html.match(/<article class="mobile-decision"/g)).toHaveLength(4)
+    expect(html).toContain('处理事项0')
+    expect(html).toContain('处理事项7')
+    expect(html).toContain('处理事项8')
+    expect(html).toContain('查看全部 9 条')
+  })
+
+  it('shows the view switcher and row status with shared filters collapsed', () => {
+    const html = renderToStaticMarkup(createElement(MobileTaskListView, {
+      rows: [{ rowId: 'example', status: 'answered', taskTitle: '核对结果', sessionId: 'fixture' }],
+      projects: [], tags: []
+    }))
+    expect(html).toContain('aria-label="搜索任务、项目、标签..." aria-expanded="false"')
+    expect(html).toContain('aria-label="更多筛选条件" aria-expanded="false"')
+    expect(html).not.toContain('<select')
+    expect(html).not.toContain('type="search"')
+    expect(html).toContain('>待验收<')
+    for (const mode of ['list', 'calendar', 'gantt']) {
+      expect(html).toContain('data-mobile-tasks-view="' + mode + '"')
+    }
+    expect(html).toContain('aria-label="查看会话 · 核对结果"')
+  })
+
+  it('schedules all links of one task across the three views without duplicating the task', async () => {
+    const { withTaskSchedule } = await vi.importActual<{
+      withTaskSchedule: (rows: GanttRow[], taskKey: string, event: CalendarEventItem) => GanttRow[]
+    }>('../src/renderer/src/components/mobile/mobile-tasks')
+    const day = new Date(2026, 11, 29).getTime()
+    const startAt = new Date(2026, 11, 29, 9).getTime()
+    const event = { eventId: 'draft', startAt, endAt: startAt + 5400000, calendarName: 'Work' } as CalendarEventItem
+    const rows = ['task', 'task', 'other'].map((taskKey, i) => ({
+      rowId: String(i), taskKey, taskTitle: 'Review', status: 'answered', plannedBlocks: []
+    })) as unknown as GanttRow[]
+    const render = (view: string, items: GanttRow[], onSchedule?: () => void) =>
+      renderToStaticMarkup(createElement(MobileTaskListView, { view, rows: items, day, nowMs: day, onSchedule }))
+    expect(render('list', rows)).not.toContain('安排时间')
+    expect(render('list', rows, vi.fn())).toContain('安排时间 · Review')
+    const updated = withTaskSchedule(rows, 'task', event)
+    expect(updated.map(row => row.plannedBlocks.length)).toEqual([1, 1, 0])
+    expect(withTaskSchedule(updated, 'task', event)).toEqual(updated)
+    expect(rows[0].plannedBlocks).toEqual([])
+    for (const view of ['list', 'calendar', 'gantt']) {
+      const html = render(view, updated.slice(0, 1), vi.fn())
+      expect(html).toContain('Review')
+      expect(html).not.toContain('安排时间')
+      expect(html).not.toContain('未排期')
+      if (view !== 'gantt') expect(html).toContain('09:00')
+      if (view === 'calendar') expect(html).toContain('10:30')
+    }
+  })
+
+  it('projects the same filtered tasks into one agenda and one seven-day timeline across New Year', () => {
+    const at = (day: number, hour = 0) => new Date(2026, 11, day, hour).getTime()
+    const block = { eventId: 'block', startAt: at(30, 15), endAt: at(33) }
+    const task = { rowId: 'a', taskTitle: 'Check boundary', tool: 'codex', status: 'answered',
+      projectName: 'Mobile', plannedBlocks: [block] }
+    const rows = [task, { ...task, rowId: 'b', projectName: 'Other', taskTitle: 'Check filter' },
+      { ...task, rowId: 'c', taskTitle: 'Check backlog', plannedBlocks: [] }]
+    const render = (view: string, day = at(31)) => renderToStaticMarkup(createElement(MobileTaskListView, {
+      view, rows, day, nowMs: at(31), events: [{ title: 'Unrelated meeting', ...block }],
+      filters: { query: 'check', project: 'Mobile', tag: '', status: 'answered', priority: '' }
+    }))
+    for (const mode of ['calendar', 'list', 'gantt']) {
+      const html = render(mode)
+      expect(html).toContain('Check boundary')
+      expect(html).not.toContain('Check filter')
+      expect(html).not.toContain('Unrelated meeting')
+      expect(html).toContain('未排期')
+    }
+    expect(render('list')).toContain('Check backlog')
+    expect(render('calendar')).not.toContain('Check backlog')
+    expect(render('calendar')).not.toContain('当天任务')
+    expect(render('calendar').match(/class="slotcard"/g)).toHaveLength(1)
+    expect(render('gantt')).toContain('grid-column:3 / span 3')
+    expect(render('calendar', at(33))).not.toContain('Check boundary')
+    expect(render('calendar', at(32))).toContain('24:00')
+    expect(rows[0].plannedBlocks[0]).toEqual(block)
+  })
+
+  it('keeps view and settings panels collapsed and formats both mobile timelines in the selected language', () => {
+    const previous = getLanguagePreference()
+    const nowMs = new Date(2026, 11, 28, 12).getTime()
+    try {
+      for (const locale of ['en', 'zh-CN'] as const) {
+        setLanguagePreference(locale)
+        const calendar = renderToStaticMarkup(createElement(MobileCalendarView, {
+          events: [], automations: [], rows: [], nowMs, isReadOnly: true
+        }))
+        const gantt = renderToStaticMarkup(createElement(MobileGanttView, { rows: [], nowMs }))
+        for (const html of [calendar, gantt]) {
+          expect(html).toContain(locale === 'en' ? 'Dec 2026' : '2026年12月')
+          expect(html).toContain('aria-expanded="false"')
+          expect(html).not.toContain('aria-expanded="true"')
+        }
+        expect(calendar).toContain(locale === 'en' ? '>M<' : '>一<')
+        expect(gantt).toContain(locale === 'en' ? 'Gantt settings' : '甘特图设置')
+      }
+    } finally {
+      setLanguagePreference(previous)
+    }
+  })
+
+  it('shows only weeks containing dates in the selected month and preserves the fetch buffer', () => {
+    const monthGridDates = mobileCalendarMod.monthGridDates as (anchor: number) => number[]
+    for (const [year, month, weeks] of [[2021, 2, 4], [2026, 12, 5], [2026, 3, 6], [2024, 2, 5]]) {
+      const anchor = new Date(year, month - 1, 12).getTime()
+      const days = monthGridDates(anchor)
+      expect(days).toHaveLength(weeks * 7)
+      expect(new Date(days[0]).getDay()).toBe(1)
+      expect(new Date(days[days.length - 1]).getDay()).toBe(0)
+      const inMonth = days.filter(ms => new Date(ms).getMonth() === month - 1)
+      expect(inMonth).toHaveLength(new Date(year, month, 0).getDate())
+      const range = computeCalendarFetchRange(anchor, 'month')
+      expect(range.startAt).toBe(days[0])
+      expect(range.endAt).toBeGreaterThan(days[days.length - 1])
+    }
+  })
+
+  it('fits complete Gantt ticks on phones and positions labels using the visible part of each bar', () => {
+    const columnWidth = mobileGanttMod.ganttColumnWidth as (scale: string, width: number, zoom: number) => number
+    const layout = mobileGanttMod.ganttLabelLayout as (
+      left: number, width: number, scroll: number, viewport: number
+    ) => { visibleWidth: number; labelBefore: boolean; labelWidth: number }
+    for (const width of [320, 360, 411]) {
+      expect(columnWidth('week', width, 1) * 7).toBeCloseTo(width)
+      expect(columnWidth('3day', width, 1) * 3).toBeCloseTo(width)
+      expect(columnWidth('day', width, 0.65)).toBeGreaterThanOrEqual(44)
+    }
+    expect(layout(50, 300, 300, 360)).toEqual({ visibleWidth: 50, labelBefore: false, labelWidth: 280 })
+    expect(layout(600, 300, 300, 360)).toEqual({ visibleWidth: 60, labelBefore: true, labelWidth: 280 })
+    expect(layout(100, 900, 300, 360).visibleWidth).toBe(360)
+  })
+
+  it('preserves accessible time ranges but gives short calendar cards only a title', () => {
+    const nowMs = new Date(2026, 11, 28, 9).getTime()
+    const events = [30, 60].map((minutes, index) => ({
+      eventId: `ev-${index}`, title: `Slot ${minutes}`, calendarName: 'Work', allDay: false,
+      startAt: nowMs + index * 3600_000, endAt: nowMs + index * 3600_000 + minutes * 60_000
+    }))
+    const html = renderToStaticMarkup(createElement(MobileCalendarView, {
+      events, automations: [], rows: [], nowMs, isReadOnly: true
+    }))
+    expect(html).toContain('aria-label="Slot 30 09:00–09:30"')
+    expect(html).toContain('>Slot 30<')
+    expect(html).not.toContain('>–09:30<')
+    expect(html).toContain('aria-label="Slot 60 10:00–11:00"')
+    expect(html).toContain('>–11:00<')
+  })
+
+  it('fits nearby events and the current time in the initial calendar viewport', () => {
+    const scrollTop = mobileCalendarMod.calendarScrollTop as (
+      height: number, nowMinutes: number | null, boxes: { topPx: number; heightPx: number }[]
+    ) => number
+    const boxes = [{ topPx: 720, heightPx: 118 }, { topPx: 765, heightPx: 313 }]
+    const top = scrollTop(495, 17 * 60 + 12, boxes)
+    expect(top).toBeLessThan(720)
+    expect(top + 495).toBeGreaterThan(1078)
+    expect(scrollTop(495, null, boxes)).toBeLessThan(720)
+    expect(scrollTop(495, 30, [{ topPx: 15, heightPx: 58 }])).toBe(0)
+    expect(scrollTop(495, 23 * 60, boxes)).toBe(1440 - 495)
+    expect(scrollTop(495, null, [])).toBe(450)
+  })
+
+  it('keeps consecutive short events in distinct lanes until their visible cards clear', () => {
+    const start = new Date(2026, 11, 28).getTime()
+    const slots = [0, 15, 30].map(minute => ({
+      startAt: start + minute * 60_000, endAt: start + (minute + 15) * 60_000
+    } as CalendarEventItem))
+    expect(layoutParallelDayEvents(start, slots).map(item => item.col)).toEqual([0, 1, 0])
+    expect(slots[0].endAt).toBe(start + 15 * 60_000)
+  })
+
+  it('describes calendar-only creation when no agent is configured', () => {
+    const Sheet = mobileCreateMod.MobileQuickCreateSheet as ComponentType<Record<string, unknown>>
+    const html = renderToStaticMarkup(createElement(Sheet, {
+      isOpen: true, projects: [], tags: [], agentOptions: []
+    }))
+    expect(html).toContain('>创建日程<')
+    expect(html).not.toContain('立即执行任务')
+    expect(html).toContain('指定时间')
+  })
+
+  it('keeps the schedule and failure visible without exposing write actions on read-only tasks', async () => {
+    const { MobileTaskDetailSheet } = await vi.importActual<{
+      MobileTaskDetailSheet: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileTaskDetailSheet')
+    const event = {
+      eventId: 'sample', title: '检查日程', startAt: new Date(2026, 11, 28, 10, 30).getTime(),
+      endAt: new Date(2026, 11, 28, 11, 15).getTime(), notes: '确认跨日任务的显示'
+    }
+    const row = {
+      rowId: 'sample', status: 'error', plannedBlocks: [event], taskTitle: event.title,
+      priority: 'P2', turns: [], projectName: 'Demo', tool: 'codex'
+    }
+    const render = (isReadOnly: boolean) => renderToStaticMarkup(createElement(MobileTaskDetailSheet, {
+      target: { row, event }, isReadOnly, view: 'calendar', errorSummary: '构建失败'
+    }))
+    const readOnly = render(true)
+    expect(readOnly).toContain('10:30 – 11:15')
+    expect(readOnly).toContain('待修复 · P2')
+    expect(readOnly).toContain('构建失败')
+    expect(readOnly).toContain(event.notes)
+    expect(readOnly).not.toMatch(/发送追加指令|确认验收|重试执行|保存排期/)
+    const editable = render(false)
+    expect(editable).toContain('重试执行')
+    expect(editable).toContain('保存排期')
+    expect(editable).toContain('发送追加指令')
+  })
+
+  it('opens pairing as a dismissible sheet only when another computer is already paired', () => {
+    const render = (canCancel: boolean) => renderToStaticMarkup(createElement(MobileOnboardingView, {
+      controller: {}, canCancel, initialUrl: 'https://desktop.example.com'
+    }))
+    expect(render(false)).not.toContain('role="dialog"')
+    const sheet = render(true)
+    expect(sheet).toContain('role="dialog"')
+    expect(sheet).toContain('配对电脑')
+    expect(sheet).toContain('取消')
+    expect(sheet).toContain('one-time-code')
+    expect(sheet).not.toContain('未启用 HTTPS')
+  })
+
+  it('counts blocked and review tasks once and keeps running tasks out of the badge', () => {
+    const rows = ['answering', 'answered', 'completed', 'error'].map(status => ({
+      rowId: status, taskTitle: status, status, plannedBlocks: [], turns: []
+    }))
+    const triage = [{ rowId: 'error', category: 'error', tool: 'event', reasons: [] }]
+    const overview = buildHomeOverview(rows, triage, [])
+    expect(overview.attentionCount).toBe(2)
+    expect(overview.cards.map(card => card.bucket)).toEqual(['error', 'review', 'running'])
+    const html = renderToStaticMarkup(createElement(MobileHomeView, {
+      overview, isReadOnly: true, nowMs: 0
+    }))
+    expect(html).toContain('需要我处理')
+    expect(html.match(/<article class="mobile-decision"/g)).toHaveLength(2)
+    expect(html).not.toContain('确认验收')
+  })
+
+  it('generates valid QR matrices and SVG markup for pairing URLs', () => {
+    const payload = 'calcode://pair?url=https%3A%2F%2Fcalcode.example.com&code=A7K9P2&v=1'
+    const matrix = generateQrMatrix(payload)
+    expect(matrix.version).toBeGreaterThanOrEqual(2)
+    expect(matrix.size).toBe(17 + matrix.version * 4)
+    const svg = generateQrSvg(payload)
+    expect(svg).toContain('<svg ')
+    expect(svg).toContain('<path ')
+  })
+
+  it('enforces explicit API whitelist and blocks desktop-internal/secret channels', () => {
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.saveCalendarDrafts)).toBeNull()
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.getSettings)).toBeNull()
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.saveLlmProvider)).toBeNull()
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.pickTaskChatImages)).toBeNull()
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.revokeAllRemoteDevices)).toBeNull()
+
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.scheduleExistingTask)).toMatchObject({
+      scope: 'operate', idempotent: true, sensitive: false
+    })
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.rescheduleCalendarEvent)).toMatchObject({
+      scope: 'operate',
+      idempotent: true,
+      sensitive: false
+    })
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.completeSubtask)).toMatchObject({
+      scope: 'operate',
+      sensitive: true,
+      idempotent: true
+    })
+    expect(isRemoteScopeAllowed('read', 'read')).toBe(true)
+    expect(isRemoteScopeAllowed('read', 'operate')).toBe(false)
+    expect(isRemoteScopeAllowed('operate', 'operate')).toBe(true)
+  })
+
+  it('validates remote URLs and restricts HTTP strictly to loopback, RFC1918, and Tailscale CGNAT', () => {
+    expect(validateRemoteUrl('https://calcode.example.com/')).toEqual({
+      ok: true,
+      baseUrl: 'https://calcode.example.com',
+      isInsecureHttp: false
+    })
+    expect(validateRemoteUrl('http://127.0.0.1:18420')).toMatchObject({ ok: true, isInsecureHttp: true })
+    expect(validateRemoteUrl('http://192.168.1.20:18420')).toMatchObject({ ok: true, isInsecureHttp: true })
+    expect(validateRemoteUrl('http://100.88.12.5:18420')).toMatchObject({ ok: true, isInsecureHttp: true })
+    expect(validateRemoteUrl('http://calcode.example.com').ok).toBe(false)
+    expect(validateRemoteUrl('http://8.8.8.8:18420').ok).toBe(false)
+    expect(isTrustedPrivateHost('10.0.2.2')).toBe(true)
+    expect(isTrustedPrivateHost('172.32.0.1')).toBe(false)
+    expect(normalizePublicUrl('http://calcode.example.com')).toBe('')
+  })
+
+  it('reports invalid publicUrl error instead of silently wiping publicUrl in updateConfig', async () => {
+    const cache = createMemoryCache()
+    const service = new RemoteAccessService({
+      cache,
+      invokeChannel: () => ({ ok: true })
+    })
+    await service.updateConfig({ publicUrl: 'https://calcode.example.com' })
+    const afterInvalid = await service.updateConfig({ publicUrl: 'http://calcode.example.com' })
+    expect(afterInvalid.config.publicUrl).toBe('https://calcode.example.com')
+    expect(afterInvalid.lastError).toContain('HTTPS')
+  })
+
+  it('completes pairing with approval, enforces confirm/idempotency, SSE replay/resync, SSE rate-limit & revoke-all', async () => {
+    const cache = createMemoryCache()
+    let execCount = 0
+    const service = new RemoteAccessService({
+      cache,
+      hostName: 'Test-Mac',
+      platform: 'macos',
+      invokeChannel: async (ch) => {
+        if (ch === IPC_REQUESTS.createScheduledTask) {
+          execCount += 1
+          return { ok: true, n: execCount }
+        }
+        return { ok: true }
+      }
+    })
+
+    // Preflight OPTIONS from Android WebViewAssetLoader origin returns Private Network Access header
+    const preflight = await dispatchMockHttp(service, {
+      method: 'OPTIONS',
+      path: '/api/health',
+      headers: {
+        origin: 'https://appassets.androidplatform.net',
+        'access-control-request-method': 'GET',
+        'access-control-request-private-network': 'true'
+      }
+    })
+    expect(preflight.statusCode).toBe(204)
+    expect(preflight.headers['access-control-allow-origin']).toBe('https://appassets.androidplatform.net')
+    expect(preflight.headers['access-control-allow-private-network']).toBe('true')
+
+    const code = service.generatePairingCode({ scope: 'operate', ttlSeconds: 300 })
+    const reqRes = await dispatchMockHttp(service, {
+      method: 'POST',
+      path: '/api/pair/request',
+      body: { code: code.code, deviceName: 'Pixel 9', devicePlatform: 'android' }
+    })
+    expect(reqRes.statusCode).toBe(202)
+    const { requestId, pollSecret } = reqRes.json() as { requestId: string; pollSecret: string }
+
+    const approved = service.approvePairingRequest(requestId, 'operate')
+    expect(approved.ok).toBe(true)
+
+    const poll1 = await dispatchMockHttp(service, {
+      method: 'POST',
+      path: '/api/pair/poll',
+      body: { requestId, pollSecret }
+    })
+    expect(poll1.statusCode).toBe(200)
+    const token = String(poll1.json().token)
+    expect(token.startsWith('ccr_')).toBe(true)
+
+    // Second poll fails because plaintext token is wiped after single delivery
+    const poll2 = await dispatchMockHttp(service, {
+      method: 'POST',
+      path: '/api/pair/poll',
+      body: { requestId, pollSecret }
+    })
+    expect(poll2.statusCode).toBe(404)
+
+    // Sensitive channel without X-CalCode-Confirm returns 428
+    const unconfirmed = await dispatchMockHttp(service, {
+      method: 'POST',
+      path: `/api/rpc/${encodeURIComponent(IPC_REQUESTS.completeSubtask)}`,
+      headers: { authorization: `Bearer ${token}`, 'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION) },
+      body: { args: [{ eventId: 'ev-1' }] }
+    })
+    expect(unconfirmed.statusCode).toBe(428)
+
+    // Idempotency deduplication
+    const idem1 = await dispatchMockHttp(service, {
+      method: 'POST',
+      path: `/api/rpc/${encodeURIComponent(IPC_REQUESTS.createScheduledTask)}`,
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION),
+        'x-idempotency-key': 'idem-abc'
+      },
+      body: { args: [{ title: 'T1' }] }
+    })
+    const idem2 = await dispatchMockHttp(service, {
+      method: 'POST',
+      path: `/api/rpc/${encodeURIComponent(IPC_REQUESTS.createScheduledTask)}`,
+      headers: {
+        authorization: `Bearer ${token}`,
+        'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION),
+        'x-idempotency-key': 'idem-abc'
+      },
+      body: { args: [{ title: 'T1' }] }
+    })
+    expect(idem1.statusCode).toBe(200)
+    expect(idem2.headers['x-idempotent-replay']).toBe('1')
+    expect(execCount).toBe(1)
+
+    // SSE ticket + stream + revokeAllDevices instant push & disconnect
+    const ticketRes = await dispatchMockHttp(service, {
+      method: 'POST',
+      path: '/api/events/ticket',
+      headers: { authorization: `Bearer ${token}` }
+    })
+    const ticket = String(ticketRes.json().ticket)
+    const sse = openMockSse(service, `/api/events?ticket=${encodeURIComponent(ticket)}`)
+    expect(sse.statusCode).toBe(200)
+    expect(sse.headers['x-accel-buffering']).toBe('no')
+
+    service.broadcastEvent('onTriageUpdated', [])
+    expect(sse.text()).toContain('event: triage:updated')
+
+    const revoked = service.revokeAllDevices()
+    expect(revoked).toEqual({ ok: true, revokedCount: 1 })
+    expect(sse.text()).toContain('event: calcode:revoked')
+    expect(sse.res.writableEnded).toBe(true)
+
+    const afterRevoke = await dispatchMockHttp(service, {
+      method: 'GET',
+      path: '/api/auth/me',
+      headers: { authorization: `Bearer ${token}` }
+    })
+    expect(afterRevoke.statusCode).toBe(401)
+    expect(afterRevoke.json().code).toBe('DEVICE_REVOKED')
+
+    // SSE endpoint rate limiting (30/min per IP)
+    let rateLimited = false
+    for (let i = 0; i < 35; i++) {
+      const attempt = openMockSse(service, '/api/events', {}, '10.0.0.99')
+      if (attempt.statusCode === 429) {
+        rateLimited = true
+        break
+      }
+    }
+    expect(rateLimited).toBe(true)
+  })
+
+  it('atomically updates schedule, title, notes, and priority while preserving unrelated pendingOps', () => {
+    const db = new AppCacheDb(':memory:')
+    const now = Date.now()
+    db.saveLocalCalendarCache({
+      events: [
+        {
+          eventId: 'ev-1',
+          baseEventId: 'ev-1',
+          title: 'Original Title',
+          projectName: 'calcode',
+          calendarName: 'Work',
+          calendarType: 'local',
+          calendarColor: '#245BDB',
+          startAt: now + 3600_000,
+          endAt: now + 7200_000,
+          allDay: false,
+          notes: 'old notes',
+          isRecurring: false,
+          isReadOnly: false
+        },
+        {
+          eventId: 'ev-2',
+          baseEventId: 'ev-2',
+          title: 'Unrelated',
+          projectName: 'calcode',
+          calendarName: 'Work',
+          calendarType: 'local',
+          calendarColor: '#245BDB',
+          startAt: now + 10800_000,
+          endAt: now + 14400_000,
+          allDay: false,
+          notes: '',
+          isRecurring: false,
+          isReadOnly: false
+        }
+      ],
+      pendingOps: [
+        {
+          kind: 'update',
+          eventId: 'ev-2',
+          input: {
+            eventId: 'ev-2',
+            baseEventId: 'ev-2',
+            title: 'Unrelated Edited',
+            startAt: now + 10800_000,
+            endAt: now + 14400_000,
+            allDay: false,
+            notes: 'preserve me',
+            calendarName: 'Work'
+          }
+        }
+      ],
+      calendars: [{ name: 'Work', color: '#245BDB', allowsModifications: true, type: 'local' }],
+      defaultCalendarName: 'Work',
+      updatedAt: now
+    })
+
+    const res = rescheduleCalendarEventAtomic(db, {
+      eventId: 'ev-1',
+      startAt: now + 5400_000,
+      endAt: now + 9000_000,
+      title: 'Updated Title',
+      notes: 'updated notes',
+      priority: 'P0'
+    })
+    expect(res.ok).toBe(true)
+    expect(res.event?.title).toBe('Updated Title')
+    expect(res.event?.notes).toBe('updated notes')
+    const ops = db.getLocalCalendarCache().pendingOps
+    expect(ops).toHaveLength(2)
+    expect(ops.some((op) => op.kind === 'update' && op.eventId === 'ev-2')).toBe(true)
+
+    // Also verify rescheduling a local pending-create task (only in pendingOps, not in base cache.events)
+    const createdLocal = db.createLocalCalendarEvent({
+      title: 'Local Scheduled Task',
+      projectName: 'calcode',
+      startAt: now + 3600_000,
+      endAt: now + 7200_000,
+      allDay: false,
+      notes: 'initial',
+      calendarName: 'Work'
+    })
+    const localRes = rescheduleCalendarEventAtomic(db, {
+      eventId: createdLocal.eventId,
+      startAt: now + 10_800_000,
+      endAt: now + 14_400_000,
+      title: 'Local Task Moved',
+      notes: 'moved'
+    })
+    expect(localRes.ok).toBe(true)
+    const freshCache = db.getLocalCalendarCache()
+    const effectiveAfter = applyPendingOpsToEvents(
+      freshCache.events,
+      freshCache.pendingOps,
+      freshCache.calendars,
+      freshCache.defaultCalendarName
+    )
+    const moved = effectiveAfter.find((e) => e.eventId === createdLocal.eventId)
+    expect(moved).toMatchObject({
+      title: 'Local Task Moved',
+      notes: 'moved',
+      startAt: now + 10_800_000,
+      endAt: now + 14_400_000
+    })
+    db.close()
+  })
+
+  it('registers remote IPC handlers cleanly including revokeAllRemoteDevices', async () => {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>()
+    registerRemoteAccessIpc({
+      deps: { remoteAccessService: undefined } as unknown as Parameters<typeof registerRemoteAccessIpc>[0]['deps'],
+      handle: ((method: string, fn: (...args: unknown[]) => unknown) => {
+        handlers.set(method, fn)
+      }) as Parameters<typeof registerRemoteAccessIpc>[0]['handle']
+    })
+    expect(handlers.has('revokeAllRemoteDevices')).toBe(true)
+    expect(handlers.get('revokeAllRemoteDevices')?.()).toEqual({ ok: false, revokedCount: 0 })
+  })
+
+  it('handles broken Node localStorage stub safely and renders Onboarding, Profile, Home, Calendar, Gantt, Chat', async () => {
+    // Regression: Node 25 exposes a global localStorage object without .getItem when --localstorage-file is invalid
+    vi.stubGlobal('localStorage', {} as Storage)
+    expect(getSavedThemeMode()).toBe('system')
+
+    const storage = createMemoryStorage()
+    const controller = new RemoteClientController({
+      storage,
+      secureStorage: storage,
+      fetchImpl: (async () => new Response('{}', { status: 200 })) as unknown as typeof fetch
+    })
+
+    // Onboarding renders manual 6-char flow & private-HTTP warning only for private HTTP
+    const httpOnboarding = renderToStaticMarkup(
+      createElement(MobileOnboardingView, {
+        controller,
+        initialUrl: 'http://192.168.1.5:18420',
+        initialCode: 'A7K9P2'
+      })
+    )
+    expect(httpOnboarding).toContain('未启用 HTTPS')
+    expect(httpOnboarding).toContain('A7K9P2')
+    expect(httpOnboarding.toLowerCase()).toContain('autocomplete="one-time-code"')
+    expect(httpOnboarding).toContain('设备名称与备注')
+    expect(httpOnboarding).not.toContain('扫码配对')
+
+    // Profile renders protocol_mismatch badge distinctly (not "电脑离线")
+    const mismatchProfile = renderToStaticMarkup(
+      createElement(MobileProfileView, {
+        controller,
+        snapshot: {
+          status: 'protocol_mismatch',
+          activeHost: {
+            id: 'h1',
+            label: 'Mac',
+            baseUrl: 'https://calcode.example.com',
+            deviceId: 'd1',
+            token: 't1',
+            scope: 'operate',
+            hostName: 'Mac',
+            platform: 'macos',
+            createdAt: 1,
+            lastConnectedAt: 1
+          },
+          hosts: [],
+          identity: null,
+          lastSyncAt: 1,
+          lastEventSeq: 1,
+          lastError: 'mismatch',
+          reconnectAttempt: 0,
+          networkOnline: true,
+          isInsecureHttp: false
+        },
+        onOpenPairFlow: () => {},
+        onToast: () => {}
+      })
+    )
+    expect(mismatchProfile).toContain('协议不兼容')
+    expect(mismatchProfile).not.toContain('>电脑离线<')
+
+    // MobileChatView shows read-only notice and uses mobile-chat-surface (no hardcoded bg-white)
+    vi.stubGlobal('window', {
+      innerWidth: 390,
+      innerHeight: 844,
+      __calcodeBridgeMode: 'android-remote',
+      api: controller.api
+    })
+    const readOnlyChatHtml = renderToStaticMarkup(
+      createElement(MobileChatView, {
+        rows: [],
+        triageItems: [],
+        attachedRows: [],
+        attachedEvents: [],
+        isReadOnly: true,
+        selectedSessionRowId: null,
+        onSelectSessionRowId: () => {},
+        onToggleAttachRow: () => {},
+        onRemoveAttachedRow: () => {},
+        onRemoveAttachedEvent: () => {},
+        onClearChatAttachments: () => {},
+        windowStart: 0,
+        windowEnd: 1000,
+        nowMs: 500,
+        onSelectRowById: () => {},
+        onOpenCalendarDate: () => {},
+        onRefreshTriage: () => {},
+        onBoardChanged: () => {},
+        onCalendarMutated: () => {},
+        onSummaryUpdated: () => {},
+        onToast: () => {}
+      })
+    )
+    expect(readOnlyChatHtml).toContain('mobile-chat-surface')
+    expect(readOnlyChatHtml).toContain('当前设备为只读权限')
+
+    // MobileGanttView shows off-window indicator instead of clamping out-of-range tasks to day 0
+    const nowMs = Date.UTC(2026, 11, 28, 12, 0, 0)
+    const farFutureRow = {
+      rowId: 'r-future',
+      taskKey: 'k-future',
+      taskTitle: 'Far Future Task',
+      projectName: 'calcode',
+      status: 'unlinked',
+      tool: null,
+      sessionId: null,
+      turns: [],
+      plannedBlocks: [
+        {
+          eventId: 'ev-future',
+          title: 'Far Future Task',
+          startAt: nowMs + 90 * 86_400_000,
+          endAt: nowMs + 91 * 86_400_000,
+          allDay: false
+        }
+      ]
+    } as unknown as GanttRow
+
+    const ganttHtml = renderToStaticMarkup(
+      createElement(MobileGanttView, {
+        rows: [farFutureRow],
+        nowMs,
+        onSelectRow: () => {}
+      })
+    )
+    expect(ganttHtml).toContain('排期在当前窗口之后')
+    expect(ganttHtml).toContain('data-mobile-gantt-scale="week" aria-pressed="true"')
+
+    // MobileHomeView & MobileCalendarView & MobileAppShell SSR smoke
+    const homeHtml = renderToStaticMarkup(
+      createElement(MobileHomeView, {
+        overview: buildHomeOverview([], [], []),
+        isLoading: false,
+        isReadOnly: false,
+        nowMs,
+        onOpenSession: () => {},
+        onOpenTaskDetail: () => {},
+        onQuickReplyTriage: async () => {},
+        onRetryTask: async () => {},
+        onStopTask: async () => {},
+        onAcceptTask: async () => {}
+      })
+    )
+    expect(homeHtml).toContain('当前没有待处理的阻塞任务')
+
+    const dayStart = new Date(2026, 11, 28, 0, 0, 0).getTime()
+    const overlapping = layoutParallelDayEvents(dayStart, [
+      {
+        eventId: 'a',
+        baseEventId: 'a',
+        title: 'A',
+        projectName: null,
+        calendarName: 'Work',
+        calendarType: 'local',
+        startAt: dayStart + 10 * 3600_000,
+        endAt: dayStart + 11 * 3600_000,
+        allDay: false,
+        notes: '',
+        isRecurring: false,
+        isReadOnly: false
+      },
+      {
+        eventId: 'b',
+        baseEventId: 'b',
+        title: 'B',
+        projectName: null,
+        calendarName: 'Work',
+        calendarType: 'local',
+        startAt: dayStart + 10.5 * 3600_000,
+        endAt: dayStart + 12 * 3600_000,
+        allDay: false,
+        notes: '',
+        isRecurring: false,
+        isReadOnly: false
+      }
+    ])
+    expect(overlapping.map((o) => o.colCount)).toEqual([2, 2])
+    expect(new Set(overlapping.map((o) => o.col)).size).toBe(2)
+
+    const range = computeCalendarFetchRange(dayStart, 'month')
+    expect(range.endAt - range.startAt).toBe(42 * 86_400_000)
+
+    const calHtml = renderToStaticMarkup(
+      createElement(MobileCalendarView, {
+        events: [],
+        automations: [],
+        rows: [],
+        nowMs,
+        isReadOnly: false,
+        onSelectEvent: () => {},
+        onCreateAtSlot: () => {},
+        onRescheduleEvent: async () => {}
+      })
+    )
+    expect(calHtml).toContain('data-mobile-calendar-mode="day" aria-pressed="true"')
+    expect(calHtml).toContain('data-mobile-calendar-mode="3day" aria-pressed="false"')
+
+    const merged = mergeCalendarRanges([{ start: 0, end: 10 }], { start: 20, end: 30 })
+    expect(merged).toEqual([
+      { start: 0, end: 10 },
+      { start: 20, end: 30 }
+    ])
+    expect(isCalendarRangeCovered(merged, 2, 8)).toBe(true)
+    expect(isCalendarRangeCovered(merged, 8, 22)).toBe(false)
+
+    // Saved hosts filters out invalid public HTTP entries
+    const seeded = createMemoryStorage()
+    seeded.setItem(
+      REMOTE_HOSTS_STORAGE_KEY,
+      JSON.stringify([
+        { id: 'ok-https', baseUrl: 'https://calcode.example.com', token: 't1' },
+        { id: 'bad-http', baseUrl: 'http://calcode.example.com', token: 't2' },
+        { id: 'ok-lan', baseUrl: 'http://192.168.1.5:18420', token: 't3' }
+      ])
+    )
+    expect(loadSavedHosts(seeded).map((h) => h.id)).toEqual(['ok-https', 'ok-lan'])
+
+    expect(parsePairingPayload('calcode://pair?url=https%3A%2F%2Fcalcode.example.com&code=A7K9P2&v=1')).toEqual({
+      url: 'https://calcode.example.com',
+      code: 'A7K9P2',
+      protocolVersion: 1
+    })
+
+    // Probe rejects public HTTP before hitting network
+    const probeRes = await probeRemoteHost('http://calcode.example.com')
+    expect(probeRes.ok).toBe(false)
+
+    // Platform detection & remote renderer image picker mode
+    expect(classifyViewport(390)).toBe('mobile')
+    expect(getPlatformCapabilities('android', 'android-remote').localCliAgents).toBe(false)
+    expect(detectRendererPlatform({ userAgent: 'Android', hasElectronApi: false }).runtimeMode).toBe(
+      'android-remote'
+    )
+
+    expect(isRemoteRendererMode()).toBe(true)
+    expect(await pickBrowserImageFiles(undefined)).toEqual([])
+
+    // Deep-link subscription via controller
+    await controller.addOrSelectHost({
+      baseUrl: 'https://calcode.example.com',
+      deviceId: 'd1',
+      token: 't1',
+      identity: makeIdentity()
+    })
+    const receivedLinks: string[] = []
+    controller.onDeepLink((u) => receivedLinks.push(u))
+    const shellHtml = renderToStaticMarkup(createElement(MobileAppShell, { controllerOverride: controller }))
+    expect(shellHtml).toContain('data-mobile-shell')
+
+    controller.dispose()
+  })
+
+  it('keeps desktop Electron CSP strict and injects mobile CSP/meta only in Android staged index.html', () => {
+    const desktopHtml = readFileSync(resolve(process.cwd(), 'src/renderer/index.html'), 'utf8')
+    expect(desktopHtml).toContain("connect-src 'self' ws://localhost:* http://localhost:*")
+    expect(desktopHtml).not.toContain('connect-src \'self\' https: http:')
+
+    const androidHtml = buildAndroidMod.patchAndroidIndexHtml(desktopHtml)
+    expect(androidHtml).toContain('viewport-fit=cover')
+    expect(androidHtml).toContain("connect-src 'self' https: http: ws://localhost:* http://localhost:*")
+
+    // Downlevel Tailwind v4 CSS for older Android WebViews (Chrome < 99 lacks @layer, < 104 lacks translate, < 111 lacks oklch)
+    const sampleTw4 = `
+      @layer theme, base, utilities;
+      @layer base { button { background: transparent; } }
+      @layer utilities {
+        .card { color: oklch(62% 0.2 260); & > span { display: flex; } }
+        .sheet { max-height: 88dvh; }
+        .-translate-y-1\\/2 { --tw-translate-y: -50%; translate: var(--tw-translate-x) var(--tw-translate-y); }
+      }
+    `
+    const downleveled = buildAndroidMod.downlevelAndroidCss(sampleTw4, 'test.css')
+    expect(downleveled).not.toContain('@layer')
+    expect(downleveled).not.toContain('oklch(')
+    expect(downleveled).not.toContain('dvh')
+    expect(downleveled).toContain('max-height:88vh')
+    expect(downleveled).toMatch(/transform:translate\(var\(--tw-translate-x,\s*0\),\s*var\(--tw-translate-y,\s*0\)\)/)
+    expect(downleveled).toContain('.card>span')
+  })
+
+  it('ships complete Android native shell assets (Deep Link, RECORD_AUDIO permission, Edge-to-Edge Insets, ProGuard, Gradle wrapper)', () => {
+    const root = process.cwd()
+    const mainActivity = readFileSync(
+      resolve(root, 'android/app/src/main/java/com/calcode/android/MainActivity.kt'),
+      'utf8'
+    )
+    const bridge = readFileSync(
+      resolve(root, 'android/app/src/main/java/com/calcode/android/CalCodeBridge.kt'),
+      'utf8'
+    )
+    const manifest = readFileSync(resolve(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8')
+
+    expect(manifest).toContain('android:launchMode="singleTop"')
+    expect(manifest).toContain('android:icon="@mipmap/ic_launcher"')
+    expect(mainActivity).toContain('override fun onNewIntent')
+    expect(mainActivity).toContain('android:deep-link')
+    expect(mainActivity).toContain('ViewCompat.setOnApplyWindowInsetsListener')
+    expect(mainActivity).toContain('Manifest.permission.RECORD_AUDIO')
+    expect(mainActivity).toContain('scheme == "http" || scheme == "ws"')
+    expect(bridge).toContain('requestAudioPermission')
+    expect(bridge).toContain('isSecureStorageEncrypted')
+    expect(existsSync(resolve(root, 'android/app/proguard-rules.pro'))).toBe(true)
+    expect(existsSync(resolve(root, 'android/gradle/wrapper/gradle-wrapper.properties'))).toBe(true)
+    expect(existsSync(resolve(root, 'android/app/src/main/res/mipmap-xxxhdpi/ic_launcher.png'))).toBe(true)
+    expect(existsSync(resolve(root, 'android/capacitor.config.json'))).toBe(false)
+    expect(existsSync(resolve(root, '.github/workflows/android-apk.yml'))).toBe(true)
+  })
+})

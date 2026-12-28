@@ -38,6 +38,7 @@ import { redactSecrets } from './services/secret-redaction'
 import { MemoryStore } from './services/memory-store'
 import { buildMainChatNotification, ReplyNotifier } from './services/notification-service'
 import { createGitWorktree } from './services/project-git-service'
+import { RemoteAccessService } from './services/remote-access-service'
 import { SessionChatService } from './services/session-chat-service'
 import { SpeechService } from './services/speech-service'
 import { TaskChatService } from './services/task-chat-service'
@@ -278,7 +279,8 @@ app.whenReady().then(async () => {
   )
   const { recoveredRunningSessions } = cache.recoverInterruptedAutomations({ keepEventIds })
   const secretKeyPath = join(app.getPath('userData'), '.local-secret.key')
-  const settingsStore = new SettingsStore(cache, createLocalKeySafeStorage(secretKeyPath))
+  const localSafeStorage = createLocalKeySafeStorage(secretKeyPath)
+  const settingsStore = new SettingsStore(cache, localSafeStorage)
   settingsStore.initializeOnboarding(newProfile)
   let mainWindow: BrowserWindow | null = null
   let quitting = false
@@ -319,11 +321,15 @@ app.whenReady().then(async () => {
     notification.show()
   }
 
+  let remoteAccessServiceRef: RemoteAccessService | undefined
+
   function send<K extends keyof typeof IPC_EVENTS>(
     name: K,
     ...args: IpcEventArgs<K>
   ) {
-    if (quitting || !mainWindow || mainWindow.isDestroyed()) return
+    if (quitting) return
+    remoteAccessServiceRef?.broadcastEvent(name, args)
+    if (!mainWindow || mainWindow.isDestroyed()) return
     const target = mainWindow.webContents
     if (isAllowedRendererNavigation(target.getURL())) target.send(IPC_EVENTS[name], ...args)
   }
@@ -736,6 +742,32 @@ app.whenReady().then(async () => {
   if (isDesktopAppInstalled('antigravity')) {
     provisionProjectAntigravitySidecars(cache.listProjects())
   }
+  const registeredIpcHandlers = new Map<string, (...args: unknown[]) => unknown>()
+  const remoteAccessService = new RemoteAccessService({
+    cache,
+    safeStorage: localSafeStorage,
+    appVersion: app.getVersion(),
+    invokeChannel: async (channel, args) => {
+      const handler = registeredIpcHandlers.get(channel)
+      if (!handler) throw new Error(`Channel not registered: ${channel}`)
+      return handler(...args)
+    },
+    onStatusChanged: (status) => {
+      if (quitting || !mainWindow || mainWindow.isDestroyed()) return
+      const target = mainWindow.webContents
+      if (isAllowedRendererNavigation(target.getURL())) {
+        target.send(IPC_EVENTS.onRemoteAccessUpdated, status)
+      }
+    },
+    onPairingRequested: (request) => {
+      sendNotification({
+        title: t('收到新的远程配对请求'),
+        body: t('{0} ({1}) 请求连接当前电脑，请在“设置 → 远程访问”中确认。', request.deviceName, request.remoteIp)
+      })
+    }
+  })
+  remoteAccessServiceRef = remoteAccessService
+
   const unregisterIpc = registerIpcHandlers({
     systemLanguage,
     isTrustedSender: ({ sender, senderFrame }) =>
@@ -756,6 +788,10 @@ app.whenReady().then(async () => {
     triageQueueService,
     speechService,
     attachmentStore: chatAttachmentStore,
+    remoteAccessService,
+    onHandlerRegistered: (channel, handler) => {
+      registeredIpcHandlers.set(channel, handler)
+    },
     onBoardChanged: () => {
       void orchestrator
         .refreshActiveWindow()
@@ -800,6 +836,7 @@ app.whenReady().then(async () => {
   app.once('before-quit', () => {
     quitting = true
     unregisterIpc()
+    void remoteAccessService.stop()
     streams.stop()
     watcher.stop()
     calendarSessionScheduler.stop()
@@ -814,6 +851,7 @@ app.whenReady().then(async () => {
   })
 
   watcher.start()
+  void remoteAccessService.startIfEnabled()
   calendarSessionScheduler.reattachActiveRuns()
   sessionChatService.reattachActiveRuns()
   calendarSessionScheduler.start()

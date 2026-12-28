@@ -1,0 +1,71 @@
+// @vitest-environment happy-dom
+import type { HTMLButtonElement, Window } from 'happy-dom'
+import { readFileSync } from 'node:fs'
+import { afterAll, beforeAll, expect, it } from 'vitest'
+
+declare const window: Window
+const { document } = window
+const style = document.createElement('style')
+beforeAll(() => {
+  // The mobile import precedes the shared desktop Markdown rules in index.css.
+  style.textContent = ['components/mobile/mobile-workspace.css', 'index.css']
+    .map((file) => readFileSync('src/renderer/src/' + file, 'utf8').replace(/^@import.*$/gm, ''))
+    .join('\n')
+  document.head.append(style)
+  document.documentElement.dataset.theme = 'dark'
+})
+afterAll(() => {
+  style.remove()
+  document.body.replaceChildren()
+  delete document.documentElement.dataset.theme
+})
+
+function luminance(hex: string) {
+  expect(hex).toMatch(/^#[\da-f]{6}$/i)
+  const [r, g, b] = [1, 3, 5].map((start) => {
+    const channel = parseInt(hex.slice(start, start + 2), 16) / 255
+    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4
+  })
+  return r * 0.2126 + g * 0.7152 + b * 0.0722
+}
+
+function checkText(selector: string, surface = selector) {
+  const fg = window.getComputedStyle(document.querySelector(selector)!).color
+  const bg = window.getComputedStyle(document.querySelector(surface)!).backgroundColor
+  expect((luminance(fg) + 0.05) / (luminance(bg) + 0.05), selector).toBeGreaterThanOrEqual(4.5)
+}
+
+it.each(['main', 'task'])('keeps %s chat prose, headings and tables readable in dark mode', (kind) => {
+  document.body.innerHTML = `
+    <div class="mobile-root" data-mobile-shell>
+      <div class="mobile-chat-surface"><div class="chat-viewport"><div class="chat-response">
+        <div class="${kind === 'task' ? 'markdown-body' : ''}">
+          <div class="chat-markdown">
+            <h2>Title</h2><p>Message</p>
+            <table><thead><tr><th>Time</th></tr></thead><tbody><tr><td>12:00</td></tr></tbody></table>
+          </div>
+        </div>
+      </div></div></div>
+    </div>`
+  checkText('h2', '.chat-response')
+  checkText('p', '.chat-response')
+  checkText('th')
+  checkText('td')
+})
+
+it('keeps sheet actions and the selected task view readable', () => {
+  document.body.innerHTML = `
+    <div class="mobile-root" data-mobile-shell>
+      <div class="mobile-sheet">
+        <div class="mw detail-jump"><div class="views"><button aria-pressed="true">List</button></div></div>
+        <div class="sheet-actions"><button disabled class="solid">Save</button></div>
+      </div>
+    </div>`
+  checkText('.views button')
+  checkText('.solid')
+  const save = document.querySelector<HTMLButtonElement>('.solid')!
+  const disabledFill = window.getComputedStyle(save).backgroundColor
+  save.disabled = false
+  expect(window.getComputedStyle(save).backgroundColor).not.toBe(disabledFill)
+  checkText('.solid')
+})

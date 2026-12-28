@@ -10,6 +10,69 @@ import { isImageFileCandidate, MAX_STAGED_IMAGES } from './TaskChatComposer'
 
 const MAX_CLIENT_IMAGE_BYTES = 10 * 1024 * 1024
 
+export function isRemoteRendererMode(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.__calcodeBridgeMode)
+}
+
+export function pickBrowserImageFiles(doc?: Document): Promise<File[]> {
+  const targetDoc = doc ?? (typeof document !== 'undefined' ? document : undefined)
+  if (!targetDoc) return Promise.resolve([])
+
+  return new Promise<File[]>((resolve) => {
+    const input = targetDoc.createElement('input')
+    input.type = 'file'
+    input.accept = 'image/*'
+    input.multiple = true
+    if (input.style) {
+      input.style.display = 'none'
+    }
+
+    let settled = false
+    let focusTimer: ReturnType<typeof setTimeout> | null = null
+    const win = targetDoc.defaultView ?? (typeof window !== 'undefined' ? window : undefined)
+
+    const cleanup = () => {
+      if (focusTimer !== null) {
+        clearTimeout(focusTimer)
+        focusTimer = null
+      }
+      input.removeEventListener('change', onChange)
+      input.removeEventListener('cancel', onCancel)
+      win?.removeEventListener?.('focus', onWindowFocus)
+      if (typeof input.remove === 'function') {
+        input.remove()
+      } else {
+        input.parentNode?.removeChild?.(input)
+      }
+    }
+
+    const finish = (files: File[]) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(files)
+    }
+
+    const onChange = () => finish(Array.from(input.files ?? []))
+    const onCancel = () => finish([])
+    const onWindowFocus = () => {
+      if (focusTimer !== null) clearTimeout(focusTimer)
+      focusTimer = setTimeout(() => finish(Array.from(input.files ?? [])), 400)
+    }
+
+    input.addEventListener('change', onChange)
+    input.addEventListener('cancel', onCancel)
+    win?.addEventListener?.('focus', onWindowFocus)
+    targetDoc.body?.appendChild?.(input)
+
+    try {
+      input.click()
+    } catch {
+      finish([])
+    }
+  })
+}
+
 export async function fileToBase64(file: File): Promise<string> {
   const bytes = new Uint8Array(await file.arrayBuffer())
   const chunkSize = 0x8000
@@ -131,21 +194,6 @@ export function useTaskChatImages({
     }
   }, [cleanupUnreferencedDraftImages, notifyImageError, setStagedImagesForThread])
 
-  const handlePickImages = useCallback(async () => {
-    const targetKey = MAIN_QUEUE_KEY
-    const existingCount = stagedImagesByThreadRef.current[targetKey]?.length ?? 0
-    if (existingCount >= MAX_STAGED_IMAGES) {
-      notifyImageError(t('单条消息最多附带 {0} 张图片', MAX_STAGED_IMAGES))
-      return
-    }
-    try {
-      const res = await window.api.pickTaskChatImages?.()
-      if (res) appendStagedImages(targetKey, res)
-    } catch (err) {
-      notifyImageError(err instanceof Error ? err.message : String(err))
-    }
-  }, [appendStagedImages, notifyImageError])
-
   const ingestImageFiles = useCallback(async (
     files: File[],
     targetKey: string,
@@ -204,6 +252,28 @@ export function useTaskChatImages({
     }
   }, [appendStagedImages, notifyImageError])
 
+  const handlePickImages = useCallback(async () => {
+    const targetKey = MAIN_QUEUE_KEY
+    const existingCount = stagedImagesByThreadRef.current[targetKey]?.length ?? 0
+    if (existingCount >= MAX_STAGED_IMAGES) {
+      notifyImageError(t('单条消息最多附带 {0} 张图片', MAX_STAGED_IMAGES))
+      return
+    }
+    try {
+      if (isRemoteRendererMode()) {
+        const files = await pickBrowserImageFiles()
+        if (files.length > 0) {
+          await ingestImageFiles(files, targetKey)
+        }
+        return
+      }
+      const res = await window.api.pickTaskChatImages?.()
+      if (res) appendStagedImages(targetKey, res)
+    } catch (err) {
+      notifyImageError(err instanceof Error ? err.message : String(err))
+    }
+  }, [appendStagedImages, ingestImageFiles, notifyImageError])
+
   const handleRemoveStagedImage = useCallback((storageName: string) => {
     const key = MAIN_QUEUE_KEY
     const existing = stagedImagesByThreadRef.current[key] ?? []
@@ -218,6 +288,13 @@ export function useTaskChatImages({
     targetKey: string,
     hadNonImageFiles: boolean
   ): Promise<boolean> => {
+    if (isRemoteRendererMode()) {
+      if (hadNonImageFiles) {
+        notifyImageError(t('仅支持添加图片文件（PNG / JPEG / WebP / GIF）'))
+        return true
+      }
+      return false
+    }
     try {
       const res = await window.api.readClipboardTaskChatImages?.()
       if (!res) {

@@ -39,7 +39,8 @@ export function initSchema(
         start_at INTEGER NOT NULL,
         end_at INTEGER NOT NULL,
         calendar_name TEXT NOT NULL,
-        removed INTEGER NOT NULL DEFAULT 0
+        removed INTEGER NOT NULL DEFAULT 0,
+        explicit_task INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE INDEX IF NOT EXISTS idx_planned_blocks_task_key
@@ -433,6 +434,10 @@ export function initSchema(
   const blocks = db.prepare('PRAGMA table_info(task_planned_blocks)').all()
   if (!blocks.some((c) => c.name === 'removed')) {
     db.exec('ALTER TABLE task_planned_blocks ADD COLUMN removed INTEGER NOT NULL DEFAULT 0')
+  }
+
+  if (!blocks.some((c) => c.name === 'explicit_task')) {
+    db.exec('ALTER TABLE task_planned_blocks ADD COLUMN explicit_task INTEGER NOT NULL DEFAULT 0')
   }
 
   const bindings = db.prepare('PRAGMA table_info(task_session_bindings)').all()

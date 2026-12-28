@@ -1,6 +1,6 @@
 import { t } from '../../shared/i18n'
 import { sessionKey, TOOL_ORDER } from '../../shared/agents'
-import { isSubtaskClosed, overlapsRange, resolveReopenedRunState, singlePlannedBlock } from '../../shared/calendar-events'
+import { BACKLOG_PREFIX, isSubtaskClosed, overlapsRange, resolveReopenedRunState, singlePlannedBlock } from '../../shared/calendar-events'
 import { evaluateTaskDependencies } from '../../shared/task-dependencies'
 import type {
   AppSettings,
@@ -386,7 +386,7 @@ export class BoardOrchestrator {
   private async buildBoardSnapshot(
     window: BoardWindow,
     nowMs: number,
-    options?: { includeCompletionsInWindow?: boolean }
+    options?: { includeCompletionsInWindow?: boolean; includeBacklog?: boolean }
   ): Promise<BoardUpdate> {
     const { start: windowStart, end: windowEnd } = window
     const includeCompletions = Boolean(options?.includeCompletionsInWindow)
@@ -489,7 +489,8 @@ export class BoardOrchestrator {
     )
 
     for (const { task, matches } of matchResults) {
-      let includeTask = taskOverlapsWindow(task, windowStart, windowEnd)
+      let includeTask = taskOverlapsWindow(task, windowStart, windowEnd) ||
+        Boolean(options?.includeBacklog && !task.plannedBlocks.length && task.taskKey.startsWith(BACKLOG_PREFIX))
       if (!includeTask && matches.length === 0 && includeCompletions) {
         if (inWindow(completedAt(task.taskKey, null, null))) {
           includeTask = true
@@ -746,6 +747,10 @@ export class BoardOrchestrator {
 
   async getBoard(windowStart: number, windowEnd: number): Promise<BoardSnapshot> {
     return this.buildBoardSnapshot(this.selectWindow(windowStart, windowEnd), this.now())
+  }
+
+  async getBackgroundBoard(start: number, end: number): Promise<BoardSnapshot> {
+    return this.buildBoardSnapshot({ start, end }, this.now(), { includeBacklog: true })
   }
 
   /** Analytics and chat queries must not change the foreground watch list. */

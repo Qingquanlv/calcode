@@ -671,13 +671,13 @@ export class CalendarCacheRepository {
         : existing
           ? (existing.preRunPrompt ?? null)
           : ((boundListener ? boundListener.preRunPrompt : project?.preRunPrompt) ?? null)
-    const nextDeliveryMode: ProjectDeliveryMode =
+    const nextDeliveryMode: ProjectDeliveryMode | null =
       input.deliveryMode !== undefined
         ? isProjectDeliveryMode(input.deliveryMode)
           ? input.deliveryMode
           : 'local_only'
-        : existing?.deliveryMode
-          ? existing.deliveryMode
+        : existing
+          ? (existing.deliveryMode ?? null)
           : (boundListener?.deliveryMode ?? project?.deliveryMode ?? 'local_only')
     const nextAllowEarlyStart =
       input.allowEarlyStart !== undefined
@@ -1352,7 +1352,7 @@ export class CalendarCacheRepository {
   }
 
   /** Creates a calendar event in the local SQLite pending queue (synced to macOS Calendar manually). */
-  createLocalCalendarEvent(input: CreateCalendarEventInput): CalendarEventItem {
+  createLocalCalendarEvent(input: CreateCalendarEventInput, existingTaskKey?: string): CalendarEventItem {
     const local = this.getLocalCalendarCache()
     const tempId = `local-${Date.now()}-${randomUUID().slice(0, 8)}`
     const cleanProj = input.projectName?.trim()
@@ -1366,11 +1366,21 @@ export class CalendarCacheRepository {
       notes: input.notes ?? '',
       calendarName: input.calendarName || undefined
     }
-    const events = this.savePendingOps(local, [
-      ...local.pendingOps,
-      { kind: 'create', tempId, input: normalizedInput }
-    ])
-    return events.find((ev) => ev.eventId === tempId)!
+    return this.deps.runInTransaction(() => {
+      if (existingTaskKey) {
+        // Seed the durable key before indexing the draft. An explicit task remains a
+        // task even without a project prefix, including after EventKit replaces tempId.
+        this.db.prepare(`
+          INSERT INTO task_planned_blocks (event_id, task_key, start_at, end_at, calendar_name, explicit_task)
+          VALUES (?, ?, ?, ?, ?, 1)
+        `).run(tempId, existingTaskKey, input.startAt, input.endAt, input.calendarName ?? '')
+      }
+      const events = this.savePendingOps(local, [
+        ...local.pendingOps,
+        { kind: 'create', tempId, input: normalizedInput }
+      ])
+      return events.find((ev) => ev.eventId === tempId)!
+    })
   }
 
   /** Updates a calendar event in the local SQLite cache / pending queue. */
@@ -1541,7 +1551,7 @@ export class CalendarCacheRepository {
   private indexCalendarEvents(events: CalendarEventItem[], removed: Set<string>): void {
     const now = Date.now()
     const tasks: CalendarTask[] = []
-    const findKey = this.db.prepare('SELECT task_key FROM task_planned_blocks WHERE event_id = ?')
+    const findKey = this.db.prepare('SELECT task_key, explicit_task FROM task_planned_blocks WHERE event_id = ?')
     const project = this.db.prepare(`
       SELECT a.project_id, COALESCE(p.name, a.project_name) AS name, a.tag_id, a.agent_tool, a.created_session_id
       FROM calendar_event_automation a LEFT JOIN projects p ON p.id = a.project_id WHERE a.event_id = ?
@@ -1550,14 +1560,15 @@ export class CalendarCacheRepository {
       const auto = project.get(event.eventId)
       const projectName = (auto?.project_id && auto.name) || event.projectName || auto?.name || ''
       // A display placeholder must never become a project name or a matching key.
-      const linked = auto?.tag_id || auto?.agent_tool || auto?.created_session_id
+      const previous = findKey.get(event.eventId)
+      const linked = previous?.explicit_task || auto?.tag_id || auto?.agent_tool || auto?.created_session_id
       if ((!projectName && !linked) || !event.title.trim()) {
         removed.add(event.eventId)
         continue
       }
       const { eventId, calendarName, startAt, endAt } = event
       tasks.push({
-        taskKey: String(findKey.get(eventId)?.task_key ?? randomUUID()),
+        taskKey: String(previous?.task_key ?? randomUUID()),
         projectName: String(projectName),
         taskTitle: event.title,
         updatedAt: now,

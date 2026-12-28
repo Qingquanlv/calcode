@@ -758,7 +758,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
         onDragOver={handleComposerDragOver}
         onDragLeave={handleComposerDragLeave}
         onDrop={handleComposerDrop}
-        className={`@container relative border rounded-xl px-3 pt-2.5 pb-2 transition-colors ${
+        className={`chat-composer-box @container relative border rounded-xl px-3 pt-2.5 pb-2 transition-colors ${
           isDraggingOver
             ? 'border-dashed border-[#3370FF] bg-[#F5F8FF]'
             : 'border-[#DEE0E3] focus-within:border-[#3370FF] bg-white'

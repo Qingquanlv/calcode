@@ -1,7 +1,13 @@
 import { t } from '../../shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { calendarDeleteIds, checkSeriesDeletes, pendingEventId } from '../../shared/calendar-cache'
-import type { CalendarEventItem, PendingCalendarOp } from '../../shared/types'
+import {
+  isTaskPriority,
+  type CalendarEventItem,
+  type PendingCalendarOp,
+  type RescheduleCalendarEventInput,
+  type RescheduleCalendarEventResult
+} from '../../shared/types'
 import type { AppCacheDb } from '../db/app-cache'
 
 // Pending ops are JSON in SQLite. Ignore undefined optional fields lost in that round trip.
@@ -39,6 +45,134 @@ export function saveCalendarDrafts(
     pendingOps,
     updatedAt: Date.now()
   })
+}
+
+/** Atomically reschedule/update a single event without clobbering unrelated desktop pendingOps. */
+export function rescheduleCalendarEventAtomic(
+  db: AppCacheDb,
+  input: RescheduleCalendarEventInput
+): RescheduleCalendarEventResult {
+  const eventId = typeof input?.eventId === 'string' ? input.eventId.trim() : ''
+  const startAt = input?.startAt
+  const endAt = input?.endAt
+  const allDay = input?.allDay
+  const priority = input?.priority
+  const nextTitle = typeof input?.title === 'string' ? input.title.trim() : undefined
+  const nextNotes = typeof input?.notes === 'string' ? input.notes : undefined
+
+  if (!eventId) {
+    return { ok: false, error: t('未找到目标日程') }
+  }
+  if (!Number.isFinite(startAt) || !Number.isFinite(endAt)) {
+    return { ok: false, error: t('请选择有效的开始和结束时间') }
+  }
+  if (endAt <= startAt) {
+    return { ok: false, error: t('结束时间必须晚于开始时间') }
+  }
+  if (priority !== undefined && !isTaskPriority(priority)) {
+    return { ok: false, error: t('无效的任务优先级，仅支持 P0 / P1 / P2') }
+  }
+  if (input?.title !== undefined && !nextTitle) {
+    return { ok: false, error: t('请输入任务标题') }
+  }
+
+  try {
+    return db.runInTransaction(() => {
+      const cache = db.getLocalCalendarCache()
+      const existingOp = cache.pendingOps.find((op) => pendingEventId(op) === eventId)
+      if (existingOp?.kind === 'delete') {
+        return { ok: false, error: t('该日程已标记删除，无法调整排期') }
+      }
+      const effective = db.getEffectiveCalendarEvent(eventId)
+      if (!effective) {
+        return { ok: false, error: t('未找到目标日程') }
+      }
+      if (effective.isReadOnly) {
+        return { ok: false, error: t('只读日程不支持修改排期') }
+      }
+
+      const resolvedTitle = nextTitle ?? effective.title
+      const resolvedNotes = nextNotes !== undefined ? nextNotes : effective.notes
+
+      const nextOp: PendingCalendarOp =
+        existingOp?.kind === 'create'
+          ? {
+              ...existingOp,
+              input: {
+                ...existingOp.input,
+                title: resolvedTitle,
+                notes: resolvedNotes,
+                startAt,
+                endAt,
+                ...(allDay !== undefined ? { allDay } : {})
+              }
+            }
+          : {
+              kind: 'update',
+              eventId,
+              input: {
+                ...(existingOp?.kind === 'update' ? existingOp.input : {}),
+                eventId,
+                baseEventId: effective.baseEventId,
+                occurrenceAt: effective.occurrenceAt,
+                title: resolvedTitle,
+                projectName: effective.projectName ?? undefined,
+                startAt,
+                endAt,
+                allDay: allDay ?? effective.allDay,
+                notes: resolvedNotes,
+                calendarName: effective.calendarName
+              }
+            }
+
+      saveCalendarDrafts(db, existingOp ? [existingOp] : [], [nextOp])
+
+      if (priority !== undefined || nextNotes !== undefined) {
+        const auto = db.getCalendarAutomation(eventId)
+        if (auto) {
+          db.upsertCalendarAutomation(eventId, {
+            projectId: auto.projectId,
+            projectName: auto.projectName,
+            projectPath: auto.projectPath,
+            tagId: auto.tagId,
+            tagName: auto.tagName,
+            priority: priority ?? auto.priority,
+            sourceKind: auto.sourceKind,
+            sourceRef: auto.sourceRef,
+            sourceUrl: auto.sourceUrl,
+            description: nextNotes !== undefined ? nextNotes : auto.description,
+            agentTool: auto.agentTool,
+            agentModel: auto.agentModel,
+            agentEffort: auto.agentEffort,
+            autoCreateSession: auto.autoCreateSession,
+            allowEarlyStart: auto.allowEarlyStart,
+            dependsOnEventIds: auto.dependsOnEventIds,
+            createWorktree: auto.createWorktree,
+            baseBranch: auto.baseBranch,
+            launchMode: auto.launchMode,
+            bindingId: auto.bindingId,
+            preRunPrompt: auto.preRunPrompt,
+            ...(auto.deliveryMode ? { deliveryMode: auto.deliveryMode } : {})
+          })
+        }
+      }
+
+      return {
+        ok: true,
+        event:
+          db.getEffectiveCalendarEvent(eventId) ?? {
+            ...effective,
+            title: resolvedTitle,
+            notes: resolvedNotes,
+            startAt,
+            endAt,
+            allDay: allDay ?? effective.allDay
+          }
+      }
+    })
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
 }
 
 /** Acknowledge each EventKit write independently of the next pull or the renderer's lifetime. */

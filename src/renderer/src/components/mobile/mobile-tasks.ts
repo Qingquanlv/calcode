@@ -1,0 +1,120 @@
+import {
+  Activity,
+  TriangleAlert,
+  CircleCheck,
+  CircleDashed,
+  CircleX,
+  ClipboardCheck,
+  MessageSquareReply
+} from 'lucide-react'
+import { formatCliToolLabel } from '../../../../shared/agents'
+import { getLocale, t } from '../../../../shared/i18n'
+import type {
+  CalendarEventItem,
+  GanttRow,
+  PlannedBlock,
+  SessionStatus,
+  TaskPriority
+} from '../../../../shared/types'
+
+export const taskStyles = {
+  answering: { tone: 'brand', icon: Activity, label: () => t('运行中') },
+  questioning: { tone: 'violet', icon: MessageSquareReply, label: () => t('待回复') },
+  error: { tone: 'coral', icon: TriangleAlert, label: () => t('待修复') },
+  answered: { tone: 'teal', icon: ClipboardCheck, label: () => t('待验收') },
+  unlinked: { tone: 'brand', icon: CircleDashed, label: () => t('未开始') },
+  completed: { tone: 'sub', icon: CircleCheck, label: () => t('已完成') },
+  cancelled: { tone: 'sub', icon: CircleX, label: () => t('已取消') }
+} as const
+export const statuses = Object.keys(taskStyles) as SessionStatus[]
+export const toolLabel = (row: GanttRow) => (row.tool ? formatCliToolLabel(row.tool) : '')
+export const projectLabel = (row: GanttRow) => row.linkedProjectName || row.projectName || t('未分组')
+
+export type TaskFilters = {
+  query: string
+  project: string
+  tag: string
+  priority: TaskPriority | ''
+  status: SessionStatus | ''
+}
+export const emptyFilters: TaskFilters = { query: '', project: '', tag: '', priority: '', status: '' }
+
+export function filterTasks(rows: GanttRow[], filters: TaskFilters) {
+  const q = filters.query.trim().toLowerCase()
+  return rows
+    .filter(
+      (row) =>
+        (!filters.project || projectLabel(row) === filters.project) &&
+        (!filters.status || row.status === filters.status) &&
+        (!filters.tag || row.tagName === filters.tag) &&
+        (!filters.priority || (row.priority ?? 'P1') === filters.priority) &&
+        (!q ||
+          [
+            row.taskTitle,
+            row.projectName,
+            row.linkedProjectName,
+            row.tagName,
+            row.sessionTitle,
+            toolLabel(row)
+          ]
+            .join(' ')
+            .toLowerCase()
+            .includes(q))
+    )
+    .sort((a, b) => statuses.indexOf(a.status) - statuses.indexOf(b.status))
+}
+
+export function localDay(ms: number, offset = 0) {
+  const d = new Date(ms)
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + offset).getTime()
+}
+
+export function taskWeek(ms: number) {
+  const offset = (new Date(ms).getDay() + 6) % 7
+  return Array.from({ length: 7 }, (_, i) => localDay(ms, i - offset))
+}
+
+export function dayLabel(ms: number) {
+  return new Date(ms).toLocaleDateString(getLocale(), { month: 'short', day: 'numeric' })
+}
+
+export function clock(ms: number) {
+  const date = new Date(ms)
+  return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0')
+}
+
+// Half-open day boundaries, including a zero-length marker only on its start day.
+export function overlaps(block: PlannedBlock, start: number, end: number) {
+  return (
+    block.startAt < end && (block.endAt > start || (block.startAt === block.endAt && block.startAt >= start))
+  )
+}
+
+export function taskSlots(rows: GanttRow[], start: number, end: number) {
+  return rows
+    .flatMap((row) =>
+      row.plannedBlocks.filter((block) => overlaps(block, start, end)).map((block) => ({ row, block }))
+    )
+    .sort((a, b) => a.block.startAt - b.block.startAt || a.block.endAt - b.block.endAt)
+}
+
+export function weekSpan(block: PlannedBlock, days: number[]) {
+  const columns = days.flatMap((day, i) => (overlaps(block, day, localDay(day, 1)) ? [i + 1] : []))
+  return columns.length ? { start: columns[0], length: columns.length } : null
+}
+
+export function toLocalInput(ms: number): string {
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+// Multiple bound sessions can expose the same underlying task as separate rows.
+export function withTaskSchedule(rows: GanttRow[], taskKey: string, event: CalendarEventItem) {
+  const { eventId, startAt, endAt, calendarName } = event
+  return rows.map((row) =>
+    row.taskKey === taskKey && row.plannedBlocks.length === 0
+      ? { ...row, plannedBlocks: [{ eventId, startAt, endAt, calendarName }] }
+      : row
+  )
+}

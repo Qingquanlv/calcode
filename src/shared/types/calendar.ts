@@ -460,6 +460,32 @@ export type CalendarEventsResult =
       message: string
     }
 
+export interface ScheduleExistingTaskInput {
+  taskKey: string
+  startAt: number
+  endAt: number
+}
+
+export type ScheduleExistingTaskResult =
+  | { ok: true; event: CalendarEventItem }
+  | { ok: false; error: string; conflict?: boolean }
+
+export interface RescheduleCalendarEventInput {
+  eventId: string
+  startAt: number
+  endAt: number
+  allDay?: boolean
+  title?: string
+  notes?: string
+  priority?: TaskPriority
+}
+
+export interface RescheduleCalendarEventResult {
+  ok: boolean
+  event?: CalendarEventItem
+  error?: string
+}
+
 export type PendingCalendarOp =
   | { kind: 'create'; tempId: string; input: CreateCalendarEventInput }
   | { kind: 'update'; eventId: string; input: UpdateCalendarEventInput }

@@ -8,6 +8,7 @@ import type { BoardOrchestrator } from '../services/board-orchestrator'
 import type { CalendarSessionScheduler } from '../services/calendar-session-scheduler'
 import type { ChatAttachmentStore } from '../services/chat-attachment-store'
 import type { GithubAutomationService } from '../services/github-automation-service'
+import type { RemoteAccessService } from '../services/remote-access-service'
 import type { SessionChatService } from '../services/session-chat-service'
 import type { SettingsStore } from '../services/settings-store'
 import type { SpeechService } from '../services/speech-service'
@@ -34,6 +35,8 @@ export interface RegisterIpcDeps {
   triageQueueService?: TriageQueueService
   speechService?: SpeechService
   attachmentStore?: ChatAttachmentStore
+  remoteAccessService?: RemoteAccessService
+  onHandlerRegistered?: (channel: string, handler: (...args: unknown[]) => unknown) => void
   onBoardChanged?: () => void
   onAutomationUpdated?: (automation: CalendarEventAutomation) => void
   onAutomationMutated?: () => void

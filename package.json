@@ -21,6 +21,8 @@
     "dev": "electron-vite dev",
     "build:helper": "bash scripts/build-calendar-helper.sh",
     "build": "electron-vite build",
+    "build:android:web": "npm run build && node scripts/build-android.mjs",
+    "check:android": "node scripts/build-android.mjs --doctor",
     "notices": "node scripts/third-party-notices.mjs",
     "build:mac": "npm run build:helper && npm run build && npm run notices && electron-builder --mac --publish never",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",

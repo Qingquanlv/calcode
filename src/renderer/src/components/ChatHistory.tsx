@@ -196,7 +196,7 @@ export const ChatHistory = memo(function ChatHistory({
     <div className="relative flex-1 min-h-0">
       <div
         ref={viewport}
-        className="h-full overflow-y-auto overscroll-contain select-text"
+        className="chat-viewport h-full overflow-y-auto overscroll-contain select-text"
         onScroll={e => {
           const el = e.currentTarget
           if (!active || !el.clientHeight) return
