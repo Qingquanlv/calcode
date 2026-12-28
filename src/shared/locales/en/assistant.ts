@@ -463,5 +463,13 @@ export default {
   '拆解草案待确认后落盘': 'Draft plan awaiting confirmation before scheduling',
   '子会话已完成，待验收收口': 'Sub-session finished, awaiting review',
   '当前有 {0} 项待处理，优先处理最高杠杆阻塞项': '{0} items need attention. Prioritize top unblocking actions.',
-  '当前无阻塞待决项，可按计划专注推进': 'No blocking decisions right now. Stay focused on your schedule.'
+  '当前无阻塞待决项，可按计划专注推进': 'No blocking decisions right now. Stay focused on your schedule.',
+  '发往：{0} · 仅讨论或追问，聊天不会触发上方审批': 'To: {0} · Discussion only; chat never approves actions above',
+  '发往：{0}（标签主会话）': 'To: {0} (Tag main chat)',
+  '发往：{0}（执行子会话）': 'To: {0} (Sub-session)',
+  '发往：{0}（全局幕僚长）': 'To: {0} (Chief of Staff)',
+  '已挂载标签目标与 {0} 个共享文件': 'Tag goal & {0} shared files attached',
+  '已挂载标签目标与子会话状态': 'Tag goal & sub-session status attached',
+  '跨项目只读上下文': 'Cross-project read-only context',
+  '请输入要讨论的问题': 'Enter a question to discuss'
 } as const
