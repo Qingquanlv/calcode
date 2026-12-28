@@ -86,6 +86,8 @@ interface DragPreview {
 }
 
 export interface CalendarTimeGridProps {
+  reviews?: ReadonlyMap<string, import('../../../shared/workbench').ReviewWindow>
+  onReviewWindow?: (id: string, entry?: string) => void
   days: Date[]
   range: CalendarRange
   viewMode: CalendarViewMode
@@ -148,6 +150,8 @@ export interface CalendarTimeGridProps {
 }
 
 export function CalendarTimeGrid({
+  reviews,
+  onReviewWindow,
   days,
   range,
   viewMode,
@@ -392,6 +396,7 @@ export function CalendarTimeGrid({
             if (!shifted) continue
             inputs.push({
               projectName: target.projectName ?? '',
+              ...(target.reviewScope && { reviewScope: target.reviewScope }),
               title: target.title,
               startAt: shifted.startAt,
               endAt: shifted.endAt,
@@ -425,6 +430,7 @@ export function CalendarTimeGrid({
       mode === 'move' && !isCopyDrag
         ? () => {
             if (keepGroupSelection) onSelectEvent(ev.eventId, false)
+            if (reviews?.has(ev.eventId) && onReviewWindow) return onReviewWindow(ev.eventId)
             if (autoAttachOnClick) onAttachEventToChat?.(ev)
           }
         : undefined
@@ -734,6 +740,8 @@ export function CalendarTimeGrid({
                     return (
                       <TimedEventCard
                         key={id}
+                        review={reviews?.get(id)}
+                        onReviewWindow={onReviewWindow}
                         {...position}
                         locale={getLocale()}
                         auto={automationsMap[id]}
@@ -761,10 +769,12 @@ export function CalendarTimeGrid({
 }
 
 interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProps,
+  'onReviewWindow' |
   'completedManualEventIds' | 'eventHandlers' | 'onAttachEventToChat' |
   'onOpenSubsession' | 'onJumpToGantt' | 'onOpenEditEvent'
 > {
   hidden?: boolean
+  review?: import('../../../shared/workbench').ReviewWindow
   locale: string
   auto?: CalendarEventAutomation
   isSelected: boolean
@@ -778,6 +788,7 @@ interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProp
 }
 
 const TimedEventCard = memo(function TimedEventCard({
+  review, onReviewWindow,
   event, topPx, heightPx, leftPct, widthPct, indentLevel, zIndex, hidden, locale,
   auto, completedManualEventIds, isSelected, isAttached, dragPreview,
   dragHandler, eventHandlers, onAttachEventToChat, onOpenSubsession, onJumpToGantt, onOpenEditEvent
@@ -871,8 +882,8 @@ const TimedEventCard = memo(function TimedEventCard({
         transform: isMovingGroup
           ? `translate3d(${dragPreview!.dxPx}px, ${dragPreview!.dyPx}px, 0)`
           : undefined,
-        backgroundColor: isSelected ? accentColor : bgColor,
-        borderLeftColor: resolvedBorderColor,
+        backgroundColor: isSelected ? accentColor : event.reviewScope ? '#F0EBFF' : bgColor,
+        borderLeftColor: event.reviewScope ? '#9673DF' : resolvedBorderColor,
         willChange: isDraggingThis ? 'transform' : undefined
       }}
       className={`@container/event absolute rounded-md border-l-[3px] px-1.5 py-1 overflow-hidden select-none group transition-shadow ${
@@ -890,6 +901,7 @@ const TimedEventCard = memo(function TimedEventCard({
       }`}
     >
       <TimedCardContent
+        review={review} onReviewWindow={onReviewWindow}
         event={event} auto={auto} locale={locale} isSelected={isSelected}
         isAttached={isAttached} showIcons={showIcons} accentColor={accentColor}
         bucket={taskStatus.bucket} detail={taskStatus.detail}
@@ -902,10 +914,12 @@ const TimedEventCard = memo(function TimedEventCard({
 })
 
 const TimedCardContent = memo(function TimedCardContent({
+  review, onReviewWindow,
   event, auto, isSelected, isAttached, showIcons, accentColor, bucket, detail,
   previewStartAt, previewEndAt, previewHeight, dragHandler, onAttachEventToChat,
   onOpenSubsession, onJumpToGantt, onOpenEditEvent
 }: Pick<TimedEventCardProps,
+  'review' | 'onReviewWindow' |
   'event' | 'auto' | 'locale' | 'isSelected' | 'isAttached' | 'dragHandler' |
   'onAttachEventToChat' | 'onOpenSubsession' | 'onJumpToGantt' | 'onOpenEditEvent'
 > & ReturnType<typeof resolveCalendarTaskStatus> & {
@@ -973,6 +987,17 @@ const TimedCardContent = memo(function TimedCardContent({
           }`}
         >
           {(() => {
+            if (review && onReviewWindow) return (
+              <button type="button"
+                title={[t('查看验收清单'), ...review.entries.map(e => `${formatTimeHM(e.at)} · ${e.title}`)].join('\n')}
+                onMouseDown={e => e.stopPropagation()}
+                onDoubleClick={e => e.stopPropagation()}
+                onClick={e => { e.stopPropagation(); onReviewWindow(event.eventId) }}
+                className="text-[10px] rounded px-1 py-0.5 bg-violet-50 text-violet-700 cursor-pointer whitespace-nowrap hover:underline">
+                {t('{0} 项', review.entries.length)} · {t('{0} 分', review.used)}
+              </button>
+            )
+            if (event.reviewScope) return <span className="text-[10px] rounded px-1 py-0.5 bg-violet-50 text-violet-700">{t('集中验收')}</span>
             const statusLabel = calendarTaskStatusLabel(taskStatus, auto)
             const pillClasses = isSelected
               ? 'bg-white/20 text-white'
@@ -1127,6 +1152,20 @@ const TimedCardContent = memo(function TimedCardContent({
           <span className="shrink-0">
             {formatTimeHM(previewStartAt)}–{formatTimeHM(previewEndAt)}
           </span>
+          {review && onReviewWindow && previewHeight >= 48 && (
+            <div className="flex items-center gap-1.5 overflow-x-auto [scrollbar-width:none] @max-[320px]/event:hidden">
+              {review.entries.map(entry => (
+                <button type="button" key={entry.key}
+                  title={`${formatTimeHM(entry.at)} · ${entry.title} · ${t('{0} 分', entry.minutes)}`}
+                  onMouseDown={e => e.stopPropagation()}
+                  onDoubleClick={e => e.stopPropagation()}
+                  onClick={e => { e.stopPropagation(); onReviewWindow(event.eventId, entry.key) }}
+                  className="shrink-0 rounded bg-white/80 hover:bg-white px-1.5 py-0.5 text-violet-800 cursor-pointer max-w-40 truncate">
+                  {formatTimeHM(entry.at)} {entry.title}
+                </button>
+              ))}
+            </div>
+          )}
           {auto?.tagName?.trim() && (
             <span
               data-calendar-event-tag=""

@@ -116,6 +116,7 @@ export interface TaskChatComposerProps {
   onSendComposer: (overrideText?: string) => void
   onEnqueueComposer: () => void
   onCancel: () => void
+  tagChat?: boolean
   onOpenMemoryModal: () => void
   onPickImages: () => void
   onIngestFiles: (files: File[], targetKey: string, initialHadNonImageFiles?: boolean) => void
@@ -154,6 +155,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   onSendComposer,
   onEnqueueComposer,
   onCancel,
+  tagChat,
   onOpenMemoryModal,
   onPickImages,
   onIngestFiles,
@@ -197,10 +199,24 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     }
   }, [])
 
-  const setDraftText = useCallback((next: string) => {
+  const stopVoiceDictation = useCallback((clearBase = false) => {
+    if (clearBase) {
+      clearVoiceStopTimer()
+      voiceBaseTextRef.current = null
+    }
+    if (voiceActiveRef.current) {
+      voiceActiveRef.current = false
+      setVoiceState('idle')
+      void window.api.stopVoiceInput?.()
+    }
+  }, [clearVoiceStopTimer])
+
+  const setDraftText = useCallback((next: string, fromVoice = false) => {
+    // A manual edit, queue restore or triage insertion takes ownership of the draft.
+    if (!fromVoice && voiceBaseTextRef.current !== null) stopVoiceDictation(true)
     inputTextRef.current = next
     setInputText(next)
-  }, [])
+  }, [stopVoiceDictation])
 
   const focusEnd = useCallback(() => {
     if (typeof requestAnimationFrame !== 'function') {
@@ -245,18 +261,6 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     textareaRef.current?.focus({ preventScroll: true })
   }, [setDraftText])
 
-  const stopVoiceDictation = useCallback((clearBase = false) => {
-    if (clearBase) {
-      clearVoiceStopTimer()
-      voiceBaseTextRef.current = null
-    }
-    if (voiceActiveRef.current) {
-      voiceActiveRef.current = false
-      setVoiceState('idle')
-      void window.api.stopVoiceInput?.()
-    }
-  }, [clearVoiceStopTimer])
-
   useImperativeHandle(ref, () => ({
     getDraftText: () => inputTextRef.current,
     editDraft,
@@ -278,7 +282,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
         if (spoken) {
           const base = voiceBaseTextRef.current
           const sep = base && !/\s$/.test(base) ? ' ' : ''
-          setDraftText(`${base}${sep}${spoken}`)
+          setDraftText(`${base}${sep}${spoken}`, true)
           setSlashDismissed(true)
         }
         if (ev.type === 'final') {
@@ -320,7 +324,6 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   const handleToggleVoiceInput = async () => {
     if (voiceActiveRef.current || voiceState !== 'idle') {
       voiceActiveRef.current = false
-      voiceBaseTextRef.current = null
       setVoiceState('idle')
       clearVoiceStopTimer()
       // Keep voiceBaseTextRef alive briefly so the flushed final transcript after stopVoiceInput() is applied.
@@ -430,23 +433,22 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     })
   }
 
-  const rowHint = (row: Pick<GanttRow, 'taskTitle' | 'sessionId'>) =>
+  const rowHint = useCallback((row: Pick<GanttRow, 'taskTitle' | 'sessionId'>) =>
     row.sessionId && repeatedTitles.has(row.taskTitle.trim().toLowerCase()) ? (
       <span className="shrink-0 font-mono text-[10px] opacity-75" title={row.sessionId}>
         …{row.sessionId.slice(-5)}
       </span>
-    ) : null
+    ) : null, [repeatedTitles])
 
   const attachableRows = useMemo(() => {
     const q = taskQuery.trim().toLowerCase()
-    return rows.filter(
-      (r) =>
-        !q ||
-        [r.taskTitle, r.projectName, r.tagName ?? '', r.tool ?? '', r.sessionId ?? ''].some((value) =>
-          value.toLowerCase().includes(q)
-        )
+    if (!pickerOpen || !q) return rows
+    return rows.filter(r =>
+      [r.taskTitle, r.projectName, r.tagName, r.tool, r.tool && TOOL_META[r.tool]?.shortLabel,
+        r.sessionId, r.rowId, ...r.plannedBlocks.map(block => block.eventId)]
+        .some(value => value?.toLowerCase().includes(q))
     )
-  }, [rows, taskQuery])
+  }, [rows, taskQuery, pickerOpen])
 
   const attachedRowIdSet = useMemo(() => new Set(attachedRows.map((r) => r.rowId)), [attachedRows])
   const totalAttached = attachedRows.length + attachedEvents.length
@@ -546,9 +548,8 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     onIngestFiles(files, MAIN_QUEUE_KEY)
   }
 
-  return (
-    <div data-guide-composer={visible ? '' : undefined} className="rounded-xl">
-      {/* Optional @ Task Pin Bar + Long-Term Memory Status Pill */}
+  // Text and voice deltas do not change the attachment picker or context meter.
+  const attachmentBar = useMemo(() => (
       <div
         ref={pickerRef}
         onKeyDown={(e) => {
@@ -603,7 +604,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
             type="button"
             onClick={onOpenMemoryModal}
             title={
-              memoryStatus
+              tagChat ? t('本标签上下文用量，点击编辑目标与模型') : memoryStatus
                 ? t(
                     '长期记忆与上下文：当前段 {0}，上下文约 {1}%（已压缩 {2} 次），点击查看或编辑 MEMORY.md / USER.md',
                     memoryStatus.dayBucket,
@@ -688,7 +689,8 @@ export const TaskChatComposer = memo(function TaskChatComposer({
               onChange={(e) => setTaskQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
-                if (e.key === 'Enter' && attachableRows.length === 1) {
+                if (e.key === 'Enter' && attachableRows.length === 1 &&
+                    (totalAttached < maxAttachments || attachedRowIdSet.has(attachableRows[0].rowId))) {
                   e.preventDefault()
                   onToggleAttachRow?.(attachableRows[0])
                   setPickerOpen(false)
@@ -752,7 +754,14 @@ export const TaskChatComposer = memo(function TaskChatComposer({
           </div>
         )}
       </div>
+  ), [pickerOpen, totalAttached, stagedImages.length, onPickImages, memoryStatus, tagChat, onOpenMemoryModal,
+    attachedRows, attachedEvents, rowHint, onRemoveAttachedRow, onRemoveAttachedEvent,
+    onClearChatAttachments, taskQuery, maxAttachments, attachableRows, attachedRowIdSet,
+    onToggleAttachRow, locale])
 
+  return (
+    <div data-guide-composer={visible ? '' : undefined} className="rounded-xl">
+      {attachmentBar}
       <div
         onDragEnter={handleComposerDragEnter}
         onDragOver={handleComposerDragOver}

@@ -55,11 +55,16 @@ function estimateContentTokens(content: OpenAiChatMessage['content']): number {
   return 0
 }
 
-export function estimateMessagesTokens(messages: ReadonlyArray<OpenAiChatMessage>): number {
+export function estimateMessagesTokens(
+  messages: ReadonlyArray<OpenAiChatMessage>,
+  toolSizes?: Map<OpenAiChatMessage, number>
+): number {
   let total = 0
   for (const msg of messages) {
     total += 6 // per-message framing overhead
-    total += estimateContentTokens(msg.content)
+    const size = estimateContentTokens(msg.content)
+    if (msg.role === 'tool') toolSizes?.set(msg, size)
+    total += size
     total += estimateTextTokens(msg.tool_call_id)
     if (msg.tool_calls && msg.tool_calls.length > 0) {
       for (const tc of msg.tool_calls) {
@@ -171,6 +176,37 @@ function headTail(text: string, head: number, tail: number, marker: string): str
     text.slice(text.length - tail).replace(/^[\uDC00-\uDFFF]/, '')
 }
 
+// Shorten verbose fields before cutting across JSON boundaries. Keep identifiers,
+// statuses and other short fields even when they occur in the middle of the result.
+function compactToolJson(text: string, available: number): string | null {
+  if (available < 64 || !/^[{[]/.test(text)) return null
+  try {
+    const data = JSON.parse(text)
+    const cap = Math.min(2400, Math.max(128, Math.floor(available * 0.6)))
+    const clipped = JSON.stringify(data, (_key, value) =>
+      typeof value === 'string' && value.length > cap
+        ? headTail(value, Math.ceil(cap * 0.6), Math.floor(cap * 0.4), '…[已裁剪]…')
+        : value)
+    if (estimateTextTokens(clipped) <= available) return clipped
+    // When the list itself is too large, keep the compact task records first.
+    const summary = JSON.stringify(data, (key, value) => {
+      if (Array.isArray(value)) return value
+      if (typeof value === 'object' && value) return value
+      if (/^(?:\w*Id|taskKey|title|taskTitle|status|runState|agentTool|error|ok|total|startAt|endAt)$/i.test(key)) {
+        return typeof value === 'string' && value.length > 100 ? headTail(value, 70, 30, '…') : value
+      }
+      return undefined
+    })
+    if (summary && /"\w*Id":/i.test(summary)) {
+      const marked = `{"truncated":true,"data":${summary}}`
+      if (estimateTextTokens(marked) <= available) return marked
+    }
+  } catch {
+    // Older transcripts may contain plain text or incomplete tool results.
+  }
+  return null
+}
+
 /**
  * Project the transcript for one outbound request. Only tool result text may be
  * shortened. The caller must handle a prompt that is too large even on its own.
@@ -186,7 +222,8 @@ export function pruneToolResultsInMemory(
     message.role === 'tool' && typeof message.content === 'string' && message.content
       ? { ...message, content: redactSecrets(message.content) }
       : message)
-  let tokens = estimateMessagesTokens(messages)
+  const sizes = new Map<OpenAiChatMessage, number>()
+  let tokens = estimateMessagesTokens(messages, sizes)
   let softTrimmedCount = 0
   let hardClearedCount = 0
   if (tokens <= target) return { messages, tokens, softTrimmedCount, hardClearedCount }
@@ -206,9 +243,11 @@ export function pruneToolResultsInMemory(
   // Account for each edit once, without rescanning the entire history per tool.
   function replace(index: number, content: string): boolean {
     const msg = messages[index]
-    const saved = estimateContentTokens(msg.content) - estimateTextTokens(content)
+    const size = estimateTextTokens(content)
+    const saved = sizes.get(msg)! - size
     if (saved <= 0) return false
     messages[index] = { ...msg, content }
+    sizes.set(messages[index], size)
     tokens -= saved
     return true
   }
@@ -223,14 +262,14 @@ export function pruneToolResultsInMemory(
     if (length <= threshold) continue
     const text = messages[index].content
     if (typeof text !== 'string') continue
-    const marker = `\n...[已裁剪旧工具 ${name} 输出 ${length - head - tail} 字符，可用 search_chat_history 查找原文]...\n`
+    const marker = `\n...[已裁剪旧工具 ${name} 输出 ${length - head - tail} 字符，检索原文用 search_chat_history(includeTools=true)]...\n`
     if (replace(index, headTail(text, head, tail, marker))) softTrimmedCount++
   }
 
   for (const { index, name, length } of tools) {
     if (tokens <= target || index >= protectFrom) break
     if (length <= 160 || name === 'memory_write') continue
-    if (replace(index, `[旧工具输出已清空: ${name} (${length} 字符)，可用 search_chat_history 查找原文]`)) {
+    if (replace(index, `[旧工具输出已清空: ${name} (${length} 字符)，检索原文用 search_chat_history(includeTools=true)]`)) {
       hardClearedCount++
     }
   }
@@ -241,13 +280,18 @@ export function pruneToolResultsInMemory(
     const marker = '\n...[工具输出超出上下文预算，已裁剪]...\n'
     const markerTokens = estimateTextTokens(marker)
     const largestFirst = tools
-      .map(({ index }) => ({ index, size: estimateContentTokens(messages[index].content) }))
+      .map(({ index }) => ({ index, size: sizes.get(messages[index])! }))
       .sort((a, b) => b.size - a.size)
     for (const { index, size } of largestFirst) {
       if (tokens <= budget) break
       const text = messages[index].content
       if (typeof text !== 'string') continue
       const available = budget - tokens + size
+      const compact = compactToolJson(text, available)
+      if (compact && replace(index, compact)) {
+        softTrimmedCount++
+        continue
+      }
       const room = available - markerTokens
       if (room <= 0) {
         if (replace(index, '[工具输出已裁剪]')) hardClearedCount++

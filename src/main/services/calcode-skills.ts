@@ -84,6 +84,7 @@ const CALCODE_SKILL_CATALOG: ReadonlyArray<CalCodeSkillDefinition> = [
       '   - 每个任务标明执行模式：`🤖 AI 并行`（适合丢给 Codex / Claude / AGY CLI 后台执行）或 `👤 人类决策/验收`（需你亲自拍板、Review 或联调）。',
       '   - 每个任务给出合理时间盒（30–90 分钟；超过 2 小时的块必须继续拆细）、体量（XS / S / M / L）、前置依赖，以及一句可验证的完成标准（DoD）。',
       '3. 编排执行顺序：清晰划分 **关键路径（必须串行）** 与 **可并行批次（Batch 1 / Batch 2）**，指出哪些可以现在立刻同时开跑。',
+      '标签主会话优先规则：核对目标、历史任务与共享文件交接，按集中验收时间倒排，调用 propose_tag_plan 一次提交整组草案；等待卡片确认，不得另行创建。仅在全局会话执行第 4 步。',
       '4. 落地收尾：如果用户明确要求写入日历，先查空档再直接创建；否则在结尾给出一句具体的下一步提议（例如是否将 Batch 1 写入日历）。'
     ].join('\n')
   }
@@ -132,7 +133,7 @@ export function parseExplicitSlashSkill(rawText: string): ParsedSlashSkill | nul
  */
 export function buildAvailableSkillsCatalogPrompt(): string {
   return [
-    '【可用专业 Skill（按需调用 load_skill 工具读取，遵循渐进式加载）】',
+    '【可用专业 Skill（按需调用 load_skill 工具读取，参数示例 {"skill":"planning"}）】',
     '当用户请求符合以下某项专业工作流时，请**先调用 `load_skill` 工具加载对应 Skill 的完整规范**，再按其步骤与结构执行（简单问答或单项直接修改日历无需加载）：',
     ...CALCODE_SKILL_CATALOG.map((s) => `- \`${s.id}\` (${s.slash} · ${s.label})：${s.description}`)
   ].join('\n')

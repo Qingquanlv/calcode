@@ -460,6 +460,51 @@ describe('TriageQueueService (Phase 1 Agent Inbox)', () => {
     expect(fallbackRes.fallback).toBe(true)
   })
 
+  it.each(['completed', 'cancelled', 'answering'] as const)(
+    'does not re-emit a %s session from an older automation stop state',
+    status => {
+      const row = makeRow({ tool: 'codex', sessionId: 'closed-run', status })
+      const { cache, service } = createHarness({ rows: [row] })
+      const eventId = row.plannedBlocks[0].eventId
+      cache.upsertCalendarAutomation(eventId, {
+        projectId: null, agentTool: 'codex', autoCreateSession: true, createWorktree: false
+      })
+      cache.updateCalendarAutomationRuntime(eventId, {
+        status: 'created', createdSessionId: row.sessionId, runState: 'ready'
+      })
+      expect(service.listQueue()).toHaveLength(0)
+    }
+  )
+
+  it('drops an obsolete run for the same event and refuses its old reply', async () => {
+    const old = makeRow({ tool: 'codex', sessionId: 'old-run' })
+    const { cache, service, sendSessionMessage } = createHarness({ rows: [old] })
+    const [card] = service.listQueue()
+    const eventId = old.plannedBlocks[0].eventId
+    cache.upsertCalendarAutomation(eventId, {
+      projectId: null, agentTool: 'codex', autoCreateSession: true, createWorktree: false
+    })
+    cache.updateCalendarAutomationRuntime(eventId, {
+      status: 'created', createdSessionId: 'current-run', runState: 'waiting_human'
+    })
+    expect(service.listQueue().map(item => item.sessionId)).toEqual(['current-run'])
+    expect((await service.replyItem({ ...card, text: '继续' })).ok).toBe(false)
+    expect(sendSessionMessage).not.toHaveBeenCalled()
+  })
+
+  it('rechecks the decision after resolving cwd and sends simultaneous replies only once', async () => {
+    const row = makeRow({ tool: 'codex', sessionId: 'reply-race' })
+    const { service, setRows, sendSessionMessage } = createHarness({ rows: [row] })
+    const input = { ...service.listQueue()[0], text: '按计划执行' }
+    const pending = service.replyItem(input)
+    setRows([{ ...row, status: 'answering' }])
+    expect((await pending).ok).toBe(false)
+    setRows([row])
+    const results = await Promise.all([service.replyItem(input), service.replyItem(input)])
+    expect(results.filter(r => r.ok)).toHaveLength(1)
+    expect(sendSessionMessage).toHaveBeenCalledTimes(1)
+  })
+
   it('excludes disabled agents from stale rows, analysis and direct replies', async () => {
     const input = { tool: 'codex', sessionId: 'disabled' } as const
     const fetchFn = vi.fn<typeof fetch>()

@@ -44,6 +44,7 @@ export const registerChatIpc: IpcRegistrar = ({ deps, handle }) => {
   })
 
   handle('getTaskChatHistory', query => taskChatService.getHistory(query))
+  handle('getTaskChatStates', () => taskChatService.getChatStates())
   handle('sendTaskChatMessage', input => taskChatService.sendMessage(input))
   handle('pickTaskChatImages', async () => {
     if (!attachmentStore || !pickTaskChatImagePaths) {
@@ -217,12 +218,12 @@ export const registerChatIpc: IpcRegistrar = ({ deps, handle }) => {
           )
         : false
   }))
-  handle('cancelTaskChatMessage', () => taskChatService.cancelActive())
+  handle('cancelTaskChatMessage', threadId => taskChatService.cancelActive(threadId))
   handle('discardTaskChatThread', threadId =>
     typeof threadId === 'string' ? taskChatService.discardEphemeralThread(threadId) : { ok: false }
   )
   handle('undoTaskChatMessage', messageId => taskChatService.undoMessage(messageId))
-  handle('getTaskChatMemoryStatus', () => taskChatService.getMemoryStatus())
+  handle('getTaskChatMemoryStatus', threadId => taskChatService.getMemoryStatus(threadId))
   handle('getTaskChatMemoryFiles', () => taskChatService.getMemoryFiles())
   handle('saveTaskChatMemoryFile', input => taskChatService.saveMemoryFile(input))
   handle('compactTaskChatNow', input => taskChatService.compactNow(input))

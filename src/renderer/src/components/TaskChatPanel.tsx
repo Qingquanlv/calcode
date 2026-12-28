@@ -62,6 +62,12 @@ import { useTaskChatImages } from './useTaskChatImages'
 export { TaskChatMessageItem, TaskChatQueueStrip }
 
 export interface TaskChatPanelProps {
+  threadId?: string
+  decisionRef?: Pick<TriageQueueItem,'itemId'|'lastMessageTs'|'eventId'>
+  scopedModel?: import('../../../shared/workbench').WorkProfile['model']
+  onScopedModel?: (model: import('../../../shared/workbench').WorkProfile['model']) => Promise<void>
+  onScopedTurn?: () => void
+  onScopedContext?: () => void
   activeSection?: AppSection
   rows: GanttRow[]
   windowStart: number
@@ -106,6 +112,7 @@ function isIgnoredOrchestratorReceipt(msg: TaskChatMessage): boolean {
 }
 
 export const TaskChatPanel = memo(function TaskChatPanel({
+  threadId, decisionRef, scopedModel, onScopedModel, onScopedTurn, onScopedContext,
   activeSection = 'tasks',
   rows,
   windowStart,
@@ -158,7 +165,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const [liveSkill, setLiveSkill] = useState<keyof typeof CHAT_SKILLS | null>(null)
   const [liveStage, setLiveStage] = useState<'compacting' | 'reading' | null>(null)
   const [liveSteps, setLiveSteps] = useState<
-    Array<{ label: string; status: 'running' | 'ok' | 'err' }>
+    Array<{ callId?: string; label: string; status: 'running' | 'ok' | 'err' }>
   >([])
   const [undoingId, setUndoingId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
@@ -347,16 +354,17 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       window.api.getAgentLaunchOptions?.().catch(() => [] as AgentLaunchOption[]) ?? Promise.resolve([] as AgentLaunchOption[])
     ])
       .then(([settings, agents]) => {
-        applySettingsSnapshot(settings, agents)
+        applySettingsSnapshot(scopedModel ? { ...settings, activeLlmProviderId: scopedModel.provider,
+          activeLlmModel: scopedModel.name, activeLlmEffort: scopedModel.effort } : settings, agents)
       })
       .catch(() => {
         // Ignore settings read failures
       })
-  }, [applySettingsSnapshot])
+  }, [applySettingsSnapshot,scopedModel?.provider,scopedModel?.name,scopedModel?.effort])
 
   const refreshMemoryStatus = useCallback(() => {
     void window.api
-      .getTaskChatMemoryStatus()
+      .getTaskChatMemoryStatus(threadId)
       .then((status) => {
         setMemoryStatus(status)
       })
@@ -375,7 +383,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
 
   const refreshHistory = useCallback(() => {
     const request = ++historyRequest.current
-    void window.api.getTaskChatHistory({ limit: INITIAL_HISTORY_LIMIT }).then(history => {
+    void window.api.getTaskChatHistory({ ...(threadId && {threadId}), limit: INITIAL_HISTORY_LIMIT }).then(history => {
       if (request !== historyRequest.current) return
       const { preservedOlder } = mergeRefreshedChatHistory(messagesRef.current, history)
       setMessages(previous => mergeRefreshedChatHistory(previous, history).messages)
@@ -401,7 +409,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     setLoadingOlder(true)
     try {
       const older = await window.api.getTaskChatHistory({
-        limit: HISTORY_PAGE_SIZE,
+        ...(threadId && {threadId}), limit: HISTORY_PAGE_SIZE,
         beforeMessageId: oldestId
       })
       if (request !== historyRequest.current) return
@@ -457,6 +465,11 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     setApiModel(model)
     if (effortChanged) setApiEffort(nextEffort)
     composerRef.current?.focusEnd()
+    if (onScopedModel) {
+      void onScopedModel({provider:providerId,name:model,effort:nextEffort})
+        .catch(err=>{setError(String(err));refreshApiConfig()})
+      return
+    }
     void useSettingsStore
       .getState()
       .saveSettings({
@@ -476,6 +489,11 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const handleSelectEffort = useCallback((effort: AgentEffortLevel) => {
     setApiEffort(effort)
     composerRef.current?.focusEnd()
+    if (onScopedModel) {
+      void onScopedModel({provider:selectedProviderIdRef.current,name:apiModelRef.current,effort})
+        .catch(err=>{setError(String(err));refreshApiConfig()})
+      return
+    }
     void useSettingsStore
       .getState()
       .saveSettings({ activeLlmEffort: effort })
@@ -498,7 +516,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     })
     streamBufferRef.current = streamBuffer
     const unsub = window.api.onTaskChatProgress?.((ev: TaskChatProgressEvent) => {
-      if (ev.threadId) return
+      if ((ev.threadId ?? undefined) !== threadId) return
       if (ev.kind === 'skill_selected') {
         setLiveSkill(ev.skill && ev.skill !== 'general' ? ev.skill : null)
       } else if (ev.kind === 'compacting') {
@@ -509,12 +527,12 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         streamBuffer.reset()
       } else if (ev.kind === 'tool_start' && ev.label) {
         setLiveStage(null)
-        setLiveSteps((prev) => [...prev, { label: ev.label!, status: 'running' }])
+        setLiveSteps((prev) => [...prev, { callId: ev.callId, label: ev.label!, status: 'running' }])
       } else if (ev.kind === 'tool_done') {
         setLiveSteps((prev) => {
           const next = [...prev]
           for (let i = next.length - 1; i >= 0; i -= 1) {
-            if (next[i].status === 'running') {
+            if (next[i].status === 'running' && (!ev.callId || next[i].callId === ev.callId)) {
               next[i] = { ...next[i], status: ev.ok ? 'ok' : 'err' }
               break
             }
@@ -528,7 +546,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         streamBuffer.reset()
       }
     })
-    const unsubUpdated = window.api.onTaskChatUpdated?.(refreshHistory)
+    const unsubUpdated = threadId ? undefined : window.api.onTaskChatUpdated?.(refreshHistory)
     return () => {
       streamBuffer.dispose()
       if (streamBufferRef.current === streamBuffer) {
@@ -636,6 +654,8 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     const guideTurn = fromComposer ? beginTurn(text) : null
     try {
       const res = await window.api.sendTaskChatMessage({
+        ...(threadId && {threadId}),
+        ...(decisionRef && {decisionRef}),
         text,
         onboardingExample: guideTurn?.onboardingExample,
         providerId: providerId || undefined,
@@ -715,6 +735,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       activeSendKeyRef.current = null
       manualStopRequestedRef.current = false
       setSending(false)
+      onScopedTurn?.()
       setLiveSteps([])
       setLiveSkill(null)
       setLiveStage(null)
@@ -891,7 +912,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       commitQueues(setThreadQueuePaused(queuesRef.current, targetKey, true))
     }
     try {
-      const res = await window.api.cancelTaskChatMessage()
+      const res = await window.api.cancelTaskChatMessage(threadId)
       if (!res.ok) setError(t('当前请求无法停止，请稍候'))
     } catch (err) {
       setError(err instanceof Error ? err.message : t('停止请求失败'))
@@ -967,6 +988,33 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     }
     return breaks
   }, [activeMessagePool, hiddenMessageCount, renderedMessages])
+  // Streaming text and live tool progress change independently of persisted history.
+  const historyItems = useMemo(() => (
+    renderedMessages.map((msg) => (
+      <div key={msg.id} className="space-y-3">
+        {segmentBreakMessageIds.has(msg.id) && (
+          <div className="flex items-center gap-2 py-1 text-[11.5px] text-[#8F959E]">
+            <div className="h-px flex-1 bg-[#EBEDF0]" />
+            <span>{t('新上下文段 · 已同步最新记忆与交接摘要')}</span>
+            <div className="h-px flex-1 bg-[#EBEDF0]" />
+          </div>
+        )}
+        <TaskChatMessageItem
+          msg={msg}
+          isCopied={copiedId === msg.id}
+          isUndoing={undoingId === msg.id}
+          rowById={msg.attachedRowIds?.length || msg.handoffReceipt?.rowId ? rowById : NO_ROWS}
+          repeatedTitles={msg.attachedRowIds?.length ? repeatedTitles : NO_TITLES}
+          locale={locale}
+          onCopy={handleCopyMessage}
+          onUndo={handleUndo}
+          onSelectRowById={onSelectRowById}
+          onOpenImage={setLightboxImage}
+        />
+      </div>
+    ))
+  ), [renderedMessages, segmentBreakMessageIds, copiedId, undoingId, rowById, repeatedTitles,
+    locale, handleCopyMessage, handleUndo, onSelectRowById])
   const activeMessagePoolRef = useRef(activeMessagePool)
   activeMessagePoolRef.current = activeMessagePool
   const getPreviousUserMessage = useCallback(() => {
@@ -991,13 +1039,13 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       <ChatHistory
         active={visible}
         sending={sending}
-        scrollContextKey="main"
+        scrollContextKey={threadId ?? "main"}
         prependAnchorKey={renderedMessages[0]?.id}
         tailAnchorKey={renderedMessages[renderedMessages.length - 1]?.id}
         className="px-3.5 py-4 space-y-4 text-[14px] leading-[1.6]"
       >
         {activeMessagePool.length === 0 ? (
-          <TaskChatEmptyState sending={sending} onSelectStarter={handleSelectStarter} />
+          <TaskChatEmptyState tagChat={!!threadId} sending={sending} onSelectStarter={handleSelectStarter} />
         ) : (
           <>
             <TaskChatHistoryControls
@@ -1010,33 +1058,12 @@ export const TaskChatPanel = memo(function TaskChatPanel({
               onLoadOlder={handleLoadOlderClick}
               onToggleIgnoredReceipts={handleToggleIgnoredReceipts}
             />
-            {renderedMessages.map((msg) => (
-              <div key={msg.id} className="space-y-3">
-                {segmentBreakMessageIds.has(msg.id) && (
-                  <div className="flex items-center gap-2 py-1 text-[11.5px] text-[#8F959E]">
-                    <div className="h-px flex-1 bg-[#EBEDF0]" />
-                    <span>{t('新上下文段 · 已同步最新记忆与交接摘要')}</span>
-                    <div className="h-px flex-1 bg-[#EBEDF0]" />
-                  </div>
-                )}
-                <TaskChatMessageItem
-                  msg={msg}
-                  isCopied={copiedId === msg.id}
-                  isUndoing={undoingId === msg.id}
-                  rowById={msg.attachedRowIds?.length || msg.handoffReceipt?.rowId ? rowById : NO_ROWS}
-                  repeatedTitles={msg.attachedRowIds?.length ? repeatedTitles : NO_TITLES}
-                  locale={locale}
-                  onCopy={handleCopyMessage}
-                  onUndo={handleUndo}
-                  onSelectRowById={onSelectRowById}
-                  onOpenImage={setLightboxImage}
-                />
-              </div>
-            ))}
+            {historyItems}
           </>
         )}
 
         <TaskChatLiveStatus
+          threadId={threadId}
           sending={sending}
           streamingText={streamingText}
           liveStage={liveStage}
@@ -1106,7 +1133,8 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           onSendComposer={handleSendComposer}
           onEnqueueComposer={handleEnqueueComposer}
           onCancel={handleCancelComposer}
-          onOpenMemoryModal={openMemoryModal}
+          tagChat={!!threadId}
+          onOpenMemoryModal={onScopedContext ?? openMemoryModal}
           onPickImages={handlePickImages}
           onIngestFiles={ingestImageFiles}
           onReadClipboardImages={handleReadClipboardImages}

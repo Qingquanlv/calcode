@@ -498,6 +498,7 @@ app.whenReady().then(async () => {
     getDashboardSnapshot: (input) => analyticsService.getDashboardSnapshot(input),
     listTriageQueue: () => triageQueueService?.listQueue() ?? [],
     onProgress: streams.progress,
+    onState: (thread, state) => send('onTaskChatState', thread, state),
     onChatUpdated: () => send('onTaskChatUpdated'),
     onAutomationSaved: calendarMutated,
     onReplyCompleted: payload => {

@@ -274,6 +274,7 @@ export interface RestoreCalendarAutomationResult {
 }
 
 export interface CreateScheduledTaskInput {
+  dependsOnEventIds?: string[]
   tagId?: string | null
   tagName?: string | null
   title: string
@@ -400,6 +401,8 @@ export interface SubtaskPublishActionResult {
 }
 
 export interface CalendarEventItem {
+  /** Local only. Null explicitly removes the review window. */
+  reviewScope?: string | null
   eventId: string
   baseEventId: string
   title: string
@@ -417,6 +420,8 @@ export interface CalendarEventItem {
 }
 
 export interface CreateCalendarEventInput {
+  /** Local only. Null explicitly removes the review window. */
+  reviewScope?: string | null
   projectName?: string
   title: string
   startAt: number
@@ -427,6 +432,8 @@ export interface CreateCalendarEventInput {
 }
 
 export interface UpdateCalendarEventInput {
+  /** Local only. Null explicitly removes the review window. */
+  reviewScope?: string | null
   eventId: string
   baseEventId?: string
   occurrenceAt?: number

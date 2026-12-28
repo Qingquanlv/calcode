@@ -81,6 +81,7 @@ import type {
   TaskChatMemoryStatus,
   TaskChatMessage,
   TaskChatProgressEvent,
+  TaskChatState,
   VoiceInputEvent
 } from './types/chat'
 
@@ -156,6 +157,7 @@ export interface ElectronAPI {
     attachedImages?: TaskChatImageAttachment[]
     activeSection?: AppSection
     threadId?: string
+    decisionRef?: { itemId: string; lastMessageTs: number; eventId: string | null }
   }): Promise<{
     userMessage: TaskChatMessage
     assistantMessage: TaskChatMessage
@@ -168,15 +170,17 @@ export interface ElectronAPI {
   readClipboardTaskChatImages(): Promise<TaskChatImageBatchResult>
   getTaskChatImageDataUrl(storageName: string): Promise<string | null>
   deleteTaskChatDraftImage(storageName: string): Promise<{ ok: boolean }>
-  cancelTaskChatMessage(): Promise<{ ok: boolean }>
+  cancelTaskChatMessage(threadId?: string): Promise<{ ok: boolean }>
   discardTaskChatThread(threadId: string): Promise<{ ok: boolean }>
   onTaskChatProgress?(cb: (event: TaskChatProgressEvent) => void): () => void
+  getTaskChatStates(): Promise<Record<string, TaskChatState>>
+  onTaskChatState(cb: (thread: string, state: TaskChatState) => void): () => void
   undoTaskChatMessage(messageId: string): Promise<{
     ok: boolean
     message: TaskChatMessage | null
     error?: string
   }>
-  getTaskChatMemoryStatus(): Promise<TaskChatMemoryStatus>
+  getTaskChatMemoryStatus(threadId?: string): Promise<TaskChatMemoryStatus>
   getTaskChatMemoryFiles(): Promise<TaskChatMemoryFiles>
   saveTaskChatMemoryFile(input: {
     target: 'memory' | 'user' | 'daily'
@@ -232,6 +236,10 @@ export interface ElectronAPI {
   listTags(): Promise<TagRecord[]>
   upsertTag(input: UpsertTagInput): Promise<TagRecord>
   deleteTag(input: DeleteTagInput): Promise<DeleteTagResult>
+  getWorkbench(): Promise<import('./workbench').WorkSnapshot>
+  saveWorkProfile(scope: import('./workbench').WorkScope, patch: import('./workbench').WorkProfile): Promise<import('./workbench').WorkProfile>
+  getTagPlan(tagId: string): Promise<import('./workbench').Breakdown | null>
+  confirmTagPlan(input: {tagId:string; id:string; action:'schedule'|'discard'|'launch'}): Promise<string[]>
   openTagSharedDir(tagId: string): Promise<{ ok: boolean; path?: string; error?: string }>
   listTagSharedFiles(tagId: string): Promise<{ dirPath: string; files: TagSharedFileEntry[] }>
   readTagSharedFile(input: {

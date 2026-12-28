@@ -205,6 +205,32 @@ describe('OpenClaw + Hermes Long-Chat Memory Architecture', () => {
     expect(longConvo[3].content).toBe(bigPayload)
   })
 
+  it('retains structured IDs, status and errors between long tool fields within the request budget', () => {
+    const payload = JSON.stringify({
+      notes: '字'.repeat(8000), eventId: 'draft-17', status: 'failed', error: '项目未绑定',
+      title: '行'.repeat(8000)
+    })
+    const projected = pruneToolResultsInMemory([
+      { role: 'user', content: '查一下' },
+      { role: 'assistant', tool_calls: [
+        { id: 'check', type: 'function', function: { name: 'inspect_automation_status', arguments: '{}' } }
+      ] },
+      { role: 'tool', content: payload, tool_call_id: 'check' }
+    ], { contextBudgetTokens: 1200 })
+    expect(projected.tokens).toBeLessThanOrEqual(1200)
+    expect(JSON.parse(String(projected.messages.at(-1)?.content))).toMatchObject({
+      eventId: 'draft-17', status: 'failed', error: '项目未绑定'
+    })
+  })
+
+  it('merges overlapping memory matches without dropping neighboring decisions', () => {
+    memoryStore.writeMemory({ target: 'memory', content: '部署计划\n部署待办：测试\n部署决策：灰度\n验收' })
+    const hits = memoryStore.searchMemory('部署')
+    expect(hits).toHaveLength(1)
+    expect(hits[0].snippet).toContain('部署决策：灰度')
+    expect(hits[0].snippet).toContain('部署待办：测试')
+  })
+
   it('preserves critical identifiers during compaction', async () => {
     const session = cache.createChatSession({
       dayBucket: '2026-12-19',

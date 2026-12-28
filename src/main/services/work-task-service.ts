@@ -157,6 +157,7 @@ export class WorkTaskService {
         sourceRef: input.sourceRef ?? null,
         sourceUrl: input.sourceUrl ?? null,
         description: input.description ?? null,
+        dependsOnEventIds: input.dependsOnEventIds,
         agentTool: input.agentTool ?? null,
         agentModel: input.agentModel ?? null,
         agentEffort: input.agentEffort ?? null,

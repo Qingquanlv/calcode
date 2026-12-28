@@ -510,6 +510,20 @@ describe('main chat drafts (#100)', () => {
       fields = harness.flush()
       expect(fields.find(el => el.type === 'textarea')!.props.value).toBe('主会话语音完成')
 
+      await micBtn.props.onClick!()
+      emitVoice({ type: 'partial', text: '第二' })
+      fields = harness.flush()
+      await fields.find(el => el.props['aria-label'] === '停止语音输入')!.props.onClick!()
+      emitVoice({ type: 'final', text: '第二句话' })
+      fields = harness.flush()
+      expect(fields.find(el => el.type === 'textarea')!.props.value).toBe('主会话语音完成 第二句话')
+      fields.find(el => el.type === 'textarea')!.props.onChange!({ target: { value: '主会话语音完成' } })
+      await micBtn.props.onClick!()
+      emitVoice({ type: 'partial', text: '临时' })
+      fields = harness.flush()
+      fields.find(el => el.type === 'textarea')!.props.onChange!({ target: { value: '主会话语音完成' } })
+      emitVoice({ type: 'final', text: '不应覆盖手改' })
+
       // Subsequent voice events (e.g., started from a sub-session composer) must be ignored by main chat
       emitVoice({ type: 'partial', text: '子会话语音内容' })
       emitVoice({ type: 'final', text: '子会话语音内容' })

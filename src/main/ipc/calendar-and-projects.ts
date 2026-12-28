@@ -1,3 +1,5 @@
+import { workSnapshot, saveProfile } from '../services/workbench'
+import { confirmPlan, getPlan } from '../services/tag-plan'
 import { resolveReopenedRunState } from '../../shared/calendar-events'
 import { isSubtaskSessionAcceptable, isSubtaskSessionUnfinished } from '../../shared/dashboard-completion'
 import { t } from '../../shared/i18n'
@@ -95,8 +97,14 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     try {
       return await syncCalendar(() => pushCalendarChanges(cache, ops, async (op) => {
         // An unnamed draft follows macOS, never a preference changed after creation.
-        if (op.kind === 'create') return createCalendarEvent(helperPath, op.input)
-        if (op.kind === 'update') return updateCalendarEvent(helperPath, op.input)
+        if (op.kind === 'create') {
+          const { reviewScope: _local, ...input } = op.input
+          return createCalendarEvent(helperPath, input)
+        }
+        if (op.kind === 'update') {
+          const { reviewScope: _local, ...input } = op.input
+          return updateCalendarEvent(helperPath, input)
+        }
         await deleteCalendarEvent(helperPath, op.input)
         return null
       }))
@@ -601,6 +609,22 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     triageQueueService?.notifyBoardUpdated()
     return res
   })
+  handle('getWorkbench', () => workSnapshot(cache))
+  handle('saveWorkProfile', (scope,patch) => saveProfile(cache,scope,patch))
+  handle('getTagPlan', tagId => getPlan(cache,tagId))
+  handle('confirmTagPlan', async input => {
+    const plan = getPlan(cache,input.tagId)
+    const project = plan?.projectId && plan.id===input.id && input.action!=='discard' && plan.steps.some(step=>step.agentTool)
+      ? cache.getProjectById(plan.projectId) : null
+    const baseBranch = project ? (await listGitBranches(project.rootPath)).defaultBranch : null
+    const ids = confirmPlan(cache,input,settingsStore.getDefaultWriteCalendar(),Date.now(),baseBranch)
+    deps.taskChatService.planResolved(input.tagId)
+    if (ids.length) {
+      calendarSessionScheduler?.requestTick?.()
+      triageQueueService?.notifyBoardUpdated()
+    }
+    return ids
+  })
   handle('openTagSharedDir', async tagId => {
     const cleanId = typeof tagId === 'string' ? tagId.trim() : ''
     if (!cleanId || !cache.getTag(cleanId)) {
@@ -621,7 +645,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   })
   handle('listTagSharedFiles', tagId => {
     const cleanId = typeof tagId === 'string' ? tagId.trim() : ''
-    if (!cleanId) return { dirPath: '', files: [] }
+    if (!cleanId || !cache.getTag(cleanId)) return { dirPath: '', files: [] }
     try {
       return listTagSharedFiles(cleanId, deps.tagSharedBaseDir)
     } catch {
@@ -631,7 +655,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   handle('readTagSharedFile', input => {
     const cleanId = typeof input?.tagId === 'string' ? input.tagId.trim() : ''
     const fileName = typeof input?.fileName === 'string' ? input.fileName : ''
-    if (!cleanId || !fileName) {
+    if (!cleanId || !fileName || !cache.getTag(cleanId)) {
       return { ok: false, error: t('无效的共享文件名') }
     }
     return readTagSharedFilePreview(cleanId, fileName, { baseDir: deps.tagSharedBaseDir })

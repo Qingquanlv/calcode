@@ -54,6 +54,7 @@ export function applyPendingOpsToEvents(
       next.set(op.tempId, {
         eventId: op.tempId,
         baseEventId: op.tempId,
+        ...(op.input.reviewScope !== undefined && { reviewScope: op.input.reviewScope }),
         title: op.input.title.trim(),
         projectName: op.input.projectName?.trim() || null,
         calendarName: calName,
@@ -72,6 +73,7 @@ export function applyPendingOpsToEvents(
       const calendarName = op.input.calendarName || ev.calendarName
       next.set(op.eventId, {
         ...ev,
+        ...(op.input.reviewScope !== undefined && { reviewScope: op.input.reviewScope }),
         title: op.input.title.trim(),
         projectName: op.input.projectName?.trim() || null,
         startAt: op.input.startAt,
@@ -119,8 +121,9 @@ export function mergeRangeEventsIntoCache(
       continue
     }
     // EventKit has no CalCode project field. Only the same occurrence keeps it.
-    if (!incoming.projectName && ev.projectName) {
-      byId.set(ev.eventId, { ...incoming, projectName: ev.projectName })
+    if ((!incoming.projectName && ev.projectName) || ev.reviewScope) {
+      byId.set(ev.eventId, { ...incoming, projectName: incoming.projectName || ev.projectName,
+        ...(ev.reviewScope && !incoming.allDay && { reviewScope: ev.reviewScope }) })
     }
   }
   return Array.from(byId.values()).sort((a, b) => a.startAt - b.startAt || a.endAt - b.endAt)

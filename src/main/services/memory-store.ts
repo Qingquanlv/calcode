@@ -405,7 +405,6 @@ export class MemoryStore {
         const positions = terms.map(term => lower.indexOf(term)).filter(index => index >= 0)
         if (!positions.length) continue
         const score = positions.length * boost
-        if (matches.length === limit && score <= matches[limit - 1].score) continue
 
         // A long preceding line must not push the actual match out of the preview.
         let first = Math.max(0, i - 1)
@@ -417,6 +416,21 @@ export class MemoryStore {
           const body = line.slice(from, from + 318).replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/g, '')
           snippet = (from ? '…' : '') + body + (from + 318 < line.length ? '…' : '')
         }
+        // Neighboring hits share context. Keep the strongest score and one bounded excerpt.
+        const overlap = matches.find(item => item.hit.file === file &&
+          item.hit.lineEnd >= first + 1 && item.hit.lineStart <= last + 1)
+        if (overlap) {
+          const start = Math.min(first, overlap.hit.lineStart - 1)
+          const end = Math.max(last, overlap.hit.lineEnd - 1)
+          const combined = lines.slice(start, end + 1).join('\n').trim()
+          if (combined.length <= 320) {
+            overlap.hit = { file, lineStart: start + 1, lineEnd: end + 1, snippet: combined }
+            overlap.score = Math.max(score, overlap.score)
+            matches.sort((a, b) => b.score - a.score)
+            continue
+          }
+        }
+        if (matches.length === limit && score <= matches[limit - 1].score) continue
         if (matches.some(item => item.hit.file === file && item.hit.snippet === snippet)) continue
         matches.push({ score, hit: { file, lineStart: first + 1, lineEnd: last + 1, snippet } })
         matches.sort((a, b) => b.score - a.score)

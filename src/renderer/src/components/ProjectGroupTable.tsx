@@ -1,3 +1,5 @@
+import type { Workbench } from './Workbench'
+import { ChatStateBadge } from './ChatStateBadge'
 import { ganttWindow, layoutGanttGroups, type GanttWindow } from '../utils/gantt-window'
 import { useId } from 'react'
 import { t } from '../../../shared/i18n'
@@ -10,6 +12,7 @@ import {
   ChevronsLeft,
   ChevronsRight,
   Folder,
+  FolderOpen,
   Link2,
   Loader2,
   MessageSquareText,
@@ -84,9 +87,9 @@ export function ProjectTableHeader({
             className="inline-flex items-center gap-1 hover:text-[#245BDB] cursor-pointer"
           >
             {allCollapsed ? <ChevronRight className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-            {t('任务')}
+            {t('任务树')}
           </button>
-        ) : <span>{t('任务')}</span>}
+        ) : <span>{t('任务树')}</span>}
         <button
           type="button"
           onClick={onToggleCollapse}
@@ -111,6 +114,7 @@ export function ProjectTableHeader({
 }
 
 export interface ProjectGroupTableProps {
+  workbench?: Workbench
   groups: ProjectGroup[]
   rowWindow?: GanttWindow
   width: number
@@ -196,14 +200,25 @@ export function CompletionButton({ row, pendingCompletionId, onToggleCompletion 
   )
 }
 
-export function GroupHeader({ group, collapsed, onToggle }: {
+export function GroupHeader({ group, collapsed, onToggle, workbench }: {
+  workbench?: Workbench
   group: ProjectGroup
   collapsed: boolean
   onToggle: (key: string) => void
 }) {
   const isTagGroup = group.groupKind === 'tag' || group.groupKey.startsWith('task:')
   const Icon = isTagGroup ? Tag : Folder
+  const tagId = isTagGroup && group.rows[0]?.tagId
+  const progress = tagId ? workbench?.index.tagProgress.get(tagId) : undefined
+  const completed = progress?.completed ?? group.completedCount ?? 0
+  const total = progress?.total ?? group.rows.length
+  const count = !group.isUnassigned && completed > 0
+    ? t('{0}/{1} 完成', completed, total)
+    : t('{0} 项', total)
+  const withChat = Boolean(workbench && tagId)
+  const waiting = tagId && workbench?.index.byTag.get(tagId)
   return (
+    <div className="@container/group flex items-center bg-[#F6F8FC]">
     <button
       type="button"
       aria-expanded={!collapsed}
@@ -211,33 +226,54 @@ export function GroupHeader({ group, collapsed, onToggle }: {
       title={group.projectName}
       onClick={() => onToggle(group.groupKey)}
       style={{ height: GROUP_HEADER_HEIGHT }}
-      className="w-full pl-2.5 pr-3 flex items-center gap-1.5 hover:bg-black/5 transition-colors cursor-pointer text-left focus-visible:-outline-offset-2 focus-visible:outline-primary"
+      className="min-w-0 flex-1 pl-2.5 pr-2 flex items-center gap-1.5 hover:bg-black/5 transition-colors cursor-pointer text-left focus-visible:-outline-offset-2 focus-visible:outline-primary"
     >
       {collapsed ? (
         <ChevronRight className="w-4 h-4 text-[#8F959E] shrink-0" />
       ) : (
         <ChevronDown className="w-4 h-4 text-[#8F959E] shrink-0" />
       )}
-      <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-text-primary">
-        <Icon aria-hidden="true" className="size-4 shrink-0" style={{ color: group.pillStyle.text }} />
-        <span className="truncate">{group.projectName}</span>
-      </span>
-      {group.taskProjectName && (
-        <span title={group.taskProjectName} className="truncate max-w-[40%] border-l border-border pl-2 ml-0.5 text-[11px] text-text-secondary">
-          {group.taskProjectName}
+      <Icon aria-hidden="true" className="size-4 shrink-0" style={{ color: group.pillStyle.text }} />
+      <span className={withChat ? 'min-w-0 flex-1' : 'contents'}>
+        <span className="block truncate text-sm font-semibold leading-[18px] text-text-primary">
+          {workbench && group.isUnassigned ? t('独立任务') : group.projectName}
         </span>
-      )}
-      {group.hint && <span className="text-[11px] text-text-secondary shrink-0">{group.hint}</span>}
-      <span className="ml-auto text-[11px] text-text-secondary tabular-nums shrink-0 whitespace-nowrap">
-        {!group.isUnassigned && group.completedCount && group.completedCount > 0
-          ? t('{0}/{1} 完成', group.completedCount, group.rows.length)
-          : t('{0} 项', group.rows.length)}
+        <span className={withChat ? 'flex items-center gap-1.5 text-[11px] leading-[14px] text-text-secondary' : 'contents'}>
+          {group.taskProjectName && (
+            <span title={group.taskProjectName} className={withChat ? 'truncate' : 'truncate max-w-[40%] border-l border-border pl-2 ml-0.5 text-[11px] text-text-secondary'}>
+              {group.taskProjectName}
+            </span>
+          )}
+          {group.hint && <span className="truncate text-[11px] text-text-secondary">{group.hint}</span>}
+          <span className={`${withChat ? '' : 'ml-auto'} text-[11px] text-text-secondary tabular-nums shrink-0 whitespace-nowrap`}>
+            {withChat && group.taskProjectName ? '· ' : ''}{count}
+          </span>
+          {waiting && waiting.length > 0 && (
+            <span title={waiting.map(entry => entry.title).join('\n')} className="shrink-0 font-medium text-amber-700">
+              {t('需要我')} {waiting.length}
+            </span>
+          )}
+        </span>
       </span>
     </button>
+    {workbench && tagId && <>
+      <button type="button" className="inline-flex items-center gap-0.5 text-[11px] text-primary shrink-0 hover:underline cursor-pointer"
+        title={t('打开标签主会话')} onClick={()=>workbench.open(`tag:${tagId}`)}>
+        <MessageSquareText aria-hidden="true" className="size-3.5 @min-[290px]/group:hidden" />
+        <span className="@max-[290px]/group:sr-only">{t('主会话')}</span>
+        <ChatStateBadge thread={`tag:${tagId}`} />
+      </button>
+      <button type="button" className="p-1.5 mr-1 text-[#646A73] cursor-pointer hover:text-primary" title={t('打开共享目录')}
+        onClick={()=>void window.api.openTagSharedDir(tagId).then(res=>{
+          if(!res.ok) workbench.toast(res.error || t('无法打开共享目录'),'error')
+        }).catch(err=>workbench.toast(String(err),'error'))}><FolderOpen size={14}/></button>
+    </>}
+    </div>
   )
 }
 
 export function ProjectGroupTable({
+  workbench,
   groups,
   rowWindow,
   width,
@@ -305,7 +341,7 @@ export function ProjectGroupTable({
           >
             {/* Group Header Row */}
             {group.hasHeader && (
-              <GroupHeader group={group} collapsed={isGroupCollapsed} onToggle={onToggleProject} />
+              <GroupHeader workbench={workbench} group={group} collapsed={isGroupCollapsed} onToggle={onToggleProject} />
             )}
 
             {beforeRows > 0 && <div style={{ height: beforeRows }} />}
@@ -315,7 +351,8 @@ export function ProjectGroupTable({
                 const source = resolveTaskSourceKind(row.sourceKind)
                 const priority = isTaskPriority(row.priority) ? row.priority : 'P1'
                 const toolMeta = row.tool ? TOOL_META[row.tool] : null
-                const isSelected = selectedRowId === row.rowId
+                const isSelected = selectedRowId === row.rowId || (workbench?.panel==='review' && workbench.selected?.item?.rowId===row.rowId)
+                const affected = workbench && row.plannedBlocks.some(b=>workbench.affected.has(b.eventId))
                 const isLinked = row.tool !== null && row.sessionId !== null
                 const project = rowProjectName(row)
                 const isTagGroup = group.groupKind === 'tag' || group.groupKey.startsWith('task:')
@@ -360,8 +397,8 @@ export function ProjectGroupTable({
                       locatedRows?.has(row.rowId)
                         ? 'bg-[#78A6FF]'
                         : isSelected
-                          ? 'bg-[#93B8FF] shadow-[inset_4px_0_0_#1E40AF]'
-                          : isAttached
+                          ? 'bg-[#EDF3FF] shadow-[inset_3px_0_0_#245BDB]'
+                          : affected ? 'bg-amber-50' : isAttached
                             ? 'bg-[#E2ECFF] shadow-[inset_2px_0_0_#60A5FA]'
                             : hoveredRowId === row.rowId
                               ? 'bg-[#F7F9FC]'
@@ -388,11 +425,13 @@ export function ProjectGroupTable({
                             …{row.sessionId.slice(-5)}
                           </span>
                         )}
-                        <TaskStatusBadge
+                        {workbench && ['ready_review','answered'].includes(workbench.byRow.get(row.rowId)?.category ?? '')
+                          ? <span className="text-[10px] text-emerald-700">{t('待验收')}</span>
+                          : <TaskStatusBadge
                           status={row.status}
                           unavailable={row.bindingSource === 'unavailable'}
                           size={compact ? 'xs' : 'sm'}
-                        />
+                        />}
                         {row.dependencyState === 'waiting' && (
                           <span
                             data-dependency-badge="waiting"

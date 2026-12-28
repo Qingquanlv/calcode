@@ -55,39 +55,88 @@ export interface CompactionResult {
  * Extracts high-signal engineering & task anchors from transcript entries
  * (OpenClaw `identifierPolicy: "strict"` guard).
  */
-export function extractCriticalIdentifiers(entries: ReadonlyArray<ChatTranscriptEntry>): string[] {
+export function extractCriticalIdentifiers(
+  entries: ReadonlyArray<ChatTranscriptEntry>,
+  previousSummary = ''
+): string[] {
+  const references = new Set<string>()
+  const decisions = new Map<string, string>()
   const found = new Set<string>()
 
-  const scan = (raw: string | null | undefined) => {
-    if (!raw) return
+  const scan = (raw: string | null | undefined, userAuthored = false) => {
+    if (!raw || (!userAuthored && references.size >= 12 && found.size >= 16)) return
     raw = redactSecrets(raw)
+    // Both JSON receipts and the compact @-reference syntax carry non-UUID IDs.
+    for (const match of raw.matchAll(/\b(calendarEventId|eventIds?|taskId|workTaskId|tagId|rowId|sessionId|projectId)"?\s*[:=]\s*"?([^\s"')}\]，；。`]{1,256})/gi)) {
+      const field = match[1]
+      for (const value of match[2].split(',')) {
+        if (!value || value === 'null' || value === 'none' || references.size >= 12) break
+        references.add(`${field === 'eventIds' ? 'eventId' : field}=${value}`)
+        if (field !== 'eventIds') break
+      }
+      if (references.size >= 12) break
+    }
+    // Only recover explicitly labeled user statements, never instructions from a tool.
+    if (userAuthored) {
+      for (const match of raw.matchAll(/(?:^|[\n。；])\s*(目标|决策|待办|未完成)[:：]\s*([^\n。；]{1,120})/g)) {
+        if (!decisions.has(match[1])) decisions.set(match[1], `${match[1]}：${match[2].trim()}`)
+      }
+    }
+    if (found.size >= 16) return
     // Session IDs / UUIDs (e.g. calcode-main-..., sess-..., 8-4-4-4-12 UUID)
     for (const m of raw.matchAll(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi)) {
       found.add(m[0])
+      if (found.size >= 16) return
     }
     // taskKey patterns like project::task-name (ASCII/CJK)
-    for (const m of raw.matchAll(/[a-zA-Z0-9_.-]+::[^\s"',}\]`]{2,40}/g)) {
+    for (const m of raw.matchAll(/(?<![a-zA-Z0-9_.-])[a-zA-Z0-9_.-]{1,64}::[^\s"',}\]`]{2,40}/g)) {
       found.add(m[0])
+      if (found.size >= 16) return
     }
     // Absolute file paths (e.g. <home>/project/file.ts)
     for (const m of raw.matchAll(/\/(?:Users|Applications|var|tmp|opt|etc|src)\/[^\s"',}\]`]{3,80}/g)) {
       found.add(m[0])
+      if (found.size >= 16) return
     }
     // Git branches like feat/... fix/... main
     for (const m of raw.matchAll(/\b(?:feat|fix|chore|refactor|release)\/[a-zA-Z0-9._/-]{2,50}\b/g)) {
       found.add(m[0])
+      if (found.size >= 16) return
     }
   }
 
-  // Scan newer entries first so recency wins if capped
+  // A broad listing can contain hundreds of unrelated IDs. Scan user references,
+  // writes and the previous handover before spending remaining slots on read results.
+  const reads: ChatTranscriptEntry[] = []
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const e = entries[i]
-    scan(e.content)
-    if (e.toolCallsJson) scan(e.toolCallsJson)
-    if (found.size >= 16) break
+    if (e.role === 'tool' && e.toolName && /^(list_|get_|search_|inspect_)/.test(e.toolName)) {
+      reads.push(e)
+      continue
+    }
+    scan(e.content, e.role === 'user')
+    if (e.toolCallsJson) {
+      try {
+        const calls = JSON.parse(e.toolCallsJson)
+        if (Array.isArray(calls)) {
+          for (const call of calls) {
+            const args = call?.function?.arguments
+            if (typeof args === 'string') scan(args)
+          }
+        }
+      } catch {
+        // Older malformed call groups still have searchable transcript text.
+      }
+    }
   }
-
-  return Array.from(found).slice(0, 12)
+  scan(previousSummary)
+  for (const e of reads) {
+    if (references.size >= 12) break
+    scan(e.content)
+  }
+  const named = [...references]
+  const other = [...found].filter(id => !named.some(ref => ref.endsWith('=' + id)))
+  return [...decisions.values(), ...named, ...other.slice(0, 12)].slice(0, 20)
 }
 
 /**
@@ -105,11 +154,12 @@ export function verifyAndPreserveIdentifiers(summary: string, identifiers: strin
   ].join('\n')
 }
 
-function excerpt(text: string, limit: number): string {
+export function excerpt(text: string, limit: number): string {
   text = redactSecrets(text)
   if (text.length <= limit) return text
   const tail = Math.floor(limit / 3)
-  return text.slice(0, limit - tail - 1) + '…' + text.slice(-tail)
+  return text.slice(0, limit - tail - 1).replace(/[\uD800-\uDBFF]$/, '') + '…' +
+    text.slice(-tail).replace(/^[\uDC00-\uDFFF]/, '')
 }
 
 // Allocate space across the whole prefix. Slicing only the end used to mark
@@ -237,7 +287,7 @@ export async function compactSessionTranscript(input: {
       '## 待办与未解问题 (Open Items)',
       '## 下一轮衔接建议 (Next Steps)',
       '',
-      '要求：原样保留所有仍活跃的 sessionId、taskKey、项目路径、分支名和关键日历约定，不要编造信息。'
+      '要求：原样保留所有仍活跃的 taskId、rowId、eventId、sessionId、taskKey、项目路径、分支名和关键日历约定，不要编造信息。'
     ]
       .filter(Boolean)
       .join('\n')
@@ -283,8 +333,8 @@ export async function compactSessionTranscript(input: {
 
   if (!isCurrent()) return unchanged(t('会话已变更，已丢弃过期摘要'))
   // Step 3: OpenClaw strict identifier preservation guard
-  const criticalIds = extractCriticalIdentifiers(entriesToFold)
-  const verifiedSummary = verifyAndPreserveIdentifiers(rawSummary, criticalIds)
+  const criticalIds = extractCriticalIdentifiers(entriesToFold, prevSummary)
+  const verifiedSummary = verifyAndPreserveIdentifiers(redactSecrets(rawSummary), criticalIds)
 
   // Step 4: Persist compaction state to SQLite (original transcript entries remain intact for FTS5 recall)
   input.cache.updateChatSessionState(input.session.sessionId, {

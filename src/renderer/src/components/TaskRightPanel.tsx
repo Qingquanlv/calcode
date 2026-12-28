@@ -13,9 +13,16 @@ import type { ThreadQueueState } from '../utils/chat-queue'
 import { STATUS_META } from '../utils/ui-tokens'
 import { SessionDetailDrawer } from './SessionDetailDrawer'
 import { TaskChatPanel } from './TaskChatPanel'
+import { ALL_REVIEWS, ReviewList, type Workbench } from './Workbench'
+import { TagChat } from './TagChat'
+import { ChatStateBadge, TagChatOption } from './ChatStateBadge'
+import { TriageInboxPanel } from './TriageInboxPanel'
 import type { ChatGuide } from './WorkspaceTips'
 
 export interface TaskRightPanelProps {
+  workbench?: Workbench
+  onDeepDive?: (text:string)=>void
+  onOpenWorkCalendar?: ()=>void
   chatGuide?: ChatGuide | null
   visible: boolean
   activeSection: AppSection
@@ -59,6 +66,7 @@ const WIDTH_STORAGE_KEY = 'calcode.task-right-panel-width'
 const MIN_WIDTH = 256 // A quarter of the minimum 1024px app window.
 
 export const TaskRightPanel = memo(function TaskRightPanel({
+  workbench, onDeepDive, onOpenWorkCalendar,
   chatGuide,
   visible,
   activeSection,
@@ -94,6 +102,18 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   onToast
 }: TaskRightPanelProps) {
   useSyncExternalStore(subscribeLanguage, getLanguagePreference, getLanguagePreference)
+  const [addingTag,setAddingTag] = useState(false)
+  const [creating,setCreating] = useState(false)
+  const panel = workbench?.panel ?? 'main'
+  const main = activeTabId === 'main' && panel === 'main'
+  const reviewing = activeTabId === 'main' && panel === 'review'
+  const lastViewed = useRef<Pick<TriageQueueItem,'itemId'|'lastMessageTs'|'eventId'|'tagId'> | null>(null)
+  const selectedDecision = workbench?.selected?.item
+  useEffect(()=>{
+    if (visible && reviewing) lastViewed.current = selectedDecision ?? null
+  },[visible,reviewing,selectedDecision])
+  const viewed = lastViewed.current
+  const decisionRef = viewed ? { itemId:viewed.itemId, eventId:viewed.eventId, lastMessageTs:viewed.lastMessageTs } : undefined
   const panelRef = useRef<HTMLElement>(null)
   const rowsRef = useRef(rows)
   rowsRef.current = rows
@@ -280,21 +300,22 @@ export const TaskRightPanel = memo(function TaskRightPanel({
           tabs[next].focus()
           tabs[next].click()
         }}
-        className="h-[42px] px-2 pt-1.5 bg-[#F5F6F7] border-b border-[#E2E4E8] flex items-end gap-1 shrink-0">
+        className="h-[48px] px-2 pt-1.5 overflow-x-auto [scrollbar-width:none] bg-[#F5F6F7] border-b border-[#E2E4E8] flex items-end gap-1 shrink-0">
         {/* Pinned Main Assistant Tab (hosts floating Triage approval card inside) */}
         <button
           type="button"
-          aria-pressed={activeTabId === 'main'}
-          onClick={() => onSelectTab('main')}
+          aria-pressed={main}
+          onClick={() => workbench ? workbench.open('main') : onSelectTab('main')}
           className={`h-[34px] px-2.5 rounded-t-lg text-xs inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer border border-b-0 ${
-            activeTabId === 'main'
+            main
               ? 'bg-white text-[#1F2329] font-semibold border-[#E2E4E8] -mb-px pb-px'
               : 'bg-transparent text-[#646A73] hover:text-[#1F2329] hover:bg-[#EAECEF] border-transparent'
           }`}
         >
           <Sparkles className="w-3.5 h-3.5 text-[#245BDB] shrink-0" />
           <span>{t('主会话')}</span>
-          {triageItems.length > 0 && (
+          {workbench && <ChatStateBadge />}
+          {!workbench && triageItems.length > 0 && (
             <span
               title={t('待决策')}
               className="px-1.5 py-0 rounded-full text-[10px] font-semibold bg-[#245BDB] text-white tabular-nums"
@@ -304,8 +325,27 @@ export const TaskRightPanel = memo(function TaskRightPanel({
           )}
         </button>
 
+        {workbench && <>
+          <button type="button" aria-pressed={reviewing} onClick={()=>workbench.open('review', workbench.agenda.windows.length > 1 || workbench.agenda.pending.length ? ALL_REVIEWS : undefined)}
+            className="shrink-0 h-[34px] px-2 text-xs text-text-secondary rounded-t-lg cursor-pointer aria-pressed:bg-white aria-pressed:text-primary aria-pressed:font-semibold">
+            {t('待决策')} {workbench.count>0 && <span className="text-white bg-primary rounded-full px-1.5">{workbench.count}</span>}
+          </button>
+          <select title={t('打开标签主会话')} aria-label={t('打开标签主会话')}
+            className="max-w-[28%] min-w-12 text-xs h-[34px] text-primary cursor-pointer"
+            onChange={e=>{
+              const id = e.target.value
+              setAddingTag(id==='new')
+              if (id==='new') workbench.open('main')
+              else if (id) workbench.open(`tag:${id}`)
+            }}
+            value={activeTabId==='main' && panel.startsWith('tag:') ? panel.slice(4) : ''}>
+            <option disabled value="">{t('标签')}</option>
+            <option value="new">＋ {t('新建标签主会话')}</option>
+            {workbench.snapshot.tags.map(tag => <TagChatOption key={tag.id} tag={tag} />)}
+          </select>
+        </>}
         {/* Dynamic Task Session Tabs */}
-        <div className="min-w-0 flex items-end gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
+        <div className="min-w-max flex items-end gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
           {openTaskTabs.map((tabRow) => {
             const isActive = activeTabId === tabRow.rowId
             const statusMeta = STATUS_META[tabRow.status]
@@ -390,15 +430,55 @@ export const TaskRightPanel = memo(function TaskRightPanel({
             onToast={onToast}
           />
         ))}
+        {workbench && <>
+          {main && addingTag && <form className="space-y-2 p-3 text-xs border-b bg-white border-[#E1E4EA]" onSubmit={async e=>{
+            e.preventDefault()
+            if (creating) return
+            const data = new FormData(e.currentTarget)
+            setCreating(true)
+            try {
+              await workbench.addTag(String(data.get('name')).trim(),String(data.get('project')||'')||null)
+              setAddingTag(false)
+              onBoardChanged()
+            } catch(err) {onToast(String(err),'error')} finally {setCreating(false)}
+          }}>
+            <strong>{t('新建标签主会话')}</strong>
+            <input name="name" autoFocus required maxLength={80} placeholder={t('输入标签名称')} className="block w-full px-2 py-1.5 border border-[#DEE0E3] rounded-md"/>
+            <select name="project" className="max-w-1/2 cursor-pointer">
+              <option value="">{t('未关联项目')}</option>
+              {workbench.snapshot.projects?.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}
+            </select>
+            <button type="submit" disabled={creating} className="ml-3 text-primary cursor-pointer">{t('新建')}</button>
+            <button type="button" className="ml-3 cursor-pointer" onClick={()=>setAddingTag(false)}>{t('取消')}</button>
+          </form>}
+          <div className={reviewing ? 'flex-1 min-h-0 overflow-y-auto bg-white' : 'hidden'}>
+            <ReviewList work={workbench} openCalendar={onOpenWorkCalendar ?? (()=>{})} rows={rows} openRow={onSelectRowById}
+              onRefresh={onRefreshTriage} onSummary={onDeepDive}>
+            <TriageInboxPanel embedded visible={visible && reviewing}
+              items={workbench.selected?.item ? [workbench.selected.item] : []}
+              onRefresh={onRefreshTriage} onOpenTaskTab={onSelectRowById} onOpenCalendarDate={onOpenCalendarDate}
+              onOpenNativeByRowId={handleOpenNativeByRowId} onDeepDiveInMainChat={onDeepDive}
+              onBoardChanged={onBoardChanged} onToast={onToast}/>
+            </ReviewList>
+          </div>
+          {workbench.snapshot.tags.filter(tag=>workbench.opened.includes(`tag:${tag.id}`)).map(tag=>{
+            const active = activeTabId==='main' && panel===`tag:${tag.id}`
+            return <TagChat decisionRef={viewed?.tagId === tag.id ? decisionRef : undefined} key={tag.id} tag={tag} work={workbench} visible={visible && active} tabHidden={!active}
+              activeSection={activeSection} rows={rows} windowStart={windowStart} windowEnd={windowEnd}
+              maxAttachments={maxAttachments} onBoardChanged={onBoardChanged} onToast={onToast}
+              onSelectRowById={onSelectRowById} onCalendarMutated={onCalendarMutated} onOpenSettings={onOpenSettings}/>
+          })}
+        </>}
         <TaskChatPanel
+          decisionRef={decisionRef}
           chatGuide={chatGuide}
-          visible={visible && activeTabId === 'main'}
-          tabHidden={activeTabId !== 'main'}
+          visible={visible && main}
+          tabHidden={!main}
           activeSection={activeSection}
           rows={rows}
           windowStart={windowStart}
           windowEnd={windowEnd}
-          triageItems={triageItems}
+          triageItems={workbench ? undefined : triageItems}
           attachedRows={attachedRows}
           attachedEvents={attachedEvents}
           draftInjection={draftInjection}

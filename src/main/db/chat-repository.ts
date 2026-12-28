@@ -6,6 +6,7 @@ import type {
   TaskChatImageAttachment,
   TaskChatMessage
 } from '../../shared/types'
+import { redactSecrets } from '../services/secret-redaction'
 import type { RunInTransaction } from './schema'
 
 interface TaskChatRow {
@@ -118,7 +119,7 @@ function escapeFtsPhrase(raw: string): string {
 }
 
 function buildMatchSnippet(text: string, query: string, maxLen = 280): string {
-  const clean = text.replace(/\s+/g, ' ').trim()
+  const clean = redactSecrets(text).replace(/\s+/g, ' ').trim()
   if (clean.length <= maxLen) return clean
   const idx = clean.toLowerCase().indexOf(query.toLowerCase())
   if (idx < 0) return `${clean.slice(0, maxLen)}…`
@@ -334,7 +335,7 @@ export class ChatRepository {
 
   /** Clears all persisted task assistant chat messages. */
   clearTaskChatMessages(): void {
-    this.db.prepare(`DELETE FROM task_chat_messages`).run()
+    this.db.prepare(`DELETE FROM task_chat_messages WHERE thread_id IS NULL`).run()
   }
 
   // ==================== Long-Chat Sessions & FTS5 Transcript ====================
@@ -603,7 +604,7 @@ export class ChatRepository {
   /** Find literal matches, or expand one match to the same turn in the same session. */
   searchChatTranscript(
     query: string,
-    opts?: { limit?: number; includeTools?: boolean; excludeSessionId?: string; turnOfSeq?: number }
+    opts?: { limit?: number; includeTools?: boolean; excludeSessionId?: string; turnOfSeq?: number; tagId?:string }
   ): ChatHistorySearchHit[] {
     const clean = query.trim()
     const limit = Math.max(1, Math.min(30, Math.trunc(opts?.limit ?? 10)))
@@ -617,14 +618,14 @@ export class ChatRepository {
         ${fts ? 'JOIN chat_transcript_fts ON e.seq = chat_transcript_fts.entry_seq' : ''}
         LEFT JOIN chat_sessions s ON s.session_id = e.session_id
         WHERE e.exclude_from_context = 0 AND e.content IS NOT NULL AND length(trim(e.content)) > 0
-          AND (s.session_key IS NULL OR s.session_key = 'main')
+          AND COALESCE(s.session_key,'main') = ?
           AND (${condition})
           AND (? = 1 OR e.role != 'tool')
           AND (? = '' OR e.session_id != ?)
         ORDER BY ${turn === undefined ? 'e.created_at DESC, e.seq DESC' : 'e.seq ASC'}
         LIMIT ?
       `)
-        .all(...params, opts?.includeTools ? 1 : 0, exclude, exclude, limit) as unknown as Array<{
+        .all(opts?.tagId ? `tag:${opts.tagId}` : 'main', ...params, opts?.includeTools ? 1 : 0, exclude, exclude, limit) as unknown as Array<{
         seq: number
         session_id: string
         day_bucket: string | null
@@ -657,7 +658,17 @@ export class ChatRepository {
     if (this.ftsEnabled && clean.replace(/\s+/g, '').length >= 3) {
       try {
         const hits = read('chat_transcript_fts MATCH ?', [escapeFtsPhrase(clean)], clean, true)
-        if (hits.length) return hits
+        if (hits.length && !opts?.includeTools) return hits
+        // The trigram index only contains the first 8,000 characters of tool replies.
+        // Merge literal tail hits with FTS results using the same stable ordering.
+        if (opts?.includeTools && hits.length) {
+          const extra = read(
+            "e.role = 'tool' AND length(e.content) > 8000 AND instr(lower(e.content), lower(?)) > 0",
+            [clean], clean
+          )
+          return [...new Map([...hits, ...extra].map(hit => [hit.seq, hit])).values()]
+            .sort((a, b) => b.createdAt - a.createdAt || b.seq - a.seq).slice(0, limit)
+        }
       } catch {
         // Queries unsupported by the local trigram tokenizer use the literal fallback.
       }

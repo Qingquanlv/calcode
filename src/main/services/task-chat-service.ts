@@ -1,3 +1,5 @@
+import { tagContext, scopedProfile } from './workbench'
+import { proposePlanTool } from './tag-plan'
 import { getLocale, t } from '../../shared/i18n'
 import { AGENT_DEFAULT_MODEL_ID, parseAgentProviderId, TOOL_LABELS } from '../../shared/agents'
 import { parseChatControl } from '../../shared/chat-commands'
@@ -27,6 +29,7 @@ import type {
   TaskChatMentionedRow,
   TaskChatMessage,
   TaskChatProgressEvent,
+  TaskChatState,
   ToolType,
   TriageQueueItem
 } from '../../shared/types'
@@ -47,6 +50,7 @@ import {
   stripPreviewDataUrl,
   type ChatAttachmentStore
 } from './chat-attachment-store'
+import { notifyAutomationSaved } from './tools/tool-context'
 import { runCalCodeToolLoop } from './chat-tool-loop'
 import {
   callCliChatCompletion,
@@ -57,6 +61,7 @@ import {
   compactSessionTranscript,
   DEFAULT_CONTEXT_BUDGET_TOKENS,
   computeCompactionSplitIndex,
+  excerpt,
   extractCriticalIdentifiers,
   PROTECT_RECENT_USER_TURNS_FOR_COMPACT,
   HARD_COMPACT_TRIGGER_RATIO,
@@ -92,11 +97,14 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set<TaskChatImageMimeType>([
 ])
 // The schema is sent on every tool round, even when the model calls no tools.
 const MANUAL_TOOL_TOKENS = estimateTextTokens(JSON.stringify(MANUAL_CHAT_TOOLS))
+const TAG_TOOLS = [...MANUAL_CHAT_TOOLS, proposePlanTool]
+const TAG_TOOL_TOKENS = estimateTextTokens(JSON.stringify(TAG_TOOLS))
 
 export interface TaskChatServiceDeps {
   cache: AppCacheDb
   settingsStore: SettingsStore
   attachmentStore?: ChatAttachmentStore
+  tagSharedBaseDir?: string
   memoryDir?: string
   memoryStore?: MemoryStore
   workTaskService?: WorkTaskService
@@ -120,6 +128,7 @@ export interface TaskChatServiceDeps {
   glabExecFn?: GhExecFn
   resolveRemoteSource?: typeof resolveProjectRemoteSource
   onProgress?: (event: TaskChatProgressEvent) => void
+  onState?: (thread: string, state: TaskChatState) => void
   onChatUpdated?: () => void
   onAutomationSaved?: () => void
   onReplyCompleted?: (payload: { content: string; isQuestioning: boolean }) => void
@@ -194,6 +203,7 @@ function buildStaticSystemPrompt(input: {
  * so the system prompt remains static across turns.
  */
 function buildTurnUserPrompt(input: {
+  tagContext?: string
   userText: string
   nowMs: number
   activeSection: AppSection
@@ -201,6 +211,7 @@ function buildTurnUserPrompt(input: {
   explicitSkill: TaskChatActiveSkill
   liveMemoryDelta?: string | null
   attachedRowHints: Array<{
+    rowId: string
     projectName: string
     taskTitle: string
     status: string
@@ -211,6 +222,7 @@ function buildTurnUserPrompt(input: {
   attachedEventHints: AttachedCalendarEventRef[]
   attachedImagePaths?: Array<{ path: string; name: string }>
   triageItems?: ReadonlyArray<TriageQueueItem>
+  decisionFocus?: 'current' | 'stale'
 }): string {
   const nowDate = new Date(input.nowMs)
   const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
@@ -238,7 +250,7 @@ function buildTurnUserPrompt(input: {
     for (const r of input.attachedRowHints) {
       const evSuffix = r.eventIds.length > 0 ? `, eventIds=${r.eventIds.join(',')}` : ''
       contextLines.push(
-        `- [${r.projectName}] ${r.taskTitle} (status=${r.status}, tool=${r.tool ?? 'none'}, sessionId=${r.sessionId ?? 'none'}${evSuffix})`
+        `- [${r.projectName}] ${r.taskTitle} (rowId=${r.rowId}, status=${r.status}, tool=${r.tool ?? 'none'}, sessionId=${r.sessionId ?? 'none'}${evSuffix})`
       )
     }
   }
@@ -277,11 +289,16 @@ function buildTurnUserPrompt(input: {
     )
   }
 
+  if (input.decisionFocus === 'stale') {
+    contextLines.push('用户查看的决策卡片已更新或失效。不得将原来的选项套用到其他任务，请先核对最新卡片。')
+  } else if (input.decisionFocus === 'current') {
+    contextLines.push('用户刚查看的决策卡片是下方第 1 项。用户询问方案时说明影响和依据，不代为确认。')
+  }
   if (input.triageItems && input.triageItems.length > 0) {
     const topItems = input.triageItems.slice(0, 5)
     contextLines.push(
       '',
-      `当前主会话上方「待决策」选项卡（共 ${input.triageItems.length} 项，仅当前轮次可见、不落盘；当用户提及“选 A/B/C”“上面待决策卡”等时请直接对应下列选项，必要时可调 get_session_turns 核查详情）：`
+      `工作台「待决策」选项卡（共 ${input.triageItems.length} 项，仅当前轮次可见、不落盘；当用户提及“选 A/B/C”“上面待决策卡”等时请直接对应下列选项，必要时可调 get_session_turns 核查详情）：`
     )
     topItems.forEach((item, idx) => {
       const toolLabel = item.tool === 'event' ? '日程任务' : (TOOL_LABELS[item.tool] ?? item.tool)
@@ -320,12 +337,14 @@ function buildTurnUserPrompt(input: {
     contextLines.push('', input.liveMemoryDelta.trim())
   }
 
+  if (input.tagContext) contextLines.push(input.tagContext)
   contextLines.push('</turn_context>', '', input.userText)
   return contextLines.join('\n')
 }
 
 function buildTranscriptAttachmentAnchor(
   attachedRowHints: Array<{
+    rowId: string
     projectName: string
     taskTitle: string
     tool: string | null
@@ -339,7 +358,7 @@ function buildTranscriptAttachmentAnchor(
   for (const r of attachedRowHints) {
     const evPart = r.eventIds.length > 0 ? `, eventIds=${r.eventIds.join(',')}` : ''
     refs.push(
-      `任务[${redactSecrets(r.projectName)}] ${redactSecrets(r.taskTitle)}(tool=${r.tool ?? 'none'}, sessionId=${r.sessionId ?? 'none'}${evPart})`
+      `任务[${redactSecrets(r.projectName)}] ${redactSecrets(r.taskTitle)}(rowId=${redactSecrets(r.rowId)}, tool=${r.tool ?? 'none'}, sessionId=${r.sessionId ?? 'none'}${evPart})`
     )
   }
   for (const ev of attachedEventHints) {
@@ -425,13 +444,56 @@ export class TaskChatService {
   private readonly memoryStore: MemoryStore
   private readonly explicitContextBudgetTokens?: number
   private activeAbortController: AbortController | null = null
-  private manualTurn: AbortController | null = null
+  private manualTurns = new Map<string, AbortController>()
+  private readonly chatStates = new Map<string, TaskChatState>()
+  private pendingWork = 0
   private stopped = false
-  /** Serial execution queue so background operations NEVER interrupt an active user turn. */
+  /** Serial execution queue so background operations never interrupt an active user turn. */
   private turnQueue: Promise<void> = Promise.resolve()
+
+  // Only committed replies and outstanding drafts survive a host restart.
+  // Never persist a transient "running" flag or emit one update per streamed token.
+  private settledState(key: string): TaskChatState {
+    if (key.startsWith('tag:') && this.deps.cache.getSetting(`plan:${key.slice(4)}`)) return 'plan'
+    const state = this.deps.cache.getSetting(`chat:reply:${key}`)
+    return state === 'question' || state === 'answered' || state === 'stopped' || state === 'error'
+      ? state : 'idle'
+  }
+
+  getChatStates(): Record<string, TaskChatState> {
+    const keys = [MAIN_SESSION_KEY, ...this.deps.cache.listTags().map(tag => `tag:${tag.id}`)]
+    return Object.fromEntries(keys.map(key => [key, this.chatStates.get(key) ?? this.settledState(key)]))
+  }
+
+  private setState(key: string, state: TaskChatState) {
+    if (key !== MAIN_SESSION_KEY && !key.startsWith('tag:')) return
+    if (this.chatStates.get(key) === state) return
+    this.chatStates.set(key, state)
+    try {
+      this.deps.onState?.(key, state)
+    } catch {
+      // A closing renderer must not interrupt a conversation or a committed action.
+    }
+  }
+
+  private restoreState(key: string) {
+    if (key.startsWith('ephemeral:')) return
+    try {
+      this.setState(key, this.settledState(key))
+    } catch {
+      // A status read after commit must not turn a successful write into a retry.
+      this.setState(key, 'idle')
+    }
+  }
+
+  planResolved(tagId: string) {
+    const key = `tag:${tagId}`
+    if (!this.manualTurns.has(key)) this.restoreState(key)
+  }
 
   private enqueueSerial<T>(work: () => Promise<T>): Promise<T> {
     const prev = this.turnQueue
+    this.pendingWork++
     let release!: () => void
     this.turnQueue = new Promise<void>((resolve) => {
       release = resolve
@@ -443,6 +505,7 @@ export class TaskChatService {
           if (this.stopped) throw new Error(t('主会话已停止'))
           return await work()
         } finally {
+          this.pendingWork--
           release()
         }
       })
@@ -479,7 +542,7 @@ export class TaskChatService {
 
   private buildDayRolloverHandover(prev: ChatSessionRecord): string | null {
     const entries = this.deps.cache.listChatTranscriptEntries(prev.sessionId, prev.compactedThroughSeq)
-    const conversational = entries.filter((e) => e.role === 'user' || e.role === 'assistant')
+    const conversational = entries.filter(e => (e.role === 'user' || e.role === 'assistant') && e.content?.trim())
     const prevSummary = prev.compactionSummary?.trim() || ''
     if (!prevSummary && conversational.length === 0) return null
 
@@ -487,7 +550,7 @@ export class TaskChatService {
     if (prevSummary) {
       sections.push(
         `### 上一时段累计摘要 (${prev.dayBucket})`,
-        redactSecrets(prevSummary).slice(0, 1100)
+        excerpt(prevSummary, 1100)
       )
     }
     const tail = conversational.slice(-4)
@@ -496,13 +559,12 @@ export class TaskChatService {
         `### 上一时段末尾对话衔接 (${prev.dayBucket})`,
         ...tail.map((e) => {
           const roleLabel = e.role === 'user' ? '用户' : '助手'
-          const clean = redactSecrets((e.content ?? '').trim()).replace(/\s+/g, ' ')
-          const clipped = clean.length > 380 ? `${clean.slice(0, 380)}…` : clean
+          const clipped = excerpt((e.content ?? '').trim(), 380).replace(/\s+/g, ' ')
           return `- [${roleLabel}] ${clipped}`
         })
       )
     }
-    const anchors = extractCriticalIdentifiers(entries.slice(-12))
+    const anchors = extractCriticalIdentifiers(entries.slice(-12), prevSummary)
     return verifyAndPreserveIdentifiers(sections.join('\n'), anchors)
   }
 
@@ -603,6 +665,7 @@ export class TaskChatService {
 
   getHistory(query?: number | TaskChatHistoryQuery): TaskChatMessage[] {
     const messages = this.deps.cache.listTaskChatMessages(query ?? 120)
+    if (typeof query === 'object' && query?.includeImagePreviews === false) return messages
     return this.attachmentStore ? this.attachmentStore.hydrateMessageImages(messages) : messages
   }
 
@@ -620,27 +683,31 @@ export class TaskChatService {
 
   clearHistory(): void {
     const candidateStorageNames = this.attachmentStore
-      ? this.deps.cache.listChatAttachmentStorageNames()
+      ? this.deps.cache.listChatAttachmentStorageNames(MAIN_SESSION_KEY)
       : []
     this.deps.cache.clearTaskChatMessages()
     // Soft-archive active LLM session (keeps transcripts intact for search_chat_history & rotates x-opencode-session)
     this.deps.cache.archiveActiveChatSessions(MAIN_SESSION_KEY, this.now())
+    this.deps.cache.setSetting('chat:reply:main', '')
+    if (!this.manualTurns.has(MAIN_SESSION_KEY)) this.setState(MAIN_SESSION_KEY, 'idle')
     this.cleanupUnreferencedAttachments(candidateStorageNames)
   }
 
   stop(): void {
     this.stopped = true
+    for (const turn of this.manualTurns.values()) turn.abort()
     this.cancelActive()
     this.activeAbortController?.abort()
   }
 
-  cancelActive(): { ok: boolean } {
+  cancelActive(threadId?: string): { ok: boolean } {
+    const manualTurn = this.manualTurns.get(threadId || MAIN_SESSION_KEY)
     // The button in the composer belongs to the user's turn, or falls back to cancelling active compaction.
-    if (this.manualTurn && !this.manualTurn.signal.aborted) {
-      this.manualTurn.abort(new Error(t('已手动停止本次对话')))
+    if (manualTurn && !manualTurn.signal.aborted) {
+      manualTurn.abort(new Error(t('已手动停止本次对话')))
       return { ok: true }
     }
-    if (this.activeAbortController && !this.activeAbortController.signal.aborted) {
+    if (!threadId && !this.manualTurns.size && this.activeAbortController && !this.activeAbortController.signal.aborted) {
       this.activeAbortController.abort(new Error(t('已手动停止本次对话')))
       return { ok: true }
     }
@@ -652,7 +719,12 @@ export class TaskChatService {
     budgetOverride?: { providerId?: string; model?: string }
   ): TaskChatMemoryStatus {
     const nowMs = this.now()
-    const budgetTokens = this.resolveBudgetTokens(budgetOverride)
+    const tag = sessionKey.startsWith('tag:') ? this.deps.cache.getTag(sessionKey.slice(4)) : null
+    if (sessionKey.startsWith('tag:') && !tag) throw new Error(t('未找到指定的标签'))
+    const preferred = tag ? scopedProfile(this.deps.cache, tag.id, tag.projectId).model : null
+    const toolTokens = tag ? TAG_TOOL_TOKENS : MANUAL_TOOL_TOKENS
+    const budgetTokens = this.resolveBudgetTokens(budgetOverride ?? (preferred
+      ? { providerId: preferred.provider, model: preferred.name } : undefined))
     const session = this.ensureActiveSession(nowMs, sessionKey)
     const uncompacted = this.deps.cache.listChatTranscriptEntries(
       session.sessionId,
@@ -660,7 +732,7 @@ export class TaskChatService {
     )
     const { estimatedTokens: estimated, messages } = this.projectRequest(
       this.buildHistory(session, uncompacted),
-      MANUAL_TOOL_TOKENS,
+      toolTokens,
       budgetTokens
     )
     const stats = this.memoryStore.getStats()
@@ -671,7 +743,7 @@ export class TaskChatService {
       dayBucket: session.dayBucket,
       estimatedTokens: estimated,
       systemTokens: estimateMessagesTokens(messages.slice(0, 1)),
-      toolTokens: MANUAL_TOOL_TOKENS,
+      toolTokens,
       reservedTokens: budgetTokens - Math.floor(budgetTokens * HARD_COMPACT_TRIGGER_RATIO),
       contextBudgetTokens: budgetTokens,
       usagePct,
@@ -724,7 +796,11 @@ export class TaskChatService {
    * Refreshes the frozen memory snapshot from disk so newly edited MEMORY.md / USER.md takes effect immediately.
    */
   rotateSession() {
-    return this.enqueueSerial(async () => this.startNewSession())
+    return this.enqueueSerial(async () => {
+      const result = this.startNewSession()
+      if (!this.manualTurns.has(MAIN_SESSION_KEY)) this.setState(MAIN_SESSION_KEY, 'idle')
+      return result
+    })
   }
 
   private startNewSession(): { ok: boolean; sessionId: string; status: TaskChatMemoryStatus } {
@@ -737,6 +813,7 @@ export class TaskChatService {
       frozenMemorySnapshot: frozenSnapshot || null,
       nowMs
     })
+    this.deps.cache.setSetting('chat:reply:main', '')
     return {
       ok: true,
       sessionId: next.sessionId,
@@ -749,10 +826,12 @@ export class TaskChatService {
     return this.enqueueSerial(async () => {
       const controller = new AbortController()
       this.activeAbortController = controller
+      if (!this.manualTurns.has(MAIN_SESSION_KEY)) this.setState(MAIN_SESSION_KEY, 'compacting')
       try {
         return await this.compactCurrentSession(input, controller.signal)
       } finally {
         this.activeAbortController = null
+        if (!this.manualTurns.has(MAIN_SESSION_KEY)) this.restoreState(MAIN_SESSION_KEY)
       }
     })
   }
@@ -892,14 +971,17 @@ export class TaskChatService {
     attachedImages?: TaskChatImageAttachment[]
     activeSection?: AppSection
     threadId?: string
+    decisionRef?: { itemId: string; lastMessageTs: number; eventId: string | null }
   }): Promise<{
     userMessage: TaskChatMessage
     assistantMessage: TaskChatMessage
     createdCalendarEventIds?: string[]
   }> {
-    if (this.manualTurn) throw new Error(t('上一条消息正在处理，请稍候'))
+    const key = input.threadId?.trim() || MAIN_SESSION_KEY
+    if (this.manualTurns.has(key)) throw new Error(t('上一条消息正在处理，请稍候'))
     const turn = new AbortController()
-    this.manualTurn = turn
+    this.manualTurns.set(key, turn)
+    if (this.pendingWork) this.setState(key, 'queued')
     const cancelledWhileWaiting = new Promise<never>((_, reject) => {
       turn.signal.onabort = () => reject(turn.signal.reason)
     })
@@ -908,12 +990,18 @@ export class TaskChatService {
         // Once work begins, wait for the normal result so committed actions keep their undo controls.
         turn.signal.onabort = null
         turn.signal.throwIfAborted()
+        this.setState(key, 'thinking')
         return this.runManualChatTurn(input, turn)
       })
       void reply.catch(() => undefined)
-      return await Promise.race([reply, cancelledWhileWaiting])
+      const result = await Promise.race([reply, cancelledWhileWaiting])
+      this.restoreState(key)
+      return result
+    } catch (err) {
+      this.setState(key, turn.signal.aborted ? 'stopped' : 'error')
+      throw err
     } finally {
-      this.manualTurn = null
+      this.manualTurns.delete(key)
     }
   }
 
@@ -931,6 +1019,7 @@ export class TaskChatService {
     attachedImages?: TaskChatImageAttachment[]
     activeSection?: AppSection
     threadId?: string
+    decisionRef?: { itemId: string; lastMessageTs: number; eventId: string | null }
   }, abortController = new AbortController()): Promise<{
     userMessage: TaskChatMessage
     assistantMessage: TaskChatMessage
@@ -943,22 +1032,31 @@ export class TaskChatService {
     }
 
     const nowMs = this.now()
-    const ephemeralThreadId =
-      typeof input.threadId === 'string' && input.threadId.trim().startsWith('ephemeral:')
-        ? input.threadId.trim()
-        : undefined
-    const targetSessionKey = ephemeralThreadId ?? MAIN_SESSION_KEY
+    const scopedThreadId = input.threadId?.trim() || undefined
+    const tagId = scopedThreadId?.startsWith('tag:') ? scopedThreadId.slice(4) : undefined
+    if (scopedThreadId && !scopedThreadId.startsWith('ephemeral:') && (!tagId || !this.deps.cache.getTag(tagId))) {
+      throw new Error(t('未找到指定的标签'))
+    }
+    if (tagId && !input.providerId) {
+      const preferred = scopedProfile(this.deps.cache,tagId,this.deps.cache.getTag(tagId)?.projectId).model
+      if (preferred) input = {...input,providerId:preferred.provider,model:preferred.name,effort:preferred.effort}
+    }
+    const targetSessionKey = scopedThreadId ?? MAIN_SESSION_KEY
     const emitProgress = (ev: TaskChatProgressEvent) => {
-      this.deps.onProgress?.(ephemeralThreadId ? { ...ev, threadId: ephemeralThreadId } : ev)
+      if (ev.kind === 'stream_delta' && ev.delta) this.setState(targetSessionKey, 'streaming')
+      else if (ev.kind === 'tool_start') this.setState(targetSessionKey, 'tool')
+      else if (ev.kind === 'tool_done' || ev.kind === 'stream_reset') this.setState(targetSessionKey, 'thinking')
+      else if (ev.kind === 'compacting') this.setState(targetSessionKey, 'compacting')
+      this.deps.onProgress?.(scopedThreadId ? { ...ev, threadId: scopedThreadId } : ev)
     }
 
     // Control messages belong in the UI, never in the next model prompt.
     const control = parseChatControl(cleanText)
     if (control) {
       const sessionId = control === 'new'
-        ? (ephemeralThreadId
+        ? (scopedThreadId
             ? this.deps.cache.createChatSession({
-                sessionKey: ephemeralThreadId,
+                sessionKey: scopedThreadId,
                 dayBucket: computeLogicalDayBucket(nowMs),
                 frozenMemorySnapshot: this.memoryStore.buildFrozenSnapshot(nowMs) || null,
                 nowMs
@@ -996,12 +1094,13 @@ export class TaskChatService {
         content = result.message
       }
       const userMessage: TaskChatMessage = {
-        id: randomUUID(), role: 'user', content: cleanText, sessionId, threadId: ephemeralThreadId, createdAt: nowMs
+        id: randomUUID(), role: 'user', content: cleanText, sessionId, threadId: scopedThreadId, createdAt: nowMs
       }
       const assistantMessage: TaskChatMessage = {
-        id: randomUUID(), role: 'assistant', content, sessionId, threadId: ephemeralThreadId, createdAt: this.now()
+        id: randomUUID(), role: 'assistant', content, sessionId, threadId: scopedThreadId, createdAt: this.now()
       }
       this.deps.cache.runInTransaction(() => {
+        if (control === 'new' && tagId) this.deps.cache.setSetting(`chat:reply:${targetSessionKey}`, '')
         this.deps.cache.saveTaskChatMessage(userMessage)
         this.deps.cache.saveTaskChatMessage(assistantMessage)
       })
@@ -1069,7 +1168,7 @@ export class TaskChatService {
       role: 'user',
       content: cleanText,
       sessionId: session.sessionId,
-      threadId: ephemeralThreadId,
+      threadId: scopedThreadId,
       model,
       skill: explicitSkill !== 'general' ? explicitSkill : undefined,
       attachedRowIds,
@@ -1083,6 +1182,8 @@ export class TaskChatService {
     }
 
     const ctx: ToolExecutionContext = {
+      tagId,
+      previewOnly: Boolean(tagId && explicitSkill === 'breakdown'),
       cache: this.deps.cache,
       settingsStore: this.deps.settingsStore,
       memoryStore: this.memoryStore,
@@ -1116,6 +1217,7 @@ export class TaskChatService {
     // Prefer authoritative rows from the active board window, falling back to composer snapshots for
     // rows attached from another date range or page.
     const attachedRowHints: Array<{
+      rowId: string
       projectName: string
       taskTitle: string
       status: string
@@ -1132,6 +1234,7 @@ export class TaskChatService {
           if (attachedRowIds.includes(r.rowId)) {
             resolvedIds.add(r.rowId)
             attachedRowHints.push({
+              rowId: r.rowId,
               projectName: r.projectName,
               taskTitle: r.taskTitle,
               status: r.status,
@@ -1151,6 +1254,7 @@ export class TaskChatService {
           const fallback = fallbackById.get(rowId)
           if (!fallback) continue
           attachedRowHints.push({
+            rowId,
             projectName: redactSecrets(fallback.projectName),
             taskTitle: redactSecrets(fallback.taskTitle),
             status: fallback.status,
@@ -1166,7 +1270,8 @@ export class TaskChatService {
     const attachedEventHints: AttachedCalendarEventRef[] = []
     if (attachedEvents && attachedEvents.length > 0) {
       const effectiveById = new Map(
-        this.deps.cache.getEffectiveCalendarEvents().map((ev) => [ev.eventId, ev])
+        this.deps.cache.getEffectiveCalendarEvents(new Set(attachedEvents.map(ev => ev.eventId)))
+          .map(ev => [ev.eventId, ev])
       )
       for (const ref of attachedEvents) {
         const live = effectiveById.get(ref.eventId)
@@ -1219,8 +1324,17 @@ export class TaskChatService {
         : undefined
 
     const liveMemoryDelta = this.memoryStore.buildLiveMemoryDelta(session.frozenMemorySnapshot)
-    const activeTriageItems = input.threadId?.trim() ? [] : (this.deps.listTriageQueue?.() ?? [])
+    // A short answer to this chat's question must not be interpreted as an option
+    // on a different task's decision card in the shared review window.
+    const answeringChat = !input.decisionRef && /^(?:选(?:择)?\s*)?[ABCＡＢＣ][。.!！]?$/iu.test(cleanText)
+      && this.deps.cache.getSetting(`chat:reply:${targetSessionKey}`) === 'question'
+    const activeTriageItems = answeringChat ? [] : tagId ? (this.deps.listTriageQueue?.() ?? []).filter(i => i.tagId === tagId)
+      : scopedThreadId ? [] : (this.deps.listTriageQueue?.() ?? [])
+    const focus = input.decisionRef
+    const focused = focus && activeTriageItems.find(item => item.itemId === focus.itemId &&
+      item.eventId === focus.eventId && item.lastMessageTs === focus.lastMessageTs)
     const currentTurnUserPrompt = buildTurnUserPrompt({
+      decisionFocus: focus ? (focused ? 'current' : 'stale') : undefined,
       userText: promptUserText,
       nowMs,
       activeSection: input.activeSection ?? 'tasks',
@@ -1230,7 +1344,8 @@ export class TaskChatService {
       attachedRowHints,
       attachedEventHints,
       attachedImagePaths,
-      triageItems: activeTriageItems
+      tagContext: tagId ? tagContext(this.deps.cache, tagId, nowMs, this.deps.tagSharedBaseDir) : undefined,
+      triageItems: focused ? [focused, ...activeTriageItems.filter(item => item !== focused)] : activeTriageItems
     })
 
     const entries = this.deps.cache.listChatTranscriptEntries(
@@ -1242,6 +1357,10 @@ export class TaskChatService {
         ? [{ type: 'text', text: currentTurnUserPrompt }, ...httpImageParts]
         : currentTurnUserPrompt
     const messages: OpenAiChatMessage[] = [{ role: 'user', content: userTurnContent }]
+    const tools = input.onboardingExample !== undefined
+      ? MANUAL_CHAT_TOOLS.filter(tool => ['list_calendar_events', 'create_calendar_event'].includes(tool.function.name))
+      : tagId ? TAG_TOOLS : MANUAL_CHAT_TOOLS
+    const toolTokens = tagId ? TAG_TOOL_TOKENS : MANUAL_TOOL_TOKENS
     let attemptedCompaction = false
 
     let loopResult
@@ -1265,21 +1384,19 @@ export class TaskChatService {
               })
           : undefined,
         sessionHeaderId: session.sessionId,
-        tools: input.onboardingExample !== undefined
-          ? MANUAL_CHAT_TOOLS.filter(tool => ['list_calendar_events', 'create_calendar_event'].includes(tool.function.name))
-          : MANUAL_CHAT_TOOLS,
+        tools,
         messages,
         ctx,
         abortSignal: abortController.signal,
         prepareWire: async (turnMessages) => {
-          let wire = this.projectRequest([...history, ...turnMessages], MANUAL_TOOL_TOKENS, turnBudgetTokens)
+          let wire = this.projectRequest([...history, ...turnMessages], toolTokens, turnBudgetTokens)
           if (!wire.fits && !attemptedCompaction && entries.length && (creds || cliAgentTool)) {
             attemptedCompaction = true
             // Never pay for a summary when the new input alone exceeds the budget.
-            if (this.projectRequest([history[0], ...turnMessages], MANUAL_TOOL_TOKENS, turnBudgetTokens).fits) {
+            if (this.projectRequest([history[0], ...turnMessages], toolTokens, turnBudgetTokens).fits) {
               const split = computeCompactionSplitIndex(entries)
               const recent = hydrateTranscriptToMessages(entries.slice(split))
-              const projected = this.projectRequest([history[0], ...recent, ...turnMessages], MANUAL_TOOL_TOKENS, turnBudgetTokens)
+              const projected = this.projectRequest([history[0], ...recent, ...turnMessages], toolTokens, turnBudgetTokens)
               const keepFour = split > 0 && projected.estimatedTokens + 1200 <=
                 turnBudgetTokens * HARD_COMPACT_TRIGGER_RATIO
               const result = await compactSessionTranscript({
@@ -1307,10 +1424,11 @@ export class TaskChatService {
                 onStage: kind => emitProgress({ kind })
               })
               if (result.failed) throw new Error(result.reason)
+              this.setState(targetSessionKey, 'thinking')
               if (result.compacted) {
                 session = this.deps.cache.getActiveChatSession(targetSessionKey)!
                 history = this.buildHistory(session, entries.filter(e => e.seq > result.newCompactedThroughSeq))
-                wire = this.projectRequest([...history, ...turnMessages], MANUAL_TOOL_TOKENS, turnBudgetTokens)
+                wire = this.projectRequest([...history, ...turnMessages], toolTokens, turnBudgetTokens)
               }
             }
           }
@@ -1352,7 +1470,7 @@ export class TaskChatService {
       role: 'assistant',
       content: loopResult.finalReply,
       sessionId: session.sessionId,
-      threadId: ephemeralThreadId,
+      threadId: scopedThreadId,
       model,
       skill: finalSkill,
       referencedRows: referencedRows.length > 0 ? referencedRows : undefined,
@@ -1363,7 +1481,14 @@ export class TaskChatService {
       createdAt: this.now()
     }
 
+    const isQuestioning = detectQuestioningBack(loopResult.finalReply)
     this.deps.cache.runInTransaction(() => {
+      if (!scopedThreadId || tagId) {
+        const replyState = loopResult.interrupted
+          ? abortController.signal.aborted ? 'stopped' : 'error'
+          : isQuestioning && !(tagId && this.deps.cache.getSetting(`plan:${tagId}`)) ? 'question' : 'answered'
+        this.deps.cache.setSetting(`chat:reply:${targetSessionKey}`, replyState)
+      }
       this.deps.cache.saveTaskChatMessage(userMessage)
       this.deps.cache.saveTaskChatMessage(assistantMessage)
       for (const entry of turnTranscriptBuffer) {
@@ -1389,7 +1514,7 @@ export class TaskChatService {
       try {
         this.deps.onReplyCompleted?.({
           content: loopResult.finalReply,
-          isQuestioning: detectQuestioningBack(loopResult.finalReply)
+          isQuestioning
         })
       } catch {
         // Notification callback must never break a persisted chat reply.
@@ -1567,7 +1692,7 @@ export class TaskChatService {
         }
         cache.markTaskChatMessageUndone(messageId)
       })
-      this.deps.onAutomationSaved?.()
+      notifyAutomationSaved(this.deps)
       return { ok: true, message: cache.getTaskChatMessage(messageId) }
     } catch (err) {
       return { ok: false, message: msg, error: err instanceof Error ? err.message : String(err) }

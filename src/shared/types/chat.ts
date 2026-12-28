@@ -72,6 +72,11 @@ export interface TaskChatMentionedRow {
 
 export type TaskChatActiveSkill = 'general' | 'breakdown' | 'planning' | 'summary'
 
+/** One manual conversation, independent of the status of its scheduled tasks. */
+export type TaskChatState =
+  | 'idle' | 'queued' | 'thinking' | 'compacting' | 'tool' | 'streaming'
+  | 'question' | 'plan' | 'answered' | 'stopped' | 'error'
+
 export interface TaskChatToolStep {
   name: string
   label: string
@@ -89,6 +94,7 @@ export interface TaskChatProgressEvent {
     | 'done'
   skill?: TaskChatActiveSkill
   toolName?: string
+  callId?: string
   label?: string
   ok?: boolean
   delta?: string
@@ -134,6 +140,8 @@ export interface TaskChatTriggerSource {
 
 export interface TaskChatHistoryQuery {
   limit?: number
+  /** Text-only review cards do not need to read/encode images from disk. */
+  includeImagePreviews?: boolean
   /** Exclusive history cursor, including ties at the same millisecond. Takes precedence over beforeCreatedAt. */
   beforeMessageId?: string
   beforeCreatedAt?: number

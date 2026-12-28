@@ -1,7 +1,7 @@
 import { t } from '../../../shared/i18n'
 import { isSubtaskClosed } from '../../../shared/calendar-events'
 import { evaluateOutboxSendPolicy } from '../../../shared/outbox-policy'
-import { LAUNCHER_TOOLS, TOOL_LABELS, type AgentLauncherTool } from '../../../shared/agents'
+import { TOOL_LABELS } from '../../../shared/agents'
 import {
   isTaskPriority,
   taskPriorityRank,
@@ -10,6 +10,11 @@ import {
 } from '../../../shared/types'
 import type { OpenAiToolDefinition } from '../openai-client'
 import {
+  CHAT_AGENT_PARAMETER,
+  notifyAutomationSaved,
+  resolveChatAgent,
+  resolveChatProject,
+  formatLocalIso,
   formatShortRange,
   parseSafeSourceUrl,
   parseTimestampArg,
@@ -33,9 +38,15 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '可选，按本地项目 ID 筛选'
           },
+          eventId: {
+            type: 'string',
+            description: '按日程 ID 精确查询任务，包含已关闭任务'
+          },
           status: {
             type: 'string',
-            enum: ['open', 'in_progress', 'completed', 'cancelled', 'archived'],
+            enum: ['open', 'in_progress', 'archived', 'pending', 'queued', 'preparing', 'running',
+              'stopping', 'waiting_human', 'in_review', 'ready', 'blocked', 'failed', 'interrupted',
+              'created', 'missed', 'completed', 'cancelled', 'dropped'],
             description: '可选，按任务状态筛选'
           },
           includeCompleted: {
@@ -55,7 +66,7 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
     function: {
       name: 'submit_automation_task',
       description:
-        '直接向自动化队列下单：若传入 sourceRef 则先做精确防重（已有未关闭排期且未传 taskId 时跳过重复创建），否则直接创建标签 + 日历任务块（进入待同步队列）+ 入队执行。',
+        '创建本地任务并排期，默认立即入队。同一 sourceRef 已有未关闭任务时跳过创建，显式追加到 tagId 时除外。',
       parameters: {
         type: 'object',
         properties: {
@@ -79,9 +90,9 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '可选，项目名称（若未提供 projectId 将按名称匹配已注册项目）'
           },
-          taskId: {
+          tagId: {
             type: 'string',
-            description: '可选，若要挂到已有标签下，传入该 taskId'
+            description: '可选，已有标签 ID，仅在明确追加时段时指定'
           },
           sourceKind: {
             type: 'string',
@@ -101,11 +112,7 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             enum: ['P0', 'P1', 'P2'],
             description: '优先级，默认 P1'
           },
-          agentTool: {
-            type: 'string',
-            enum: ['codex', 'claude-code', 'agy', 'opencode', 'deepseek-harness'],
-            description: '可选，显式指定执行智能体（优先级最高）'
-          },
+          agentTool: CHAT_AGENT_PARAMETER,
           createWorktree: {
             type: 'boolean',
             description: '是否创建独立 Git Worktree，默认 true（当关联本地 Git 项目时）'
@@ -134,10 +141,6 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
           autoCreateSession: {
             type: 'boolean',
             description: '可选，是否自动启动智能体会话（默认：指定了 agentTool 时为 true）'
-          },
-          verifyCommand: {
-            type: 'string',
-            description: '可选，任务本地验收命令（如 npm test）'
           }
         },
         required: ['title']
@@ -274,11 +277,12 @@ export async function executeAutomationControlTool(
   if (name === 'inspect_automation_status') {
     const projectId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : null
     const statusFilter = typeof args.status === 'string' && args.status.trim() ? args.status.trim() : null
-    const includeCompleted = args.includeCompleted === true || Boolean(statusFilter)
+    const eventId = typeof args.eventId === 'string' ? args.eventId.trim() : ''
+    const includeCompleted = args.includeCompleted === true || Boolean(eventId)
     const limit = Math.max(1, Math.min(50, Number(args.limit) || 20))
     const config = cache.getGithubAutomationConfig()
     const automations = cache.listCalendarAutomations()
-    const events = cache.getEffectiveCalendarEvents()
+    const events = cache.getEffectiveCalendarEvents(new Set(automations.map(a => a.eventId)))
     const eventById = new Map(events.map((e) => [e.eventId, e]))
     const projects = cache.listProjects()
 
@@ -370,11 +374,15 @@ export async function executeAutomationControlTool(
         tasks: automations
           .filter((s) => {
             if (projectId && s.projectId !== projectId) return false
-            if (statusFilter && s.runState !== statusFilter && s.status !== statusFilter) return false
-            if (!includeCompleted && (s.runState === 'completed' || s.runState === 'cancelled' || s.runState === 'dropped')) {
-              return false
+            if (eventId && s.eventId !== eventId) return false
+            if (statusFilter === 'open') return !isSubtaskClosed(s)
+            if (statusFilter === 'archived') return isSubtaskClosed(s)
+            if (statusFilter === 'in_progress') {
+              return !isSubtaskClosed(s) &&
+                (s.runState === 'running' || s.status === 'preparing' || s.status === 'running')
             }
-            return true
+            if (statusFilter) return s.runState === statusFilter || s.status === statusFilter
+            return includeCompleted || !isSubtaskClosed(s)
           })
           .slice(0, limit)
           .map((s) => ({
@@ -384,6 +392,7 @@ export async function executeAutomationControlTool(
             tagName: s.tagName ? redactSecrets(s.tagName) : null,
             status: s.status,
             runState: s.runState ?? null,
+            lastError: s.lastError ? redactSecrets(s.lastError).slice(0, 200) : null,
             priority: s.priority ?? 'P1',
             projectId: s.projectId,
             projectName: s.projectName,
@@ -411,19 +420,10 @@ export async function executeAutomationControlTool(
       return { ok: false, result: { error: t('标签名称不能为空') } }
     }
 
-    const projects = cache.listProjects()
-    let projectId = typeof args.projectId === 'string' && args.projectId.trim() ? args.projectId.trim() : null
-    let projectName = typeof args.projectName === 'string' && args.projectName.trim() ? args.projectName.trim() : null
-    if (!projectId && projectName) {
-      const matchedProj = projects.find(
-        (p) => p.name.toLowerCase() === projectName!.toLowerCase()
-      )
-      if (matchedProj) {
-        projectId = matchedProj.id
-        projectName = matchedProj.name
-      }
-    }
-    const tagId = typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : null
+    const projectId = resolveChatProject(cache, args, true)
+    const requestedName = typeof args.projectName === 'string' ? args.projectName.trim() : ''
+    const tagId = (typeof args.tagId === 'string' && args.tagId.trim()) ||
+      (typeof args.taskId === 'string' && args.taskId.trim()) || null
     const sourceUrl = parseSafeSourceUrl(args.sourceUrl)
     const dedup = resolveOrBlockSourceRefTask(cache, {
       sourceKind: args.sourceKind,
@@ -438,21 +438,17 @@ export async function executeAutomationControlTool(
           created: false,
           duplicateBlocked: true,
           existingScheduledEvents: dedup.existingScheduledEvents,
-          message: t('该工单已有未关闭的排期任务，已跳过重复创建。如需为同一标签追加新时段，请传入 taskId 重试。')
+          message: t('该工单已有未关闭的排期任务，已跳过重复创建。如需为同一标签追加新时段，请传入 tagId 重试。')
         }
       }
     }
 
     const effectiveTagId = tagId ?? dedup.existingTagId ?? null
     const effectiveProjectId = projectId ?? dedup.resolvedProjectId ?? null
-    const matchedProject = effectiveProjectId ? projects.find((p) => p.id === effectiveProjectId) ?? null : null
-    if (matchedProject && !projectName) projectName = matchedProject.name
+    const matchedProject = effectiveProjectId ? cache.getProjectById(effectiveProjectId) : null
+    const projectName = matchedProject?.name || requestedName || null
     const description = typeof args.description === 'string' ? args.description.trim() : ''
-
-    const rawAgent = typeof args.agentTool === 'string' ? args.agentTool.trim() : ''
-    const agentTool = LAUNCHER_TOOLS.includes(rawAgent as AgentLauncherTool)
-      ? (rawAgent as AgentLauncherTool)
-      : null
+    const agentTool = resolveChatAgent(args.agentTool)
     const priority: TaskPriority = isTaskPriority(args.priority) ? args.priority : 'P1'
     const launchMode: CalendarLaunchMode = args.launchMode === 'scheduled' ? 'scheduled' : 'immediate'
     const rawBaseBranch =
@@ -478,7 +474,13 @@ export async function executeAutomationControlTool(
       : typeof args.createWorktree === 'boolean'
         ? args.createWorktree
         : Boolean(effectiveProjectId)
-    const durationMin = Number(args.durationMin) || undefined
+    const durationMin = args.durationMin === undefined ? undefined : Number(args.durationMin)
+    if (durationMin !== undefined && (!Number.isFinite(durationMin) || durationMin <= 0)) {
+      return { ok: false, result: { error: t('预计时长必须为正数') } }
+    }
+    if (args.startAt === undefined && (launchMode === 'scheduled' || args.endAt !== undefined)) {
+      return { ok: false, result: { error: t('排期任务需要开始时间') } }
+    }
     const explicitStartAt = parseTimestampArg(args.startAt)
     const explicitEndAt =
       parseTimestampArg(args.endAt) ??
@@ -538,7 +540,7 @@ export async function executeAutomationControlTool(
       eventId: created.event.eventId,
       baseEventId: created.event.baseEventId
     })
-    ctx.onAutomationSaved?.()
+    notifyAutomationSaved(ctx)
 
     return {
       ok: true,
@@ -547,6 +549,10 @@ export async function executeAutomationControlTool(
         tagId: created.tag?.id ?? null,
         tagName: created.tag?.name ?? null,
         calendarEventId: created.event.eventId,
+        eventId: created.event.eventId,
+        projectId: created.automation.projectId,
+        startAt: formatLocalIso(created.event.startAt),
+        endAt: formatLocalIso(created.event.endAt),
         title: created.event.title,
         sourceKind: created.automation.sourceKind,
         sourceRef: created.automation.sourceRef,
@@ -569,7 +575,7 @@ export async function executeAutomationControlTool(
       const paused = action === 'pause_dispatch'
       cache.saveGithubAutomationConfig({ dispatchPaused: paused })
       if (!paused) ctx.calendarSessionScheduler?.requestTick(100)
-      ctx.onAutomationSaved?.()
+      notifyAutomationSaved(ctx)
       return { ok: true, result: { action, dispatchPaused: paused } }
     }
 

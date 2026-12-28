@@ -1,4 +1,5 @@
 import { t } from '../../../shared/i18n'
+import { CHAT_SKILLS } from '../../../shared/chat-commands'
 import { getSkillDefinition } from '../calcode-skills'
 import type { MemoryStore } from '../memory-store'
 import type { OpenAiToolDefinition } from '../openai-client'
@@ -16,8 +17,8 @@ export const MEMORY_AND_SKILL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
         properties: {
           skill: {
             type: 'string',
-            description:
-              '内置或本地自定义技能 ID'
+            enum: Object.keys(CHAT_SKILLS),
+            description: '目录中的技能 ID，例如 planning'
           }
         },
         required: ['skill']
@@ -97,10 +98,15 @@ export const MEMORY_AND_SKILL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
   }
 ]
 
+function readSkillId(args: Record<string, unknown>): string {
+  const id = args.skill ?? args.skillId ?? args.skill_id ?? args.name ?? args.id
+  return typeof id === 'string' ? id.trim().toLowerCase() : ''
+}
+
 export function formatMemoryAndSkillToolLabel(name: string, args: Record<string, unknown>): string {
   switch (name) {
     case 'load_skill': {
-      const def = getSkillDefinition(String(args.skill ?? ''))
+      const def = getSkillDefinition(readSkillId(args))
       return def ? t('加载 Skill「{0}」', t(def.label)) : t('加载专业 Skill')
     }
     case 'memory_search':
@@ -159,13 +165,13 @@ export function executeMemoryAndSkillTool(
   ctx: ToolExecutionContext
 ): { ok: boolean; result: unknown } {
   if (name === 'load_skill') {
-    const skillId = String(rawArgs.skill ?? '').trim()
+    const skillId = readSkillId(rawArgs)
     const def = getSkillDefinition(skillId)
     if (!def) {
       return {
         ok: false,
         result: {
-          error: `未知 Skill「${skillId}」，内置支持：summary、planning、breakdown`
+          error: `未知 Skill「${skillId}」，请传入 {"skill":"planning"}，支持：${Object.keys(CHAT_SKILLS).join("、")}`
         }
       }
     }

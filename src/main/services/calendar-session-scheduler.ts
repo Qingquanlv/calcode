@@ -1,3 +1,4 @@
+import { scopedProfile } from './workbench'
 import { randomUUID } from 'node:crypto'
 import { t } from '../../shared/i18n'
 import { sessionKey, TOOL_LABELS, type AgentLauncherTool, type ToolType } from '../../shared/agents'
@@ -1001,7 +1002,8 @@ export class CalendarSessionScheduler {
           worktreeBranch,
           worktreePath: worktreeBranch ? workingDir : null,
           baseBranch: automation.baseBranch,
-          preRunPrompt: effectivePreRunPrompt,
+          preRunPrompt: [effectivePreRunPrompt,scopedProfile(cache,automation.tagId,automation.projectId).context]
+            .filter(Boolean).join('\n\n') || null,
           deliveryMode: effectiveDeliveryMode,
           sourceTriggers,
           sharedTagDir,

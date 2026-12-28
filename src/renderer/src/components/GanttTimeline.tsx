@@ -1,3 +1,4 @@
+import { ALL_REVIEWS, AttentionChips, clockTime, groupAttention, shortDate, type Workbench } from './Workbench'
 import { ganttWindow, layoutGanttGroups, type GanttWindow } from '../utils/gantt-window'
 import { t } from '../../../shared/i18n'
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
@@ -95,6 +96,7 @@ export const GanttTimelineHeader = memo(function GanttTimelineHeader({
           )
         })}
 
+        {nowGeo.visible && <span style={{left:nowGeo.left}} className="absolute z-20 top-2.5 -translate-x-1/2 rounded-md bg-[#245BDB] px-1.5 py-0.5 text-xs tabular-nums text-white pointer-events-none">{clockTime(nowMs)}</span>}
         {/* Top circular dot of today/now vertical indicator */}
         {nowGeo.visible && (
           <div
@@ -108,6 +110,7 @@ export const GanttTimelineHeader = memo(function GanttTimelineHeader({
 })
 
 export interface GanttTimelineProps {
+  workbench?: Workbench
   groups: ProjectGroup[]
   rowWindow?: GanttWindow
   listCollapsed: boolean
@@ -154,6 +157,7 @@ type TooltipState =
     }
 
 export function GanttTimeline({
+  workbench,
   groups,
   rowWindow,
   listCollapsed,
@@ -198,6 +202,30 @@ export function GanttTimeline({
   const visibleEnd = Math.min(rangeEnd, visibleStart + viewportWidth * msPerPixel)
   const nowGeo = computeBarGeometry(nowMs, nowMs, rangeStart, rangeEnd, totalWidthPx, 1)
 
+  const dependencyLines = useMemo(()=>{
+    const selected = workbench?.selected
+    if (!selected || !workbench?.affected.size) return null
+    const mark = workbench.marks.get(selected.key)
+    if (!mark) return null
+    let sourceY: number | undefined
+    const targets: {x:number;y:number;key:string}[] = []
+    for (const card of visible.cards) {
+      card.rows.forEach((row,index)=>{
+        const y = card.rowsTop + card.beforeRows + (index+0.5)*TASK_ROW_HEIGHT
+        for (const block of row.plannedBlocks) {
+          if (block.eventId===selected.key) sourceY=y
+          if (workbench.affected.has(block.eventId)) {
+            targets.push({x:(block.startAt-rangeStart)/msPerPixel,y,key:block.eventId})
+          }
+        }
+      })
+    }
+    const x = (mark.at+mark.minutes*60000-rangeStart)/msPerPixel
+    if (sourceY===undefined || x<0 || x>totalWidthPx) return null
+    return targets.filter(target=>target.x>=x && target.x<=totalWidthPx).map(target=>
+      <path key={target.key} d={`M${x} ${sourceY} V${target.y} H${target.x} l-4 -3 m4 3 l-4 3`}
+        fill="none" stroke="#9464DC" strokeWidth={1.25} />)
+  },[visible,workbench?.selected,workbench?.affected,workbench?.marks,rangeStart,msPerPixel,totalWidthPx])
   const gridBackdrop = useMemo(() => {
     // A midnight cut can shorten even the first slot. Restart the repeating
     // background after each partial slot so its lines still match the ruler.
@@ -239,6 +267,7 @@ export function GanttTimeline({
       className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden pr-3 pt-3 pb-6 relative"
     >
       <div style={{ width: totalWidthPx }} className="relative">
+        {dependencyLines && <svg aria-hidden="true" className="absolute inset-0 h-full w-full pointer-events-none z-20">{dependencyLines}</svg>}
         {/* Continuous #3370FF Today/Now Vertical Indicator Line */}
         {nowGeo.visible && (
           <div
@@ -250,6 +279,12 @@ export function GanttTimeline({
         {visible.before > 0 && <div style={{ height: visible.before }} />}
         {visible.cards.map(({ group, rows, beforeRows, afterRows }) => {
           const isGroupCollapsed = group.hasHeader && collapsedProjects.has(group.groupKey)
+          const waiting = workbench ? groupAttention(group, workbench) : []
+          const first = waiting[0]
+          const showChips = isGroupCollapsed && !!first
+          const tagId = group.groupKind === 'tag' ? group.rows[0]?.tagId : undefined
+          const progress = tagId ? workbench?.index.tagProgress.get(tagId) : undefined
+          const running = progress?.running ?? group.rows.filter(row => row.status === 'answering' && !row.completion).length
 
           return (
             <div
@@ -264,21 +299,42 @@ export function GanttTimeline({
                   className="relative bg-muted flex items-center"
                 >
                   {gridBackdrop}
-                  {listCollapsed && (
-                    <div className="absolute z-20" style={{ left: scrollLeft, width: viewportWidth - 14 }}>
-                      <GroupHeader group={group} collapsed={isGroupCollapsed} onToggle={onToggleProject} />
-                    </div>
-                  )}
+                  <div className="absolute z-20 flex items-center gap-2 px-2 text-[11px] text-text-secondary"
+                    style={{ left: scrollLeft, width: Math.max(0, viewportWidth - 14) }}>
+                    {listCollapsed && <div className={showChips ? 'shrink-0 w-[45%] max-w-[330px]' : 'flex-1'}>
+                      <GroupHeader workbench={workbench} group={group} collapsed={isGroupCollapsed} onToggle={onToggleProject} />
+                    </div>}
+                    {workbench && showChips && (
+                      <AttentionChips entries={waiting} work={workbench} compact={group.groupKind === 'tag'} />
+                    )}
+                    {workbench && !listCollapsed && (
+                      <div className="ml-auto shrink-0 flex items-center gap-2 whitespace-nowrap">
+                        {(!showChips || viewportWidth > 470) && <span>{t('{0} 项执行中', running)}</span>}
+                        {first && <button
+                          type="button"
+                          title={waiting.map(entry => entry.title).join('\n')}
+                          onClick={() => workbench.open('review', first.windowId ?? ALL_REVIEWS, first.key)}
+                          className="cursor-pointer font-medium text-amber-700 hover:underline">
+                          {t('需要我')} {waiting.length}
+                          {!showChips && first.at && <span className="ml-2 text-violet-700" title={shortDate(first.at)}>{clockTime(first.at)}</span>}
+                        </button>}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
               {beforeRows > 0 && <div style={{ height: beforeRows }} />}
               {!isGroupCollapsed &&
                 rows.map((row) => {
-                  const isSelected = selectedRowId === row.rowId
+                  const isSelected = selectedRowId === row.rowId || (workbench?.panel==='review' && workbench.selected?.item?.rowId===row.rowId)
                   const isAttached = Boolean(attachedRowIds?.has(row.rowId))
                   const offscreen = computeRowOffscreenState(row, visibleStart, visibleEnd, nowMs)
                   const lastTurnIdx = row.turns.length - 1
+                  const decision = workbench?.byRow.get(row.rowId)
+                  const waitStart = decision && Math.max(decision.waitingSinceAt, row.turns[lastTurnIdx]?.assistantReplyAt ?? 0)
+                  const waitBar = waitStart && waitStart < nowMs
+                    ? computeBarGeometry(waitStart,nowMs,rangeStart,rangeEnd,totalWidthPx) : null
 
                   return (
                     <div
@@ -295,7 +351,7 @@ export function GanttTimeline({
                         locatedRows?.has(row.rowId)
                           ? 'bg-[#78A6FF]/90'
                           : isSelected
-                            ? 'bg-[#93B8FF]/85'
+                            ? 'bg-[#EDF3FF]'
                             : isAttached
                               ? 'bg-[#E2ECFF]/80'
                               : hoveredRowId === row.rowId
@@ -317,6 +373,24 @@ export function GanttTimeline({
                         </button>
                       )}
 
+                      {workbench && row.plannedBlocks.some(b => workbench.affected.has(b.eventId)) &&
+                        <div className="absolute inset-0 pointer-events-none bg-amber-100/50"/>}
+                      {workbench?.agenda.windows.map(w => {
+                        const geo = computeBarGeometry(w.startAt,w.endAt,rangeStart,rangeEnd,totalWidthPx)
+                        return geo.visible && <span key={w.eventId} style={{left:geo.left,width:geo.width}}
+                          className="absolute inset-y-0 bg-violet-400/10 pointer-events-none" />
+                      })}
+                      {row.plannedBlocks.map(block => {
+                        const mark = workbench?.marks.get(block.eventId)
+                        if (!workbench || !mark) return null
+                        const geo = computeBarGeometry(mark.at,mark.at+60000*mark.minutes,rangeStart,rangeEnd,totalWidthPx,6)
+                        return geo.visible && <button type="button" key={block.eventId} title={t('集中验收')}
+                          style={{left:geo.left,width:geo.width,background:mark.item?'#B7A2ED':'repeating-linear-gradient(135deg,#B7A2ED 0 3px,#F1ECFF 3px 6px)'}}
+                          className="absolute z-30 h-4 top-1/2 -translate-y-1/2 rounded-sm cursor-pointer hover:ring-2 ring-violet-500"
+                          onClick={e=>{e.stopPropagation();workbench.open('review',mark.windowId,mark.key)}}>
+                          <span className="absolute text-[10px] text-violet-700 left-full pl-1 top-0 whitespace-nowrap">{t('{0} 分',mark.minutes)}</span>
+                        </button>
+                      })}
                       {/* Layer 1: Calendar Planned Blocks (dashed light blue) */}
                       {row.plannedBlocks.map((block) => {
                         const geo = computeBarGeometry(
@@ -417,7 +491,7 @@ export function GanttTimeline({
                         // Phase 2 (AI reply outcome): Soft Yellow (#FACC15) for answered,
                         // Orange (#FF8800) for questioning, Gray (#8F959E) for cancelled, Red (#E53935) for error.
                         // Completed (archived) rows stop at endedAt (archive time) with a green completion marker, leaving space after blank.
-                        const thinkingBgColor = '#3370FF'
+                        const thinkingBgColor = row.status==='completed' ? '#9BAAC1' : '#3370FF'
                         let replyBgColor = '#FACC15' // answered (soft yellow)
                         if (isLastTurn && row.status === 'cancelled') {
                           replyBgColor = '#8F959E'
@@ -481,6 +555,8 @@ export function GanttTimeline({
                         )
                       })}
 
+                      {waitBar?.visible && <span className="absolute top-[11px] h-[18px] z-20 pointer-events-none rounded-r"
+                        style={{left:waitBar.left,width:waitBar.width,background:'repeating-linear-gradient(135deg,#FFD198 0 3px,#FFF5E6 3px 6px)'}}/>}
                       {/* Green completion cap at archive time (after this point the timeline stays blank) */}
                       {row.status === 'completed' &&
                         row.endedAt !== null &&

@@ -13,6 +13,7 @@ import type {
   TaskChatActiveSkill,
   ToolType
 } from '../../../shared/types'
+import { LAUNCHER_TOOLS } from '../../../shared/agents'
 import { getLocale, t } from '../../../shared/i18n'
 import { pad2 } from '../../../shared/format'
 import { isSubtaskClosed } from '../../../shared/calendar-events'
@@ -29,6 +30,8 @@ import type { TaskDeliveryVerifier } from '../task-delivery-verifier'
 import type { WorkTaskService } from '../work-task-service'
 
 export interface ToolExecutionContext {
+  tagId?: string
+  previewOnly?: boolean
   cache: AppCacheDb
   settingsStore: SettingsStore
   memoryStore?: MemoryStore
@@ -60,6 +63,14 @@ export interface ToolExecutionContext {
   onboardingExample?: number
 }
 
+export function notifyAutomationSaved(ctx: Pick<ToolExecutionContext, 'onAutomationSaved'>): void {
+  try {
+    ctx.onAutomationSaved?.()
+  } catch {
+    // The write has already committed. A closed window must not cause a retry.
+  }
+}
+
 export function clipText(raw: string | undefined | null, maxLen: number): string {
   if (!raw) return ''
   const compact = redactSecrets(raw).replace(/\s+/g, ' ').trim()
@@ -84,14 +95,57 @@ export function formatShortRange(startAt: number, endAt: number, allDay?: boolea
 }
 
 export function parseTimestampArg(value: unknown): number | null {
-  if (typeof value === 'number' && Number.isFinite(value)) {
+  if (typeof value === 'number' && Number.isFinite(new Date(value).getTime())) {
     return value
   }
   if (typeof value === 'string' && value.trim()) {
-    const ms = Date.parse(value.trim())
+    const text = value.trim()
+    // Date.parse silently rolls February 30 into March and treats a bare date as UTC.
+    const date = /^(\d{4})-(\d{2})-(\d{2})(?:[T ]|$)/.exec(text)
+    if (!date) return null
+    const [year, month, day] = date.slice(1).map(Number)
+    const local = new Date(year, month - 1, day)
+    if (local.getFullYear() !== year || local.getMonth() !== month - 1 || local.getDate() !== day) return null
+    if (text.length === 10) return local.getTime()
+    const ms = Date.parse(text)
     if (Number.isFinite(ms)) return ms
   }
   return null
+}
+
+export const CHAT_AGENT_PARAMETER = {
+  type: 'string',
+  enum: [...LAUNCHER_TOOLS],
+  description: '智能体 ID。Antigravity Client / AGY Client 使用 antigravity，AGY CLI 使用 agy。'
+}
+
+export function resolveChatAgent(value: unknown) {
+  if (value == null || value === '') return null
+  const name = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  if (/^(agy|antigravity)[ _-]client$/.test(name)) return 'antigravity'
+  if (/^(agy|antigravity)[ _-]cli$/.test(name)) return 'agy'
+  const tool = LAUNCHER_TOOLS.find(candidate => candidate === name)
+  if (!tool) throw new Error(t('无法识别智能体，请核对 agentTool。'))
+  return tool
+}
+
+export function resolveChatProject(cache: AppCacheDb, args: Record<string, unknown>, matchName: boolean) {
+  const id = typeof args.projectId === 'string' ? args.projectId.trim() : ''
+  const name = typeof args.projectName === 'string' ? args.projectName.trim() : ''
+  if (id || (args.projectId != null && typeof args.projectId !== 'string')) {
+    const project = cache.getProjectById(id)
+    if (!project || (name && project.name.toLowerCase() !== name.toLowerCase())) {
+      throw new Error(t('项目 ID 无效或与项目名不符，请先查询项目列表。'))
+    }
+    return project.id
+  }
+  if (!matchName || !name) return null
+  const matches = cache.listProjects().filter(p => p.name.toLowerCase() === name.toLowerCase())
+  if (matches.length > 1) throw new Error(t('存在同名项目，请指定 projectId。'))
+  if (!matches.length && (args.agentTool || args.autoCreateSession === true || args.createWorktree === true)) {
+    throw new Error(t('项目 ID 无效或与项目名不符，请先查询项目列表。'))
+  }
+  return matches[0]?.id ?? null
 }
 
 export type SourceRefDedupResult =
@@ -165,6 +219,7 @@ export function resolveOrBlockSourceRefTask(
   const rawKind = input.sourceKind
   const trimmedRef = typeof input.sourceRef === 'string' ? input.sourceRef.trim() : ''
   const existingTag: TagRecord | null = input.tagId ? cache.getTag(input.tagId) : null
+  if (input.tagId && !existingTag) throw new Error(t('未找到指定的标签'))
   if (!trimmedRef) {
     return {
       blocked: false,
@@ -228,7 +283,8 @@ export function resolveOrBlockSourceRefTask(
   }
 
   if (openMatches.length >= 1) {
-    const eventById = new Map(cache.getEffectiveCalendarEvents().map((e) => [e.eventId, e]))
+    const events = cache.getEffectiveCalendarEvents(new Set(openMatches.map(task => task.eventId)))
+    const eventById = new Map(events.map(e => [e.eventId, e]))
     return {
       blocked: true,
       existingScheduledEvents: openMatches.map((sub) => {

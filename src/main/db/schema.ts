@@ -426,6 +426,9 @@ export function initSchema(
     `)
 
   const events = db.prepare('PRAGMA table_info(calendar_events_cache)').all()
+  if (!events.some((c) => c.name === 'review_scope')) {
+    db.exec('ALTER TABLE calendar_events_cache ADD COLUMN review_scope TEXT')
+  }
   if (events.some((c) => c.name === 'display_title')) {
     db.exec('ALTER TABLE calendar_events_cache DROP COLUMN display_title')
   }
