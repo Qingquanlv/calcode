@@ -840,6 +840,38 @@ export function initSchema(
 
       CREATE INDEX IF NOT EXISTS idx_tag_plan_revisions_tag
         ON tag_plan_revisions(tag_id, revision DESC);
+
+      CREATE TABLE IF NOT EXISTS memory_entries_meta (
+        id TEXT PRIMARY KEY,
+        bucket TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL,
+        provenance TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'active',
+        source_thread_id TEXT,
+        source_message_id TEXT,
+        user_quote TEXT,
+        conflict_with_id TEXT,
+        expires_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_memory_entries_meta_status
+        ON memory_entries_meta(status, bucket, updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS cos_briefing_runs (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        day_bucket TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        delivered INTEGER NOT NULL DEFAULT 0,
+        summary_markdown TEXT,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_cos_briefing_runs_kind_time
+        ON cos_briefing_runs(kind, delivered, created_at DESC);
     `)
 
   // Backwards-compatible migrations for enhanced goal-bearing Tag columns

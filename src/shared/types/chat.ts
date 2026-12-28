@@ -215,3 +215,50 @@ export interface VoiceInputEvent {
   text?: string
   error?: string
 }
+
+export type MemoryProvenance = 'user_confirmed' | 'tool_fact' | 'agent_candidate'
+
+export type MemoryEntryStatus = 'active' | 'pending_review' | 'conflict' | 'expired' | 'deleted'
+
+export interface MemoryEntryMeta {
+  id: string
+  bucket: 'user' | 'memory' | 'daily' | 'candidate'
+  title: string
+  content: string
+  provenance: MemoryProvenance
+  status: MemoryEntryStatus
+  sourceThreadId: string | null
+  sourceMessageId: string | null
+  userQuote: string | null
+  conflictWithId: string | null
+  expiresAt: number | null
+  createdAt: number
+  updatedAt: number
+}
+
+export type ChiefOfStaffProactivity = 'silent' | 'briefings_only' | 'balanced' | 'proactive'
+
+export interface DeterministicBriefingAction {
+  rank: 1 | 2 | 3
+  kind: 'unblock' | 'permit' | 'plan' | 'review'
+  title: string
+  reason: string
+  targetKey: string
+}
+
+export interface DeterministicBriefing {
+  kind: 'morning' | 'nudge' | 'evening' | 'weekly'
+  dayBucket: string
+  generatedAt: number
+  headline: string
+  metrics: {
+    waitingCount: number
+    windowUsedMin: number
+    windowTotalMin: number
+    flowEfficiencyPct: number | null
+    activeConcurrency: number
+    pendingMemories: number
+  }
+  topActions: DeterministicBriefingAction[]
+  degradedWithoutLlm: boolean
+}

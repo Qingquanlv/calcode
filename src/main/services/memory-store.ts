@@ -7,6 +7,8 @@ import {
 import { dirname, join } from 'node:path'
 import { t } from '../../shared/i18n'
 import { pad2 } from '../../shared/format'
+import type { MemoryEntryMeta, MemoryProvenance } from '../../shared/types'
+import type { AppCacheDb } from '../db/app-cache'
 
 const MEMORY_MD_MAX_CHARS = 2200
 export const USER_MD_MAX_CHARS = 1400
@@ -142,10 +144,12 @@ function saveAtomically(path: string, text: string): void {
 export class MemoryStore {
   readonly rootDir: string
   private readonly dailyDir: string
+  private readonly cache: AppCacheDb | null
 
-  constructor(rootDir: string) {
+  constructor(rootDir: string, cache: AppCacheDb | null = null) {
     this.rootDir = rootDir
     this.dailyDir = join(rootDir, 'daily')
+    this.cache = cache
   }
 
   private checkDirectories(daily: boolean): void {
@@ -438,5 +442,150 @@ export class MemoryStore {
       }
     }
     return matches.map(item => item.hit)
+  }
+
+  /**
+   * Dual-track tracked memory write:
+   * - Unconfirmed model inferences targeting USER.md / MEMORY.md are ALWAYS staged in `candidate` (`pending_review`).
+   * - Conflicting active entries with the same title are flagged as `conflict` without silently overwriting existing memory.
+   * - Explicit user commands (with quote) or daily logs write through and record provenance metadata.
+   */
+  proposeOrWriteTrackedMemory(input: {
+    target: 'user' | 'memory' | 'daily'
+    title: string
+    content: string
+    provenance: MemoryProvenance
+    explicitUserCommand: boolean
+    sourceThreadId?: string | null
+    sourceMessageId?: string | null
+    userQuote?: string | null
+    expiresAt?: number | null
+    nowMs?: number
+  }): { ok: boolean; staged: boolean; conflict: boolean; entry: MemoryEntryMeta; error?: string } {
+    const nowMs = input.nowMs ?? Date.now()
+    const cleanTitle = input.title.trim()
+    const cleanContent = input.content.trim()
+    const validationErr = validateMemoryContent(`${cleanTitle}\n${cleanContent}`)
+    if (validationErr) {
+      throw new Error(validationErr)
+    }
+
+    const requiresStaging =
+      (input.target === 'user' || input.target === 'memory') &&
+      (!input.explicitUserCommand || input.provenance === 'agent_candidate' || !input.userQuote?.trim())
+
+    if (!requiresStaging && (input.target === 'user' || input.target === 'memory') && this.cache) {
+      const existing = this.cache.findActiveMemoryByTitle(input.target, cleanTitle, nowMs)
+      if (existing && existing.content.trim() !== cleanContent) {
+        const conflictEntry: MemoryEntryMeta = {
+          id: `mem-${randomUUID().slice(0, 12)}`,
+          bucket: 'candidate',
+          title: cleanTitle,
+          content: cleanContent,
+          provenance: input.provenance,
+          status: 'conflict',
+          sourceThreadId: input.sourceThreadId ?? null,
+          sourceMessageId: input.sourceMessageId ?? null,
+          userQuote: input.userQuote?.trim() || null,
+          conflictWithId: existing.id,
+          expiresAt: input.expiresAt ?? null,
+          createdAt: nowMs,
+          updatedAt: nowMs
+        }
+        const saved = this.cache.insertMemoryEntryMeta(conflictEntry)
+        return { ok: true, staged: true, conflict: true, entry: saved }
+      }
+    }
+
+    const entry: MemoryEntryMeta = {
+      id: `mem-${randomUUID().slice(0, 12)}`,
+      bucket: requiresStaging ? 'candidate' : input.target,
+      title: cleanTitle,
+      content: cleanContent,
+      provenance: requiresStaging ? 'agent_candidate' : input.provenance,
+      status: requiresStaging ? 'pending_review' : 'active',
+      sourceThreadId: input.sourceThreadId ?? null,
+      sourceMessageId: input.sourceMessageId ?? null,
+      userQuote: input.userQuote?.trim() || null,
+      conflictWithId: null,
+      expiresAt: input.expiresAt ?? null,
+      createdAt: nowMs,
+      updatedAt: nowMs
+    }
+
+    const saved = this.cache ? this.cache.insertMemoryEntryMeta(entry) : entry
+    if (!requiresStaging) {
+      this.writeMemory({
+        target: input.target,
+        content: `${cleanTitle}: ${cleanContent}`,
+        mode: 'append',
+        nowMs
+      })
+    }
+    return { ok: true, staged: requiresStaging, conflict: false, entry: saved }
+  }
+
+  approveCandidateMemory(
+    entryId: string,
+    nowMs = Date.now()
+  ): { ok: boolean; entry?: MemoryEntryMeta; error?: string } {
+    if (!this.cache) return { ok: false, error: t('未初始化记忆元数据存储') }
+    const existing = this.cache.getMemoryEntryMeta(entryId)
+    if (!existing) return { ok: false, error: t('未找到对应的候选记忆') }
+    const targetBucket: 'user' | 'memory' = existing.bucket === 'user' ? 'user' : 'memory'
+    const updated = this.cache.updateMemoryEntryMeta(entryId, {
+      bucket: targetBucket,
+      provenance: 'user_confirmed',
+      status: 'active',
+      conflictWithId: null,
+      updatedAt: nowMs
+    })
+    if (!updated) return { ok: false, error: t('更新记忆状态失败') }
+    this.writeMemory({
+      target: targetBucket,
+      content: `${updated.title}: ${updated.content}`,
+      mode: 'append',
+      nowMs
+    })
+    return { ok: true, entry: updated }
+  }
+
+  resolveMemoryConflict(
+    entryId: string,
+    resolution: 'keep_new' | 'keep_old',
+    nowMs = Date.now()
+  ): { ok: boolean } {
+    if (!this.cache) return { ok: false }
+    const entry = this.cache.getMemoryEntryMeta(entryId)
+    if (!entry) return { ok: false }
+    if (resolution === 'keep_old') {
+      this.cache.updateMemoryEntryMeta(entryId, { status: 'deleted', updatedAt: nowMs })
+      return { ok: true }
+    }
+    if (entry.conflictWithId) {
+      this.cache.updateMemoryEntryMeta(entry.conflictWithId, { status: 'expired', updatedAt: nowMs })
+    }
+    const targetBucket: 'user' | 'memory' = entry.bucket === 'user' ? 'user' : 'memory'
+    this.cache.updateMemoryEntryMeta(entryId, {
+      bucket: targetBucket,
+      provenance: 'user_confirmed',
+      status: 'active',
+      conflictWithId: null,
+      updatedAt: nowMs
+    })
+    this.writeMemory({
+      target: targetBucket,
+      content: `${entry.title}: ${entry.content}`,
+      mode: 'append',
+      nowMs
+    })
+    return { ok: true }
+  }
+
+  listActiveTrackedMemories(nowMs = Date.now()): MemoryEntryMeta[] {
+    if (!this.cache) return []
+    return this.cache
+      .listMemoryEntriesMeta({ status: 'active' })
+      .filter((entry) => entry.expiresAt === null || entry.expiresAt > nowMs)
   }
 }

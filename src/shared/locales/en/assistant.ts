@@ -454,5 +454,14 @@ export default {
   '当前会话最多排队 {0} 条消息': 'You can queue up to {0} messages per thread.',
   '（图片消息 · {0} 张）': '(Images · {0})',
   '当前输入框有未发送内容，替换为排队消息？': 'Replace your unsent draft with this queued message?',
-  '确定清空当前 {0} 条排队消息吗？': 'Clear all {0} queued messages?'
+  '确定清空当前 {0} 条排队消息吗？': 'Clear all {0} queued messages?',
+  '未初始化记忆元数据存储': 'Memory metadata store is not initialized',
+  '未找到对应的候选记忆': 'Candidate memory entry not found',
+  '更新记忆状态失败': 'Failed to update memory entry status',
+  '拍板后立即解锁 {0} 项下游任务': 'Unblocks {0} downstream tasks immediately',
+  '子会话等待人工答复': 'Sub-session is waiting for human reply',
+  '拆解草案待确认后落盘': 'Draft plan awaiting confirmation before scheduling',
+  '子会话已完成，待验收收口': 'Sub-session finished, awaiting review',
+  '当前有 {0} 项待处理，优先处理最高杠杆阻塞项': '{0} items need attention. Prioritize top unblocking actions.',
+  '当前无阻塞待决项，可按计划专注推进': 'No blocking decisions right now. Stay focused on your schedule.'
 } as const
