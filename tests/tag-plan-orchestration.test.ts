@@ -3,7 +3,9 @@ import { AppCacheDb } from '../src/main/db/app-cache'
 import { detectDependencyCycle } from '../src/shared/task-dependencies'
 import { deriveTagRollupStatus } from '../src/shared/workbench'
 import {
+  confirmPlan,
   confirmPlanRevision,
+  proposePlan,
   proposePlanRevision
 } from '../src/main/services/tag-plan'
 import { WorkTaskService } from '../src/main/services/work-task-service'
@@ -246,5 +248,93 @@ describe('Tasks 3-4: Tag goal orchestration, managed chaining guardrails & goal 
     expect(closed).toMatchObject({ ok: true, cleanedWorktrees: 1, preservedDirtyWorktrees: 1 })
     expect(cleanRemoved).toEqual(['/tmp/wt-clean'])
     expect(db.getTag(goalTag.id)).toMatchObject({ orchestrationState: 'closed', closedAt: NOW })
+  })
+
+  it('persists all enhanced Tag goal fields via upsertTag, validates unchecked prerequisites, persists gate tags, and enforces confirmPlan idempotencyKey', () => {
+    const saved = db.upsertTag({
+      name: '完整目标持久化',
+      projectId: null,
+      goal: '打通端到端目标编排',
+      acceptanceCriteria: '全量 check 通过',
+      constraintsText: '禁止自动 push',
+      handoffMode: 'step_review',
+      orchestrationState: 'active',
+      maxActiveTasks: 8,
+      maxRevisions: 4,
+      budgetUsd: 12.5
+    })
+    const loaded = db.getTag(saved.id)!
+    expect(loaded).toMatchObject({
+      goal: '打通端到端目标编排',
+      acceptanceCriteria: '全量 check 通过',
+      constraintsText: '禁止自动 push',
+      handoffMode: 'step_review',
+      orchestrationState: 'active',
+      maxActiveTasks: 8,
+      maxRevisions: 4,
+      budgetUsd: 12.5
+    })
+
+    // Unchecked prerequisite on selectedStepIndices throws cleanly and writes 0 events
+    const rev = proposePlanRevision(db, {
+      tagId: saved.id,
+      steps: [
+        { title: '前置步骤', criteria: 'OK', startAt: at(10), endAt: at(30), after: [], gate: 'auto' },
+        { title: '后续步骤', criteria: 'OK', startAt: at(35), endAt: at(55), after: [1], gate: 'human' }
+      ],
+      now: NOW
+    })
+    expect(() =>
+      confirmPlanRevision(
+        db,
+        { tagId: saved.id, planId: rev.id, action: 'schedule', selectedStepIndices: [1] },
+        'Work',
+        NOW
+      )
+    ).toThrow()
+    expect(db.listCalendarAutomationsForTag(saved.id)).toHaveLength(0)
+
+    // Confirming via confirmPlan with idempotencyKey persists gate tag and is idempotent on repeat
+    const draftRes = proposePlan(
+      db,
+      saved.id,
+      [
+        { title: '低风险步骤', criteria: 'OK', startAt: at(10), endAt: at(30), after: [], gate: 'auto' },
+        { title: '关键节点', criteria: '人工核对', startAt: at(35), endAt: at(55), after: [1], gate: 'human' }
+      ],
+      NOW
+    )
+    const draftId = draftRes.result.draft
+    const ids1 = confirmPlan(
+      db,
+      {
+        tagId: saved.id,
+        id: draftId,
+        action: 'schedule',
+        selectedStepIndices: [0, 1],
+        idempotencyKey: 'idem-plan-1'
+      },
+      'Work',
+      NOW
+    )
+    expect(ids1).toHaveLength(2)
+    const events = db.getEffectiveCalendarEvents()
+    expect(events.some((e) => e.notes?.includes('[托管串联·主会话自动放行]'))).toBe(true)
+    expect(events.some((e) => e.notes?.includes('[关键节点·需人工确认]'))).toBe(true)
+
+    const ids2 = confirmPlan(
+      db,
+      {
+        tagId: saved.id,
+        id: draftId,
+        action: 'schedule',
+        selectedStepIndices: [0, 1],
+        idempotencyKey: 'idem-plan-1'
+      },
+      'Work',
+      NOW
+    )
+    expect(ids2).toEqual(ids1)
+    expect(db.listCalendarAutomationsForTag(saved.id)).toHaveLength(2)
   })
 })

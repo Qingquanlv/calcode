@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { MemoryStore } from '../src/main/services/memory-store'
+import { executeMemoryAndSkillTool } from '../src/main/services/tools/memory-and-skill-tools'
 
 const NOW = Date.UTC(2026, 11, 28, 2, 40)
 
@@ -95,5 +96,61 @@ describe('Task 5: Chief of Staff tracked memory provenance, staging, conflict & 
     expect(exp.ok).toBe(true)
     const activeEntries = store.listActiveTrackedMemories(NOW)
     expect(activeEntries.some((e) => e.id === exp.entry.id)).toBe(false)
+    // Snapshot also excludes expired tracked entries
+    expect(store.buildFrozenSnapshot(NOW)).not.toContain('这周只安排上午验收')
+  })
+
+  it('approves staged USER.md candidates into USER.md, replaces superseded line on keep_new conflict resolution, and stages unconfirmed memory_write tool calls', () => {
+    // 1. Staged user preference must approve into USER.md (not MEMORY.md)
+    const stagedUser = store.proposeOrWriteTrackedMemory({
+      target: 'user',
+      title: '工作时段习惯',
+      content: '上午 10:30 前只做深度 coding',
+      provenance: 'agent_candidate',
+      explicitUserCommand: false,
+      sourceThreadId: 'main',
+      nowMs: NOW
+    })
+    expect(stagedUser.entry.targetBucket).toBe('user')
+    const approvedUser = store.approveCandidateMemory(stagedUser.entry.id, NOW + 1_000)
+    expect(approvedUser.ok).toBe(true)
+    expect(store.getUserMd()).toContain('上午 10:30 前只做深度 coding')
+    expect(store.getMemoryMd()).not.toContain('上午 10:30 前只做深度 coding')
+
+    // 2. Resolving conflict with keep_new removes the old superseded line from USER.md
+    const conflictingUser = store.proposeOrWriteTrackedMemory({
+      target: 'user',
+      title: '工作时段习惯',
+      content: '上午 11:00 后集中验收',
+      provenance: 'user_confirmed',
+      explicitUserCommand: true,
+      userQuote: '以后改为上午 11:00 后集中验收',
+      nowMs: NOW + 2_000
+    })
+    expect(conflictingUser.conflict).toBe(true)
+    const keptNew = store.resolveMemoryConflict(conflictingUser.entry.id, 'keep_new', NOW + 3_000)
+    expect(keptNew.ok).toBe(true)
+    expect(store.getUserMd()).toContain('上午 11:00 后集中验收')
+    expect(store.getUserMd()).not.toContain('上午 10:30 前只做深度 coding')
+
+    // 3. Tool-level memory_write without explicit user confirmation stages to candidate instead of mutating MEMORY.md
+    const toolRes = executeMemoryAndSkillTool(
+      'memory_write',
+      {
+        target: 'memory',
+        mode: 'append',
+        title: '推测的部署策略',
+        content: '也许下周切到新集群',
+        userConfirmed: false
+      },
+      {
+        memoryStore: store,
+        cache: db,
+        threadId: 'main'
+      } as unknown as Parameters<typeof executeMemoryAndSkillTool>[2]
+    )
+    expect(toolRes.ok).toBe(true)
+    expect((toolRes.result as { staged?: boolean }).staged).toBe(true)
+    expect(store.getMemoryMd()).not.toContain('也许下周切到新集群')
   })
 })

@@ -1,11 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import { AppCacheDb } from '../src/main/db/app-cache'
+import { TriageQueueService } from '../src/main/services/triage-queue-service'
 import {
+  buildReviewAgenda,
   checkReviewVersionToken,
   computeNextReviewKey,
   estimateHumanReviewRange,
   type ReviewEntry,
   type ReviewVersionToken
 } from '../src/shared/workbench'
+import type { GanttRow } from '../src/shared/types'
 
 function makeEntry(key: string, overrides: Partial<ReviewEntry> = {}): ReviewEntry {
   return {
@@ -149,5 +153,124 @@ describe('Task 2: review version verification, safe queue advance, and ETR range
     const planDraft = estimateHumanReviewRange({ kind: 'plan_draft', stepCount: 3 })
     expect(planDraft.minMinutes).toBeGreaterThanOrEqual(5)
     expect(planDraft.maxMinutes).toBeGreaterThanOrEqual(8)
+  })
+
+  it('populates honest range estimates and 20% window buffers in buildReviewAgenda', () => {
+    const now = Date.UTC(2026, 11, 28, 10, 0)
+    const agenda = buildReviewAgenda(
+      {
+        events: [
+          {
+            eventId: 'win-1',
+            title: '集中验收',
+            startAt: now,
+            endAt: now + 60 * 60_000,
+            reviewScope: 'all'
+          }
+        ],
+        tasks: [],
+        tags: [],
+        profiles: {}
+      },
+      [],
+      now,
+      { main: 'question' }
+    )
+    expect(agenda.windows[0].bufferMinutes).toBe(12)
+    expect(agenda.attention[0].range).toBeDefined()
+    expect(agenda.attention[0].range!.minMinutes).toBeLessThan(agenda.attention[0].range!.maxMinutes)
+  })
+
+  it('rejects stale runVersion in TriageQueueService.replyItem and exposes single-run approval probe on TriageQueueService', async () => {
+    const db = new AppCacheDb(':memory:')
+    const now = Date.UTC(2026, 11, 28, 10, 0)
+    const ev = db.createLocalCalendarEvent({
+      title: '版本令牌校验任务',
+      startAt: now,
+      endAt: now + 30 * 60_000
+    })
+    db.upsertCalendarAutomation(ev.eventId, {
+      projectId: null,
+      projectPath: '/tmp/demo',
+      agentTool: 'codex',
+      autoCreateSession: true,
+      createWorktree: false
+    })
+    db.updateCalendarAutomationRuntime(ev.eventId, {
+      status: 'created',
+      runState: 'waiting_human',
+      createdSessionId: 'sess-ver-1'
+    })
+    const autoBefore = db.getCalendarAutomation(ev.eventId)!
+    const row: GanttRow = {
+      rowId: 'codex:sess-ver-1',
+      taskKey: 'task:sess-ver-1',
+      taskTitle: '版本令牌校验任务',
+      projectId: null,
+      projectName: 'demo',
+      tool: 'codex',
+      sessionId: 'sess-ver-1',
+      sessionTitle: '版本令牌校验任务',
+      status: 'questioning',
+      startedAt: now,
+      endedAt: null,
+      lastMessageTs: now + 1_000,
+      bindingSource: 'manual',
+      turns: [],
+      plannedBlocks: [{ eventId: ev.eventId, startAt: ev.startAt, endAt: ev.endAt, calendarName: ev.calendarName }]
+    }
+    const sendSpy = vi.fn(() => ({ ok: true }))
+    const service = new TriageQueueService({
+      cache: db,
+      settingsStore: {
+        get: () => ({ llmProviders: [] }),
+        getAgentSettings: () => ({ enabledAgents: { codex: true } }),
+        getGithubAutomationConfig: () => ({ repoListeners: [] })
+      } as never,
+      getBoardRows: () => [row],
+      getSessionDetail: async () => ({ state: null }),
+      sendSessionMessage: sendSpy
+    })
+
+    // Simulate stale runVersion (client holds older updatedAt than DB)
+    const res = await service.replyItem({
+      tool: 'codex',
+      sessionId: 'sess-ver-1',
+      text: '确认继续',
+      cwd: '/tmp/demo',
+      lastMessageTs: now + 1_000,
+      rowId: row.rowId,
+      expectedVersion: {
+        itemId: 'codex:sess-ver-1',
+        eventId: ev.eventId,
+        rowId: row.rowId,
+        lastMessageTs: now + 1_000,
+        runVersion: autoBefore.updatedAt - 5_000
+      }
+    })
+    expect(res.ok).toBe(false)
+    expect(res.code).toBe('STALE_VERSION')
+    expect(sendSpy).not.toHaveBeenCalled()
+
+    // Single-run approval capability probe returns honest supported=false for codex
+    const queuedItem = service.listQueue().find((item) => item.itemId === 'codex:sess-ver-1')!
+    expect(queuedItem).toBeDefined()
+    const cap = await service.probeApprovalCapability(queuedItem)
+    expect(cap.supported).toBe(false)
+    const approvalRes = await service.submitSingleRunApproval({
+      item: queuedItem,
+      requestId: 'req-1',
+      expectedVersion: {
+        itemId: 'codex:sess-ver-1',
+        eventId: ev.eventId,
+        rowId: row.rowId,
+        lastMessageTs: now + 1_000,
+        runVersion: autoBefore.updatedAt
+      },
+      decision: 'allow_once',
+      idempotencyKey: 'idem-svc-1'
+    })
+    expect(approvalRes).toMatchObject({ ok: false, code: 'CAPABILITY_UNSUPPORTED' })
+    db.close()
   })
 })

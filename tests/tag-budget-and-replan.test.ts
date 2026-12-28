@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppCacheDb } from '../src/main/db/app-cache'
+import { CalendarSessionScheduler } from '../src/main/services/calendar-session-scheduler'
 import { evaluateTagAndDailyBudget } from '../src/main/services/tag-budget-guard'
 import { proposePlanRevision } from '../src/main/services/tag-plan'
 import {
@@ -143,5 +144,58 @@ describe('Tasks 8-9: Tag/daily budget guard, controlled replan & executor single
     })
     expect(resDup).toMatchObject({ ok: true, code: 'DUPLICATE', receiptId: 'rcpt-approval-1' })
     expect(execSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('holds over-budget Tag tasks in CalendarSessionScheduler while still dispatching standalone tasks', async () => {
+    const launchedEventIds: string[] = []
+    const proj = db.upsertProjectByPath('/tmp/budget-repo', 'budget-repo')
+    const tagEvent = db.createLocalCalendarEvent({
+      title: '超预算标签任务',
+      startAt: NOW - 10_000,
+      endAt: NOW + 30 * 60_000
+    })
+    db.upsertCalendarAutomation(tagEvent.eventId, {
+      projectId: proj.id,
+      projectPath: '/tmp/budget-repo',
+      tagId,
+      agentTool: 'codex',
+      autoCreateSession: true,
+      createWorktree: false
+    })
+
+    const standaloneEvent = db.createLocalCalendarEvent({
+      title: '独立任务正常派发',
+      startAt: NOW - 10_000,
+      endAt: NOW + 30 * 60_000
+    })
+    db.upsertCalendarAutomation(standaloneEvent.eventId, {
+      projectId: proj.id,
+      projectPath: '/tmp/budget-repo',
+      tagId: null,
+      agentTool: 'codex',
+      autoCreateSession: true,
+      createWorktree: false
+    })
+
+    const scheduler = new CalendarSessionScheduler({
+      cache: db,
+      now: () => NOW,
+      getConcurrencyConfig: () => ({ dispatchPaused: false, maxGlobalRunning: 4 }),
+      getBudgetSpent: (tid) => ({
+        tagSpentUsd: tid === tagId ? 6.0 : 0,
+        dailySpentUsd: 6.0,
+        dailyBudgetUsd: 20
+      }),
+      launchSession: vi.fn(async (input) => {
+        launchedEventIds.push(input.eventId ?? '')
+        return { ok: true, tool: 'codex' as const, sessionId: `sess-${input.eventId}`, command: 'codex' }
+      })
+    })
+
+    await scheduler.tick()
+    expect(launchedEventIds).toEqual([standaloneEvent.eventId])
+    const tagAuto = db.getCalendarAutomation(tagEvent.eventId)!
+    expect(tagAuto.status).toBe('queued')
+    expect(tagAuto.lastError).toContain('$6.00')
   })
 })
