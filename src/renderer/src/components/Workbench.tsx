@@ -5,9 +5,11 @@ import { parseChatControl } from '../../../shared/chat-commands'
 import type { GanttRow, TriageQueueItem } from '../../../shared/types'
 import {
   buildReviewAgenda,
+  computeNextReviewKey,
   indexAttention,
   reviewReason,
   type ReviewEntry,
+  type ReviewSubmitResult,
   type WorkSnapshot,
   type WorkScope,
   type WorkProfile
@@ -15,6 +17,7 @@ import {
 import { computeBarGeometry } from '../utils/gantt-math'
 import { connectChatStates, useChatAttention } from '../stores/chat-state'
 import type { ProjectGroup } from '../utils/gantt-math'
+import { ReviewDetail } from './ReviewDetail'
 
 type Panel = 'main' | 'review' | `tag:${string}`
 export const ALL_REVIEWS = 'all-reviews'
@@ -112,6 +115,22 @@ export function useWorkbench(
       toast(t('集中验收已开始，共 {0} 项', w.entries.length), 'info')
     }
   }, [agenda, now, toast])
+  const advanceAfterReceipt = useCallback(
+    (resolvedKey: string, action: string, result: ReviewSubmitResult) => {
+      const remaining = entries.filter((entry) => entry.key !== resolvedKey)
+      const nextKey = computeNextReviewKey({
+        queueBefore: entries,
+        queueAfter: remaining,
+        resolvedKey,
+        autoNext: true,
+        result,
+        action,
+        sameWindowAndSelection: !entryId || entryId === resolvedKey
+      })
+      if (nextKey) setEntryId(nextKey)
+    },
+    [entries, entryId]
+  )
   return useMemo(
     () => ({
       snapshot,
@@ -129,12 +148,13 @@ export function useWorkbench(
       selected,
       setWindowId,
       setEntryId,
+      advanceAfterReceipt,
       affected,
       marks,
       byRow: index.byRow,
       toast
     }),
-    [snapshot, open, addTag, save, panel, opened, agenda, all, entries, index, slot, selected, affected, marks, toast]
+    [snapshot, open, addTag, save, panel, opened, agenda, all, entries, index, slot, selected, advanceAfterReceipt, affected, marks, toast]
   )
 }
 
@@ -308,9 +328,47 @@ export function ReviewList({
 }) {
   const { window: slot, agenda, selected, affected, all, entries } = work
   const detail = useRef<HTMLDivElement>(null)
+  const [sideChatKey, setSideChatKey] = useState<string | null>(null)
+  const [sideInput, setSideInput] = useState('')
+  const [sideBusy, setSideBusy] = useState(false)
+  const [sideReply, setSideReply] = useState<string | null>(null)
   useEffect(() => {
     if (work.panel === 'review') detail.current?.previousElementSibling?.scrollIntoView({ block: 'nearest' })
   }, [selected?.key, work.panel])
+  useEffect(() => {
+    if (sideChatKey && selected?.key !== sideChatKey) {
+      setSideChatKey(null)
+      setSideReply(null)
+      setSideInput('')
+    }
+  }, [selected?.key, sideChatKey])
+  const submitSideChat = async (entry: ReviewEntry) => {
+    const message = sideInput.trim()
+    if (!message || sideBusy) return
+    setSideBusy(true)
+    try {
+      const res = await window.api.sendSideChatMessage?.({
+        parentThreadId: entry.tagId ? `tag:${entry.tagId}` : 'main',
+        reviewKey: entry.key,
+        reviewVersion: entry.item?.automation?.updatedAt ?? entry.item?.lastMessageTs ?? Date.now(),
+        text: message,
+        selectedContext: [
+          entry.title,
+          entry.item?.automation?.workerSummary || entry.item?.latestPromptSnippet || ''
+        ].filter(Boolean).join('\n')
+      })
+      if (res?.ok && res.content) {
+        setSideReply(res.content)
+        setSideInput('')
+      } else {
+        work.toast(res?.error || t('尚未配置大模型 API Key，无法发起只读侧聊'), 'error')
+      }
+    } catch (err) {
+      work.toast(err instanceof Error ? err.message : String(err), 'error')
+    } finally {
+      setSideBusy(false)
+    }
+  }
   const summarize = () => {
     const list = entries
       .slice(0, 50)
@@ -358,7 +416,10 @@ export function ReviewList({
           <>
             <div className="flex justify-between text-text-secondary">
               <span>{t('已排 {0} 分钟', slot.used)}</span>
-              <span className="text-emerald-700">{t('余 {0} 分钟', slot.available)}</span>
+              <span className="text-emerald-700">
+                {t('余 {0} 分钟', slot.available)}
+                {slot.bufferMinutes ? ` · ${t('建议留 {0} 分缓冲', slot.bufferMinutes)}` : ''}
+              </span>
             </div>
             <div className="h-1.5 bg-[#E9EDF4] rounded-full overflow-hidden">
               <div
@@ -425,26 +486,67 @@ export function ReviewList({
                   {reviewReason(entry)}
                 </span>
               </span>
-              <span className="text-text-secondary">{t('{0} 分', entry.minutes)}</span>
+              <span
+                className="text-text-secondary tabular-nums"
+                title={entry.range?.basis}
+              >
+                {entry.range ? `${entry.range.minMinutes}–${entry.range.maxMinutes}m` : t('{0} 分', entry.minutes)}
+              </span>
             </button>
           </div>,
           entry.key === selected?.key && (
             <div key={`detail:${entry.key}`} ref={detail} className="flex gap-2 flex-wrap text-primary mb-3">
               {selected.chat && <ChatReviewDetail key={selected.chat.reason} work={work} entry={selected} />}
-              {selected.item && (
-                <div className="basis-full text-text-primary text-[11.5px] select-text">
-                  {selected.tagId && work.snapshot.profiles[`tag:${selected.tagId}`]?.criteria && (
-                    <p className="mb-1 max-h-16 overflow-y-auto">
-                      <strong>{t('验收标准')} · </strong>
-                      {work.snapshot.profiles[`tag:${selected.tagId}`]?.criteria}
+              <div className="basis-full">
+                <ReviewDetail
+                  entry={selected}
+                  question={selected.item?.analysis?.blockerSummary ?? null}
+                  detailText={
+                    selected.item?.automation?.workerSummary ??
+                    (selected.tagId ? work.snapshot.profiles[`tag:${selected.tagId}`]?.criteria : null) ??
+                    null
+                  }
+                  affectedTitles={rows
+                    .filter((row) => row.plannedBlocks.some((b) => affected.has(b.eventId)))
+                    .map((row) => row.taskTitle)}
+                  onOpenSource={selected.item?.rowId ? () => openRow(selected.item!.rowId) : undefined}
+                  onOpenSideChat={() => setSideChatKey((prev) => (prev === selected.key ? null : selected.key))}
+                />
+              </div>
+              {sideChatKey === selected.key && (
+                <div className="basis-full rounded-lg border border-[#D8E1F0] bg-[#FAFBFD] p-2.5 space-y-2 text-text-primary">
+                  <div className="text-[11px] font-medium text-[#245BDB]">
+                    {t('只读侧聊（仅追问上下文，不会自动提交审批）')}
+                  </div>
+                  {sideReply && (
+                    <p className="text-[11.5px] whitespace-pre-wrap break-words bg-white border border-[#E5E7EB] rounded-md p-2 max-h-36 overflow-y-auto select-text">
+                      {sideReply}
                     </p>
                   )}
-                  {selected.item.automation?.workerSummary && (
-                    <p className="max-h-20 overflow-y-auto">
-                      <strong>{t('交付摘要')} · </strong>
-                      {selected.item.automation.workerSummary}
-                    </p>
-                  )}
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={sideInput}
+                      disabled={sideBusy}
+                      onChange={(e) => setSideInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault()
+                          void submitSideChat(selected)
+                        }
+                      }}
+                      placeholder={t('输入追问内容（只读讨论，不触发审批）')}
+                      className="flex-1 min-w-0 px-2 py-1 text-xs rounded-md border border-[#DEE0E3] bg-white"
+                    />
+                    <button
+                      type="button"
+                      disabled={sideBusy || !sideInput.trim()}
+                      onClick={() => void submitSideChat(selected)}
+                      className="px-2.5 py-1 rounded-md text-xs bg-primary text-white cursor-pointer disabled:opacity-50"
+                    >
+                      {sideBusy ? t('思考中…') : t('追问')}
+                    </button>
+                  </div>
                 </div>
               )}
               {!selected.chat && selected.tagId && (

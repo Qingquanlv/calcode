@@ -594,6 +594,7 @@ export type TriageItemCategory =
 
 export interface TriageAutomationMeta {
   workerSummary?: string | null
+  updatedAt?: number
   eventId: string
   status: CalendarAutomationStatus
   runState: SubtaskRunState | null

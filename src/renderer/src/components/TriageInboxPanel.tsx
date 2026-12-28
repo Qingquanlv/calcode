@@ -45,6 +45,7 @@ export interface TriageInboxPanelProps {
   onOpenCalendarDate?: (startAt: number, eventId: string) => void
   onOpenNativeByRowId: (rowId: string, options?: { preserveClipboard?: boolean }) => void
   onDeepDiveInMainChat?: (prefillText: string) => void
+  onResolved?: (item: TriageQueueItem, action: string, receipt: { ok: boolean }) => void
   onBoardChanged: () => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
@@ -140,6 +141,7 @@ export function TriageInboxPanel({
   onOpenTaskTab,
   onOpenCalendarDate,
   onOpenNativeByRowId,
+  onResolved,
   onBoardChanged,
   onToast
 }: TriageInboxPanelProps) {
@@ -404,7 +406,15 @@ export function TriageInboxPanel({
         optionKey: optionMeta.optionKey,
         optionLabel: optionMeta.optionLabel,
         action: 'reply',
-        decidedBy: 'human'
+        decidedBy: 'human',
+        expectedVersion: {
+          itemId: item.itemId,
+          eventId: item.eventId ?? null,
+          rowId: item.rowId ?? null,
+          lastMessageTs: item.lastMessageTs,
+          runVersion: item.automation?.updatedAt ?? item.lastMessageTs
+        },
+        idempotencyKey: `reply:${item.itemId}:${item.lastMessageTs}:${optionMeta.optionKey}`
       })
       if (!res.ok) {
         onToast(res.error || t('发送回复失败'), 'error')
@@ -412,6 +422,7 @@ export function TriageInboxPanel({
         return
       }
       advanceToNext(item)
+      onResolved?.(item, 'reply', { ok: true })
       onToast(t('已直发给 {0} · {1}', toolInfo.label, item.taskTitle), 'success')
     } catch (err) {
       onToast(t('发送失败：{0}', err instanceof Error ? err.message : String(err)), 'error')
@@ -421,13 +432,14 @@ export function TriageInboxPanel({
   }
 
   const handleSnooze = async (item: TriageQueueItem, minutes = 30) => {
-    advanceToNext(item)
     try {
       await window.api.snoozeTriageItem({
         tool: item.tool,
         sessionId: item.sessionId,
         minutes
       })
+      advanceToNext(item)
+      onResolved?.(item, 'snooze', { ok: true })
       onToast(t('已延后 {0} 分钟：{1}', minutes, item.taskTitle), 'info')
     } catch (err) {
       rollbackOptimistic(item)
@@ -440,7 +452,6 @@ export function TriageInboxPanel({
     markCompleted = false,
     optionMeta?: { optionKey: string; optionLabel: string }
   ) => {
-    advanceToNext(item)
     try {
       await window.api.dismissTriageItem({
         tool: item.tool,
@@ -458,6 +469,8 @@ export function TriageInboxPanel({
         action: markCompleted ? 'complete' : 'dismiss',
         decidedBy: 'human'
       })
+      advanceToNext(item)
+      onResolved?.(item, markCompleted ? 'complete' : 'dismiss', { ok: true })
       if (markCompleted) {
         onBoardChanged()
         onToast(t('已验收完成：{0}', item.taskTitle), 'success')

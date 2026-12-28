@@ -40,6 +40,7 @@ import type {
 } from '../../../shared/types'
 import { appendChatDraft } from '../utils/chat-draft'
 import { MAIN_QUEUE_KEY } from '../utils/chat-queue'
+import { resolveComposerScope } from '../utils/composer-scope'
 import { formatDateTimeShort } from '../utils/gantt-math'
 import { STATUS_META, TOOL_META } from '../utils/ui-tokens'
 import { LlmEffortPickerPopover } from './LlmEffortPickerPopover'
@@ -116,6 +117,9 @@ export interface TaskChatComposerProps {
   onSendComposer: (overrideText?: string) => void
   onEnqueueComposer: () => void
   onCancel: () => void
+  threadId?: string
+  threadTitle?: string
+  hasPendingDecision?: boolean
   tagChat?: boolean
   onOpenMemoryModal: () => void
   onPickImages: () => void
@@ -155,6 +159,9 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   onSendComposer,
   onEnqueueComposer,
   onCancel,
+  threadId,
+  threadTitle,
+  hasPendingDecision,
   tagChat,
   onOpenMemoryModal,
   onPickImages,
@@ -759,8 +766,31 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     onClearChatAttachments, taskQuery, maxAttachments, attachableRows, attachedRowIdSet,
     onToggleAttachRow, locale])
 
+  const scopeMeta = useMemo(
+    () =>
+      resolveComposerScope({
+        threadId: threadId || 'main',
+        title: threadTitle || (tagChat ? t('标签主会话') : t('全局主会话')),
+        hasPendingDecision: Boolean(hasPendingDecision)
+      }),
+    [threadId, threadTitle, tagChat, hasPendingDecision]
+  )
+
   return (
     <div data-guide-composer={visible ? '' : undefined} className="rounded-xl">
+      <div
+        data-composer-scope-banner={scopeMeta.cautionApprovalIsolated ? 'isolated' : 'normal'}
+        className={`mb-1.5 px-2.5 py-1 rounded-lg text-[11px] flex items-center justify-between gap-2 ${
+          scopeMeta.cautionApprovalIsolated
+            ? 'bg-amber-50 border border-amber-200 text-amber-900'
+            : 'bg-[#F2F4F8] text-[#59677D]'
+        }`}
+      >
+        <span className="truncate font-medium" title={scopeMeta.targetLabel}>
+          {scopeMeta.targetLabel}
+        </span>
+        <span className="shrink-0 text-[10.5px] opacity-80">{scopeMeta.contextSummary}</span>
+      </div>
       {attachmentBar}
       <div
         onDragEnter={handleComposerDragEnter}

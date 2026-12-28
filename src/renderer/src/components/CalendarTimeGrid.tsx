@@ -743,10 +743,6 @@ export function CalendarTimeGrid({
                         dragPreview={dragPreview?.eventIds.has(id) ? dragPreview : null}
                         dragHandler={dragHandler}
                         eventHandlers={eventHandlers}
-                        onAttachEventToChat={onAttachEventToChat}
-                        onOpenSubsession={onOpenSubsession}
-                        onJumpToGantt={onJumpToGantt}
-                        onOpenEditEvent={onOpenEditEvent}
                       />
                     )
                   })}
@@ -762,8 +758,7 @@ export function CalendarTimeGrid({
 
 interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProps,
   'onReviewWindow' |
-  'completedManualEventIds' | 'eventHandlers' | 'onAttachEventToChat' |
-  'onOpenSubsession' | 'onJumpToGantt' | 'onOpenEditEvent'
+  'completedManualEventIds' | 'eventHandlers'
 > {
   hidden?: boolean
   review?: import('../../../shared/workbench').ReviewWindow

@@ -19,6 +19,7 @@ import {
   Tag
 } from 'lucide-react'
 import { isTaskPriority, resolveTaskSourceKind, type GanttRow } from '../../../shared/types'
+import { deriveTagRollupStatus, type TagRollupStatus } from '../../../shared/workbench'
 import { type ExternalOpenMode } from './ExternalOpenSplitButton'
 import { ProviderBrandIcon, toolToBrandPreset } from './ProviderBrandIcon'
 import { TaskStatusBadge } from './TaskMetaBadges'
@@ -220,42 +221,81 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
     : t('{0} 项', total)
   const withChat = Boolean(workbench && tagId)
   const waiting = tagId ? workbench?.index.byTag.get(tagId) : undefined
+  const tagRecord = tagId ? workbench?.snapshot.tags.find((item) => item.id === tagId) : undefined
   const rollupBadge = (() => {
     if (!withChat) return null
-    if (waiting && waiting.length > 0) {
-      return (
-        <span
-          data-tag-rollup-status="waiting"
-          title={waiting.map((entry) => entry.title).join('\n')}
-          className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-amber-700"
-        >
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
-          {t('{0} 项待处理', waiting.length)}
-        </span>
-      )
-    }
-    if (total > 0 && completed === total) {
-      return (
-        <span data-tag-rollup-status="done" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-emerald-700">
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
-          {t('待整单收口')}
-        </span>
-      )
-    }
-    const running = group.rows.filter((r) => r.status === 'answering').length
-    if (running > 0) {
-      return (
-        <span data-tag-rollup-status="running" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-[#245BDB]">
-          <span aria-hidden="true" className="size-1.5 rounded-full bg-[#245BDB]" />
-          {count}
-        </span>
-      )
-    }
-    return (
-      <span data-tag-rollup-status="idle" className="shrink-0 text-[11px] text-text-secondary tabular-nums">
-        {count}
-      </span>
+    const childTasks = group.rows.map((r) => ({
+      status: r.status === 'answering' ? 'running' : r.status === 'error' ? 'failed' : r.status,
+      runState:
+        r.completion || r.status === 'completed'
+          ? 'completed'
+          : r.status === 'answering'
+            ? 'running'
+            : r.status === 'questioning'
+              ? 'waiting_human'
+              : r.status === 'error'
+                ? 'failed'
+                : undefined,
+      closedAt: r.completion ? 1 : null
+    }))
+    const rollup: TagRollupStatus = deriveTagRollupStatus(
+      tagRecord ?? {},
+      childTasks,
+      waiting ?? []
     )
+    const waitingCount = waiting?.length ?? 0
+    const waitingTitle = waiting?.map((entry) => entry.title).join('\n')
+    switch (rollup) {
+      case 'closed':
+        return (
+          <span data-tag-rollup-status="closed" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-[#646A73]">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-[#8F959E]" />
+            {t('已收口')}
+          </span>
+        )
+      case 'plan_pending':
+        return (
+          <span data-tag-rollup-status="plan_pending" title={waitingTitle} className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-amber-700">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
+            {t('草案待确认')}
+          </span>
+        )
+      case 'waiting_reply':
+      case 'waiting_review':
+        return (
+          <span data-tag-rollup-status={rollup} title={waitingTitle} className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-amber-700">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
+            {waitingCount > 0 ? t('{0} 项待处理', waitingCount) : rollup === 'waiting_reply' ? t('待答复') : t('待验收')}
+          </span>
+        )
+      case 'error':
+        return (
+          <span data-tag-rollup-status="error" title={waitingTitle} className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-red-700">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-red-500" />
+            {waitingCount > 0 ? t('{0} 项待处理', waitingCount) : t('已报错')}
+          </span>
+        )
+      case 'ready_to_close':
+        return (
+          <span data-tag-rollup-status="ready_to_close" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-emerald-700">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
+            {t('待整单收口')}
+          </span>
+        )
+      case 'running':
+        return (
+          <span data-tag-rollup-status="running" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-[#245BDB]">
+            <span aria-hidden="true" className="size-1.5 rounded-full bg-[#245BDB]" />
+            {count}
+          </span>
+        )
+      default:
+        return (
+          <span data-tag-rollup-status="idle" className="shrink-0 text-[11px] text-text-secondary tabular-nums">
+            {count}
+          </span>
+        )
+    }
   })()
 
   return (

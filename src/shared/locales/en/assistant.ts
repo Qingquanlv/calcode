@@ -472,5 +472,20 @@ export default {
   '已挂载标签目标与子会话状态': 'Tag goal & sub-session status attached',
   '跨项目只读上下文': 'Cross-project read-only context',
   '请输入要讨论的问题': 'Enter a question to discuss',
-  '尚未配置大模型 API Key，无法发起只读侧聊': 'Configure an LLM API key before starting a read-only side chat'
+  '尚未配置大模型 API Key，无法发起只读侧聊': 'Configure an LLM API key before starting a read-only side chat',
+  '候选与冲突': 'Candidates & conflicts',
+  '已批准写入长期记忆': 'Approved and saved to long-term memory',
+  '已采纳新记忆并替换冲突项': 'Adopted new entry and replaced conflicting item',
+  '已保留原记忆并关闭冲突': 'Kept existing entry and dismissed conflict',
+  '已删除该条记忆元数据': 'Deleted memory metadata entry',
+  '暂无待审候选或冲突记忆，模型推测不会自动写入长期记忆。': 'No pending candidates or conflicts. Model inferences are never written automatically.',
+  '存在冲突': 'Conflict',
+  '待审候选': 'Candidate',
+  '已生效': 'Active',
+  '来源原话：{0}': 'Source quote: {0}',
+  '批准入库': 'Approve',
+  '采纳新项': 'Use new',
+  '保留旧项': 'Keep existing',
+  '幕僚长今日简报': 'Chief of Staff Briefing',
+  '待处理 {0} · 并发 {1} · 候选记忆 {2}': 'Attention {0} · Concurrency {1} · Pending memories {2}'
 } as const

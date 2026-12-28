@@ -776,5 +776,18 @@ export default {
   '已接近预设预算上限（≥80%），请注意控制后续拆解规模': 'Approaching budget limit (≥80%). Keep further plan steps lean.',
   '当前执行客户端不支持远程单次授权，请前往原会话处理': 'This client does not support remote single-run approval. Handle it in the native session.',
   '该授权请求已过期，请刷新后核对': 'This approval request has expired. Refresh and check again.',
-  '所选步骤依赖了未勾选的前置任务，请同时勾选或调整顺序': 'A selected step depends on an unchecked prerequisite. Check it too or adjust order.'
+  '所选步骤依赖了未勾选的前置任务，请同时勾选或调整顺序': 'A selected step depends on an unchecked prerequisite. Check it too or adjust order.',
+  '已收口': 'Closed',
+  '草案待确认': 'Draft pending',
+  '建议留 {0} 分缓冲': 'Reserve {0}m buffer',
+  '只读侧聊（仅追问上下文，不会自动提交审批）': 'Read-only side chat (discusses context only; never approves)',
+  '输入追问内容（只读讨论，不触发审批）': 'Ask a follow-up (read-only; will not approve)',
+  '思考中…': 'Thinking…',
+  '关闭目标失败': 'Failed to close goal',
+  '标签目标已收口': 'Tag goal closed',
+  '检查并收口目标': 'Check & close goal',
+  '收口': 'Close',
+  '目标收口检查 · 剩余 {0} 项未完成 · 共享文件 {1} 个': 'Goal close check · {0} unfinished · {1} shared files',
+  '以下未提交 Worktree 将自动保留，不会删除：{0}': 'Dirty worktrees will be preserved automatically: {0}',
+  '确认收口目标': 'Confirm close goal'
 } as const

@@ -47,6 +47,7 @@ export interface ReviewEntry {
   at?: number
   windowId?: string
   minutes: number
+  range?: HumanReviewRange
   readyAt: number
   impact: number
 }
@@ -72,6 +73,7 @@ export interface ReviewWindow extends WorkEvent {
   used: number
   capacity: number
   available: number
+  bufferMinutes?: number
 }
 export function inScope(scope: string | null | undefined, task: Pick<ReviewEntry, 'tagId' | 'projectId'>) {
   return (
@@ -91,13 +93,17 @@ export function buildReviewAgenda(
   const windows: ReviewWindow[] = events
     .filter((e) => e.reviewScope && e.endAt > now && e.endAt > e.startAt)
     .sort((a, b) => a.startAt - b.startAt || a.endAt - b.endAt || a.eventId.localeCompare(b.eventId))
-    .map((e) => ({
-      ...e,
-      entries: [],
-      used: 0,
-      available: 0,
-      capacity: Math.floor((e.endAt - e.startAt) / minute)
-    }))
+    .map((e) => {
+      const capacity = Math.floor((e.endAt - e.startAt) / minute)
+      return {
+        ...e,
+        entries: [],
+        used: 0,
+        available: 0,
+        capacity,
+        bufferMinutes: Math.max(0, Math.round(capacity * 0.2))
+      }
+    })
   const taskMap = new Map(tasks.map((task) => [task.eventId, task]))
   const tagProjects = new Map(tags.map((t) => [t.id, t.projectId]))
   const impact = new Map<string, number>()
@@ -124,6 +130,7 @@ export function buildReviewAgenda(
       tagName: tag?.name,
       projectId: tag?.projectId,
       minutes: reason === 'question' ? 5 : 10,
+      range: estimateHumanReviewRange({ kind: reason === 'plan' ? 'plan_draft' : 'question' }),
       impact: 0,
       readyAt: now
     })
@@ -145,7 +152,15 @@ export function buildReviewAgenda(
       impact: impact.get(key) ?? 0,
       readyAt: now,
       minutes:
-        item.category === 'questioning' ? 5 : ['ready_review', 'answered'].includes(item.category) ? 15 : 10
+        item.category === 'questioning' ? 5 : ['ready_review', 'answered'].includes(item.category) ? 15 : 10,
+      range: estimateHumanReviewRange({
+        kind:
+          item.category === 'questioning'
+            ? 'question'
+            : ['ready_review', 'answered'].includes(item.category)
+              ? 'code_review'
+              : 'permit'
+      })
     })
   }
   const horizon = windows.reduce((last, w) => Math.max(last, w.endAt), now)
@@ -172,6 +187,7 @@ export function buildReviewAgenda(
       projectId: task.projectId ?? tagProjects.get(task.tagId ?? ''),
       readyAt: task.endAt,
       minutes: 10,
+      range: estimateHumanReviewRange({ kind: 'code_review' }),
       impact: impact.get(key) ?? 0
     })
   }

@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react'
 import { CheckCircle2, Loader2, Sparkles, XCircle } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import { CHAT_SKILLS, displaySlash } from '../../../shared/chat-commands'
+import type { DeterministicBriefing } from '../../../shared/types'
 import { isLlmConfigError } from '../utils/ui-tokens'
 import { MarkdownContent, STREAMDOWN_CLASS_NAME } from './MarkdownRenderer'
 import { STARTER_PROMPTS } from './TaskChatMessageList'
@@ -17,6 +19,22 @@ export function TaskChatEmptyState({
   sending,
   onSelectStarter
  }: TaskChatEmptyStateProps) {
+  const [briefing, setBriefing] = useState<DeterministicBriefing | null>(null)
+  useEffect(() => {
+    if (tagChat) return
+    let active = true
+    void window.api
+      ?.getChiefOfStaffBriefing?.({ kind: 'morning' })
+      .then((res) => {
+        if (active && res) setBriefing(res)
+      })
+      .catch(() => {
+        // Optional deterministic briefing card
+      })
+    return () => {
+      active = false
+    }
+  }, [tagChat])
   const starters: typeof STARTER_PROMPTS = tagChat ? [
     { skill:'breakdown', text:t('根据本标签目标和验收标准生成拆解草案') },
     { skill:'summary', text:t('核对本标签各任务的交付证据和未完成项') },
@@ -35,6 +53,23 @@ export function TaskChatEmptyState({
           {tagChat ? t('本标签的目标、验收标准、任务进度和共享文件名会随消息提供给模型。') : <>{t('模型按需调用本地工具与 Agent Skills，也可在输入框敲')} <code className="px-1 py-0.5 rounded bg-[#EAECEF] text-[#1F2329] font-mono">/</code> {t('手动指定')}</>}
         </div>
       </div>
+      {!tagChat && briefing && (
+        <div className="text-left rounded-xl border border-[#DCE3F1] bg-[#FAFBFD] p-3 space-y-1.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-[#1F2329]">{t('幕僚长今日简报')}</span>
+            <span className="text-[11px] text-[#646A73] tabular-nums">
+              {t('待处理 {0} · 并发 {1} · 候选记忆 {2}', briefing.metrics.waitingCount, briefing.metrics.activeConcurrency, briefing.metrics.pendingMemories)}
+            </span>
+          </div>
+          <p className="text-[11.5px] text-[#4E5969]">{briefing.headline}</p>
+          {briefing.topActions.slice(0, 3).map((act) => (
+            <div key={act.targetKey} className="text-[11px] text-[#1F2329] flex items-center justify-between gap-2 bg-white rounded-md border border-[#EAEEF5] px-2 py-1">
+              <span className="truncate font-medium">{act.title}</span>
+              <span className="shrink-0 text-[#245BDB]">{act.reason}</span>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="space-y-1.5 text-left">
         {starters.map((item) => (
           <button

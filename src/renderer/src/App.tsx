@@ -794,10 +794,9 @@ export function App() {
         setPeriod('day')
         setAnchorDate(targetMs)
       }
-      handleSelectSection('tasks')
       invalidateBoard()
     },
-    [handleSelectRow, handleSelectSection, invalidateBoard]
+    [handleSelectRow, invalidateBoard]
   )
 
   const handleCalendarMutated = useCallback(() => {

@@ -468,6 +468,7 @@ export class TriageQueueService {
     return {
       eventId: auto.eventId,
       status: auto.status,
+      updatedAt: auto.updatedAt,
       runState: auto.runState ?? null,
       lastError: formatErrorTail(auto.lastError),
       worktreePath: auto.worktreePath ?? null,

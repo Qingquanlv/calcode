@@ -1,5 +1,5 @@
 import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
-import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { memo, useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 import { Copy, Sparkles, X } from 'lucide-react'
 import type {
   AppSection,
@@ -10,7 +10,9 @@ import type {
   TriageQueueItem
 } from '../../../shared/types'
 import type { ThreadQueueState } from '../utils/chat-queue'
+import { buildDraftKey } from '../utils/composer-scope'
 import { STATUS_META } from '../utils/ui-tokens'
+import { clampPanelWidth, createInitialPanelState, reducePanel } from '../utils/workbench-panel'
 import { SessionDetailDrawer } from './SessionDetailDrawer'
 import { TaskChatPanel } from './TaskChatPanel'
 import { ALL_REVIEWS, ReviewList, type Workbench } from './Workbench'
@@ -128,14 +130,24 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   const [tabContextMenu, setTabContextMenu] = useState<{ x: number; y: number; title: string } | null>(null)
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   const [maxWidth, setMaxWidth] = useState(viewportWidth)
+  const [panelState, dispatchPanel] = useReducer(
+    reducePanel,
+    undefined,
+    () => createInitialPanelState({ open: visible, viewportWidth: window.innerWidth })
+  )
   const [customWidth, setCustomWidth] = useState<number | null>(() => {
     try {
       const saved = Number(localStorage.getItem(WIDTH_STORAGE_KEY))
-      if (Number.isFinite(saved) && saved >= MIN_WIDTH) return saved
+      if (Number.isFinite(saved) && saved >= MIN_WIDTH) return clampPanelWidth(saved, window.innerWidth)
     } catch { /* Use the default size. */ }
     return null
   })
-  const width = customWidth ?? Math.max(MIN_WIDTH, Math.round(viewportWidth / 4))
+  const width = customWidth ?? clampPanelWidth(Math.round(viewportWidth / 4), viewportWidth)
+  const activeDraftScopeKey = buildDraftKey({
+    threadId: activeTabId === 'main' ? panel : `task:${activeTabId}`,
+    reviewKey: reviewing ? workbench?.selected?.key ?? null : null,
+    reviewVersion: reviewing ? workbench?.selected?.item?.lastMessageTs ?? null : null
+  })
 
   useEffect(() => {
     const parent = panelRef.current?.parentElement
@@ -238,7 +250,9 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   }, [onOpenNative, onToast])
 
   const resize = (requested: number) => {
-    setCustomWidth(Math.max(MIN_WIDTH, Math.min(maxWidth, Math.round(requested))))
+    const clamped = Math.min(maxWidth, clampPanelWidth(requested, viewportWidth))
+    setCustomWidth(clamped)
+    dispatchPanel({ type: 'set_width', widthPx: clamped, viewportWidth })
   }
 
   const saveWidth = (value = customWidth) => {
@@ -252,6 +266,8 @@ export const TaskRightPanel = memo(function TaskRightPanel({
     <section
       ref={panelRef}
       data-assistant
+      data-draft-scope={activeDraftScopeKey}
+      data-panel-tab={panelState.current.tab}
       style={{ width, maxWidth, display: visible ? 'flex' : 'none' }}
       className="shrink-0 h-full bg-canvas border-t border-l border-[#E2E4E8] flex-col relative select-none overflow-clip"
     >
@@ -458,6 +474,10 @@ export const TaskRightPanel = memo(function TaskRightPanel({
               items={workbench.selected?.item ? [workbench.selected.item] : []}
               onRefresh={onRefreshTriage} onOpenTaskTab={onSelectRowById} onOpenCalendarDate={onOpenCalendarDate}
               onOpenNativeByRowId={handleOpenNativeByRowId} onDeepDiveInMainChat={onDeepDive}
+              onResolved={(item, action, receipt) => {
+                const resolvedKey = workbench.selected?.key ?? item.eventId ?? item.rowId
+                workbench.advanceAfterReceipt(resolvedKey, action, receipt)
+              }}
               onBoardChanged={onBoardChanged} onToast={onToast}/>
             </ReviewList>
           </div>
@@ -471,6 +491,8 @@ export const TaskRightPanel = memo(function TaskRightPanel({
         </>}
         <TaskChatPanel
           decisionRef={decisionRef}
+          threadTitle={t('全局主会话')}
+          hasPendingDecision={Boolean(workbench ? workbench.count > 0 : triageItems.length > 0)}
           chatGuide={chatGuide}
           visible={visible && main}
           tabHidden={!main}

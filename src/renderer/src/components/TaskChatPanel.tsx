@@ -63,6 +63,8 @@ export { TaskChatMessageItem, TaskChatQueueStrip }
 
 export interface TaskChatPanelProps {
   threadId?: string
+  threadTitle?: string
+  hasPendingDecision?: boolean
   decisionRef?: Pick<TriageQueueItem,'itemId'|'lastMessageTs'|'eventId'>
   scopedModel?: import('../../../shared/workbench').WorkProfile['model']
   onScopedModel?: (model: import('../../../shared/workbench').WorkProfile['model']) => Promise<void>
@@ -112,7 +114,7 @@ function isIgnoredOrchestratorReceipt(msg: TaskChatMessage): boolean {
 }
 
 export const TaskChatPanel = memo(function TaskChatPanel({
-  threadId, decisionRef, scopedModel, onScopedModel, onScopedTurn, onScopedContext,
+  threadId, threadTitle, hasPendingDecision, decisionRef, scopedModel, onScopedModel, onScopedTurn, onScopedContext,
   activeSection = 'tasks',
   rows,
   windowStart,
@@ -1133,6 +1135,9 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           onSendComposer={handleSendComposer}
           onEnqueueComposer={handleEnqueueComposer}
           onCancel={handleCancelComposer}
+          threadId={threadId}
+          threadTitle={threadTitle}
+          hasPendingDecision={hasPendingDecision ?? triageItems.length > 0}
           tagChat={!!threadId}
           onOpenMemoryModal={onScopedContext ?? openMemoryModal}
           onPickImages={handlePickImages}
