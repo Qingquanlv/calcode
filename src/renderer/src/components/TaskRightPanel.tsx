@@ -142,7 +142,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
     } catch { /* Use the default size. */ }
     return null
   })
-  const width = customWidth ?? clampPanelWidth(Math.round(viewportWidth / 4), viewportWidth)
+  const width = customWidth ?? Math.max(MIN_WIDTH, Math.round(viewportWidth / 4))
   const activeDraftScopeKey = buildDraftKey({
     threadId: activeTabId === 'main' ? panel : `task:${activeTabId}`,
     reviewKey: reviewing ? workbench?.selected?.key ?? null : null,
