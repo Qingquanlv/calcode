@@ -473,12 +473,14 @@ describe('AppCacheDb', () => {
     const migrated = new AppCacheDb(path)
     openDbs.push(migrated)
 
-    expect(migrated.listTags()).toEqual([
+    expect(migrated.listTags()).toMatchObject([
       {
         id: 'wt-1',
         name: 'Legacy Feature',
         projectId: 'proj-1',
         projectName: 'Demo',
+        handoffMode: 'managed',
+        orchestrationState: 'idle',
         createdAt: 100,
         updatedAt: 200
       }

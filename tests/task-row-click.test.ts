@@ -276,21 +276,21 @@ describe('ProjectGroupTable click vs double-click with main chat auto-attach (#3
     expect([...harness.attached]).toEqual(['row-a'])
     expect(harness.selected).toEqual([])
 
-    // Explicit @ button on Task B attaches immediately without waiting for any timer
+    // Inline @ action icons are moved into the right-click context menu (status-only rows)
     const attachButtons = nodes.filter(
       (node) => node.element.type === 'button' && node.element.props['aria-label'] === '引入到主会话'
     )
-    expect(attachButtons).toHaveLength(2)
-    dispatchBubble(attachButtons[1], 'onClick', 1)
-    expect([...harness.attached]).toEqual(['row-a', 'row-b'])
-    expect(harness.onAttachRowToChat).toHaveBeenLastCalledWith(rowB, { openMainChat: true, toggle: true })
+    expect(attachButtons).toHaveLength(0)
 
-    // Double-clicking explicit @ button does not bubble to open details
-    dispatchBubble(attachButtons[1], 'onDoubleClick', 2)
-    expect(harness.selected).toEqual([])
+    // Single click on Task B attaches it as well
+    const titleB = findTitleButton(nodes, 'Task B')
+    dispatchBubble(titleB, 'onClick', 1)
+    vi.runAllTimers()
+    expect([...harness.attached]).toEqual(['row-a', 'row-b'])
+    expect(harness.onAttachRowToChat).toHaveBeenLastCalledWith(rowB)
   })
 
-  it('cancels a pending row single-click attach when the explicit @ toggle button is clicked', async () => {
+  it('keeps an already attached task referenced on single click and removes inline @ toggle from the row', async () => {
     vi.useFakeTimers()
     const row = makeRow('row-toggle', 'Toggle task')
     const groups = groupRowsByMode([row])
@@ -318,16 +318,13 @@ describe('ProjectGroupTable click vs double-click with main chat auto-attach (#3
     })
 
     const titleBtn = findTitleButton(nodes, 'Toggle task')
-    const removeAttachBtn = findButtonByAriaLabel(nodes, '移出主会话引用')
+    expect(
+      nodes.filter((n) => n.element.type === 'button' && n.element.props['aria-label'] === '移出主会话引用')
+    ).toHaveLength(0)
 
-    // Click row (schedules attach), then immediately click explicit @ button to detach
     dispatchBubble(titleBtn, 'onClick', 1)
-    dispatchBubble(removeAttachBtn, 'onClick', 1)
-    expect(harness.attached.size).toBe(0)
-
-    // Pending timer must not re-attach the task after explicit detach
     vi.runAllTimers()
-    expect(harness.attached.size).toBe(0)
+    expect(harness.attached.size).toBe(1)
   })
 })
 
