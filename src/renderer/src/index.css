@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./components/mobile/mobile-workspace.css";
 
 /* Only the card itself uses this offset. Inheriting it would restyle every
    label and control when switching between day and week. */
@@ -38,6 +39,11 @@
 @source "../../../node_modules/streamdown/dist/*.js";
 
 @theme {
+  /* Intermediate mobile sizes between Tailwind xs, sm and base. */
+  --text-mobile-meta: 13px;
+  --text-mobile-meta--line-height: 18px;
+  --text-mobile-body: 15px;
+  --text-mobile-body--line-height: 22px;
   --color-canvas: #F5F6F7;
   --color-surface: #FFFFFF;
   --color-border: #DEE0E3;
@@ -292,4 +298,241 @@ textarea.chat-composer {
 .chat-message-item {
   content-visibility: auto;
   contain-intrinsic-size: auto 120px;
+}
+
+/* ============================================================================
+   Mobile Design System (Material Design 3 + Android Safe Area + Light/Dark)
+   ============================================================================ */
+:root {
+  --m-canvas: #F4F6F9;
+  --m-canvas-translucent: rgba(244, 246, 249, 0.92);
+  --m-surface: #FFFFFF;
+  --m-surface-elevated: #F8FAFD;
+  --m-surface-variant: #ECEFF5;
+  --m-border: #E2E6EE;
+  --m-text-primary: #1A1F2B;
+  --m-text-secondary: #485264;
+  --m-text-muted: #606B7C;
+  --m-primary: #245BDB;
+  --m-primary-container: #E8F0FF;
+  --m-on-primary-container: #183E9E;
+  --m-danger: #D92D20;
+  --m-danger-container: #FEE4E2;
+  --m-warn: #955105;
+  --m-warn-container: #FFF5DD;
+  --m-success: #027A48;
+  --m-success-container: #D1FADF;
+  --m-scrim: rgba(15, 23, 42, 0.45);
+}
+
+html[data-theme="dark"] {
+  --m-canvas: #0F131A;
+  --m-canvas-translucent: rgba(15, 19, 26, 0.92);
+  --m-surface: #171D27;
+  --m-surface-elevated: #1E2634;
+  --m-surface-variant: #252F40;
+  --m-border: #2B3648;
+  --m-text-primary: #EEF2F8;
+  --m-text-secondary: #C1CAD8;
+  --m-text-muted: #A6B2C5;
+  --m-primary: #5B8CFF;
+  --m-primary-container: #1D315C;
+  --m-on-primary-container: #BFD6FF;
+  --m-danger: #F97066;
+  --m-danger-container: #3D1A1A;
+  --m-warn: #FBBF24;
+  --m-warn-container: #3D2B10;
+  --m-success: #34D399;
+  --m-success-container: #11382B;
+  --m-scrim: rgba(0, 0, 0, 0.65);
+}
+
+.mobile-root {
+  height: 100%;
+  background-color: var(--m-canvas);
+  color: var(--m-text-primary);
+  overscroll-behavior-y: contain;
+  -webkit-tap-highlight-color: transparent;
+  font-family: system-ui, sans-serif;
+  font-size: var(--text-mobile-body);
+  line-height: 1.5;
+}
+
+.mobile-panel {
+  background: var(--m-surface);
+  border: 1px solid var(--m-border);
+  border-radius: 16px;
+  box-shadow: 0 2px 4px rgba(15, 23, 42, .025);
+}
+
+.mobile-root button:enabled:active {
+  opacity: .72;
+}
+
+.mobile-root :is(input, textarea)::placeholder {
+  color: var(--m-text-secondary);
+}
+
+.mobile-search-field {
+  width: 100%;
+  height: 40px;
+  border: 1px solid var(--m-border);
+  border-radius: 10px;
+  background: var(--m-surface-elevated);
+  color: var(--m-text-primary);
+}
+
+.mobile-segments {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 3px;
+  padding: 4px;
+  border-radius: 13px;
+  background: var(--m-surface-variant);
+}
+
+.mobile-segments > button {
+  min-height: 38px;
+  border-radius: 9px;
+  font-size: 14px;
+  color: var(--m-text-secondary);
+  touch-action: manipulation;
+}
+
+.mobile-segments > button[aria-pressed="true"] {
+  color: var(--m-primary);
+  background: var(--m-surface);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, .09);
+}
+
+.mobile-root :is(input, textarea, select):not(.chat-composer):focus-visible {
+  outline: 2px solid var(--m-primary);
+  outline-offset: 1px;
+}
+
+.mobile-safe-top {
+  padding-top: var(--m-safe-top, env(safe-area-inset-top, 0px));
+}
+
+.mobile-safe-bottom {
+  padding-bottom: max(var(--m-safe-bottom, env(safe-area-inset-bottom, 0px)), 4px);
+}
+
+.mobile-scroll-y {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
+.mobile-scroll-x {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.mobile-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile-gantt-track {
+  contain: layout style;
+}
+
+[data-mobile-gantt] ::-webkit-scrollbar-corner {
+  background: var(--m-surface);
+}
+
+/* Reader and composer are shared with the narrower desktop side panel. */
+.mobile-chat-surface .chat-viewport {
+  background: var(--m-soft);
+  scrollbar-width: none;
+}
+.mobile-chat-surface .chat-viewport::-webkit-scrollbar {
+  display: none;
+}
+.mobile-chat-surface .chat-history-body {
+  padding: 14px 15px;
+}
+
+.mobile-chat-surface .chat-history-body > :not(:last-child) {
+  margin-bottom: 16px;
+}
+
+.mobile-chat-surface .chat-starters {
+  padding: 8px 0 0;
+}
+
+.mobile-chat-surface .chat-composer-area {
+  padding: 6px 12px max(12px, var(--m-safe-bottom,0px));
+  background: var(--m-surface);
+}
+
+.mobile-chat-surface .chat-composer-box {
+  background: var(--m-soft);
+  border: 1px solid var(--m-border);
+  border-radius: 14px;
+  padding: 9px 11px 7px;
+}
+
+.mobile-chat-surface .chat-composer-box:focus-within {
+  outline: 2px solid var(--m-primary);
+  outline-offset: -1px;
+}
+
+.mobile-chat-surface textarea.chat-composer {
+  display: block;
+  min-height: 1.55em;
+}
+
+.mobile-chat-surface textarea.chat-composer:placeholder-shown {
+  height: 1.55em;
+}
+
+.mobile-chat-surface textarea.chat-composer + div {
+  margin-top: 4px;
+}
+
+.mobile-chat-surface .chat-markdown,
+.mobile-chat-surface .chat-composer,
+.mobile-chat-surface .chat-user-message {
+  font-size: 16px;
+  line-height: 1.6;
+}
+
+.mobile-chat-surface .chat-markdown h1 { font-size: 20px; }
+.mobile-chat-surface .chat-markdown h2 { font-size: 18px; }
+.mobile-chat-surface .chat-markdown h3 { font-size: 16px; }
+
+.mobile-chat-surface .chat-markdown :is(th, td) {
+  font-size: 14px;
+  padding: 6px 8px;
+}
+
+.mobile-chat-surface .chat-markdown code {
+  font-size: 14px;
+}
+
+.mobile-chat-surface [data-guide-composer] .text-xs {
+  font-size: var(--text-mobile-meta);
+}
+
+.mobile-chat-surface .text-\[\#8F959E\] {
+  color: var(--m-text-muted);
+}
+
+@keyframes mobileSheetUp {
+  from {
+    transform: translateY(20px);
+    opacity: 0.7;
+  }
+  to {
+    transform: translateY(0);
+    opacity: 1;
+  }
+}
+
+.mobile-sheet-enter {
+  animation: mobileSheetUp 180ms cubic-bezier(0.2, 0, 0, 1);
 }

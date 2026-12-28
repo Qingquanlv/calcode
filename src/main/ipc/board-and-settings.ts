@@ -14,8 +14,11 @@ export const registerBoardAndSettingsIpc: IpcRegistrar = ({ deps, handle }) => {
   } = deps
 
   handle('listGanttPlans', () => cache.listGanttPlans())
-  handle('getBoard', async (start, end) => {
-    const snap = await orchestrator.getBoard(start, end)
+  handle('getBoard', async (start, end, options) => {
+    // A paired phone must not replace the desktop's foreground watch window.
+    const snap = options?.background
+      ? await orchestrator.getBackgroundBoard(start, end)
+      : await orchestrator.getBoard(start, end)
     triageQueueService?.notifyBoardUpdated()
     void orchestrator.ensureRecentTriageRows?.().then((seeded) => {
       if (seeded) triageQueueService?.notifyBoardUpdated()

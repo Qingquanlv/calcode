@@ -1,0 +1,483 @@
+import { type ReactNode, useState } from 'react'
+import {
+  CheckCircle2,
+  Edit3,
+  Globe,
+  ChevronRight,
+  Info,
+  MonitorSmartphone,
+  Smartphone,
+  Laptop,
+  Activity,
+  Loader2,
+  Moon,
+  Plus,
+  RefreshCw,
+  Shield,
+  Sun,
+  Trash2,
+  XCircle
+} from 'lucide-react'
+import {
+  getLanguagePreference,
+  setLanguagePreference,
+  t,
+  type LanguagePreference
+} from '../../../../shared/i18n'
+import type { RemoteTestConnectionResult } from '../../../../shared/types/remote'
+import {
+  applyThemeMode,
+  getSavedThemeMode,
+  probeRemoteHost,
+  type MobileThemeMode,
+  type RemoteClientController,
+  type RemoteClientSnapshot
+} from '../../platform/remote-client'
+import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileMast } from './MobileMast'
+
+export interface MobileProfileViewProps {
+  toolbar?: ReactNode
+  controller: RemoteClientController
+  snapshot: RemoteClientSnapshot
+  onOpenPairFlow: (prefill?: { url?: string; label?: string }) => void
+  onToast: (message: string, type?: 'info' | 'success' | 'error') => void
+}
+
+export function MobileProfileView({
+  toolbar,
+  controller,
+  snapshot,
+  onOpenPairFlow,
+  onToast
+}: MobileProfileViewProps) {
+  const [themeMode, setThemeMode] = useState<MobileThemeMode>(() => getSavedThemeMode())
+  const [langPref, setLangPref] = useState<LanguagePreference>(() => getLanguagePreference())
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<RemoteTestConnectionResult | null>(null)
+  const [editingHostId, setEditingHostId] = useState<string | null>(null)
+  const [editLabel, setEditLabel] = useState('')
+  const [editUrl, setEditUrl] = useState('')
+  const [pendingUnbind, setPendingUnbind] = useState<{ hostId: string; label: string } | null>(null)
+
+  const [panel, setPanel] = useState<'devices' | 'security' | 'about' | 'language' | null>(null)
+  const activeHost = snapshot.activeHost
+  const status =
+    snapshot.status === 'connected'
+      ? t('已连接')
+      : snapshot.status === 'reconnecting'
+        ? t('重连中')
+        : snapshot.status === 'revoked'
+          ? t('已撤销')
+          : snapshot.status === 'protocol_mismatch'
+            ? t('协议不兼容')
+            : t('电脑离线')
+  const languages = [
+    { id: 'system', label: t('跟随系统') },
+    { id: 'zh-CN', label: '简体中文' },
+    { id: 'en', label: 'English' }
+  ] as const
+  const titles = {
+    devices: t('已配对设备'),
+    language: t('界面语言'),
+    security: t('连接安全'),
+    about: t('关于 CalCode')
+  }
+
+  const handleThemeChange = (mode: MobileThemeMode) => {
+    setThemeMode(mode)
+    applyThemeMode(mode)
+  }
+
+  const handleLanguageChange = async (next: LanguagePreference) => {
+    setLangPref(next)
+    setLanguagePreference(next)
+    await window.api.language(next).catch(() => undefined)
+  }
+
+  const handleTestActive = async () => {
+    if (!activeHost) return
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const res = await probeRemoteHost(activeHost.baseUrl)
+      setTestResult(res)
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const handleStartEditHost = (hostId: string, label: string, baseUrl: string) => {
+    setEditingHostId(hostId)
+    setEditLabel(label)
+    setEditUrl(baseUrl)
+  }
+
+  const handleSaveHostEdit = () => {
+    if (!editingHostId) return
+    try {
+      controller.updateHostLabelOrUrl(editingHostId, {
+        label: editLabel,
+        baseUrl: editUrl
+      })
+      setEditingHostId(null)
+      onToast(t('已更新电脑连接地址'), 'success')
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : t('无效的服务地址'), 'error')
+    }
+  }
+
+  const handleConfirmUnbind = async () => {
+    if (!pendingUnbind) return
+    const target = pendingUnbind
+    setPendingUnbind(null)
+    await controller.unbindHost(target.hostId)
+    onToast(t('已解绑设备'), 'info')
+  }
+
+  return (
+    <div className="mw mobile-profile flex-1 min-h-0 mobile-scroll-y">
+      {toolbar}
+      <MobileMast title={t('我的')} scene="house">
+        <div className="when">{t('个人工作区')}</div>
+      </MobileMast>
+      <div className="divider" />
+      <section className="sectionwrap">
+        <div className="heading">
+          <h2>{t('当前电脑')}</h2>
+          <button className="more" onClick={() => setPanel('devices')}>
+            {t('管理设备')}
+            <ChevronRight size={15} />
+          </button>
+        </div>
+        <button className="pc" onClick={() => setPanel('security')}>
+          <span className="avatar" data-tone="brand">
+            <Laptop size={22} />
+          </span>
+          <span className="lines">
+            <b>{activeHost?.label || activeHost?.hostName || t('未连接电脑')}</b>
+            <small>
+              {activeHost
+                ? [
+                    activeHost.scope === 'read' ? t('只读权限') : t('完整操作权限'),
+                    activeHost.platform === 'macos'
+                      ? 'macOS'
+                      : activeHost.platform === 'windows'
+                        ? 'Windows'
+                        : activeHost.platform
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                : t('请先配对你的 macOS / Windows 电脑')}
+            </small>
+          </span>
+          <span
+            className="status"
+            style={{ color: snapshot.status === 'connected' ? 'var(--teal)' : 'var(--coral)' }}
+          >
+            {status}
+          </span>
+          <ChevronRight size={16} />
+        </button>
+        <div className="shortcuts">
+          <button onClick={() => void handleTestActive()} disabled={!activeHost || testing}>
+            {testing ? <Loader2 className="animate-spin" size={16} /> : <Activity size={17} />}
+            {t('测速')}
+          </button>
+          <button
+            onClick={() => void controller.connectActiveHost({ isReconnect: true })}
+            disabled={!activeHost}
+          >
+            <RefreshCw size={16} />
+            {t('重连')}
+          </button>
+          <button onClick={() => onOpenPairFlow()}>
+            <Plus size={17} />
+            {t('配对电脑')}
+          </button>
+        </div>
+        {testResult && (
+          <div
+            className="p-2.5 rounded-xl text-mobile-meta flex items-center gap-2"
+            style={{
+              backgroundColor: testResult.ok ? 'var(--m-success-container)' : 'var(--m-danger-container)',
+              color: testResult.ok ? 'var(--m-success)' : 'var(--m-danger)'
+            }}
+          >
+            {testResult.ok ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <XCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>
+              {testResult.ok
+                ? t(
+                    '连接正常 · {0}ms · 协议 v{1}',
+                    testResult.latencyMs ?? 0,
+                    testResult.protocolVersion ?? 1
+                  )
+                : testResult.error}
+            </span>
+          </div>
+        )}
+      </section>
+      <div className="divider" />
+      <section className="sectionwrap">
+        <div className="heading">
+          <h2>{t('外观')}</h2>
+        </div>
+        <div className="schemes">
+          {(
+            [
+              ['system', Smartphone, t('系统')],
+              ['light', Sun, t('浅色')],
+              ['dark', Moon, t('深色')]
+            ] as const
+          ).map(([key, Icon, label]) => (
+            <button aria-pressed={themeMode === key} key={key} onClick={() => handleThemeChange(key)}>
+              <Icon size={16} />
+              {label}
+            </button>
+          ))}
+        </div>
+      </section>
+      <div className="divider" />
+      <section className="sectionwrap prefs">
+        {(
+          [
+            [
+              'security',
+              Shield,
+              snapshot.isInsecureHttp ? t('未启用 HTTPS') : activeHost ? 'HTTPS' : '',
+              snapshot.isInsecureHttp ? 'coral' : 'teal'
+            ],
+            ['devices', MonitorSmartphone, t('{0} 台', snapshot.hosts.length), 'brand'],
+            ['language', Globe, languages.find((l) => l.id === langPref)?.label, 'sub'],
+            ['about', Info, 'Android', 'sub']
+          ] as const
+        ).map(([id, Icon, sub, tone]) => (
+          <button key={id} className="pref" data-tone={tone} onClick={() => setPanel(id)}>
+            <Icon size={18} />
+            {titles[id]}
+            <span>{sub}</span>
+            <ChevronRight size={15} />
+          </button>
+        ))}
+      </section>
+      <MobileBottomSheet
+        isOpen={!!panel}
+        title={panel ? titles[panel] : undefined}
+        onClose={() => setPanel(null)}
+      >
+        {panel === 'devices' && (
+          <>
+            <div className="flex items-center justify-between">
+              <h2 className="text-mobile-body font-semibold">
+                {t('已配对的电脑（{0}）', snapshot.hosts.length)}
+              </h2>
+              <button
+                type="button"
+                onClick={() => {
+                  setPanel(null)
+                  onOpenPairFlow()
+                }}
+                className="min-h-11 px-3 rounded-full text-mobile-meta font-medium inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                style={{
+                  backgroundColor: 'var(--m-primary-container)',
+                  color: 'var(--m-on-primary-container)'
+                }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {t('添加电脑')}
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              {snapshot.hosts.map((host) => {
+                const isCurrent = host.id === activeHost?.id
+                return (
+                  <div key={host.id} className="py-1 flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!isCurrent) {
+                          void controller.switchHost(host.id)
+                          onToast(t('已切换至 {0}', host.label), 'info')
+                        }
+                      }}
+                      className="min-w-0 flex-1 text-left cursor-pointer touch-manipulation"
+                    >
+                      <div className="text-mobile-body font-semibold truncate flex items-center gap-1.5">
+                        <span className="truncate">{host.label}</span>
+                        {isCurrent && (
+                          <span className="shrink-0 text-xs px-1.5 py-0.5 rounded-lg bg-[var(--m-primary-container)] text-[var(--m-on-primary-container)]">
+                            {t('当前')}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-mobile-meta truncate" style={{ color: 'var(--m-text-secondary)' }}>
+                        {host.baseUrl}
+                      </div>
+                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditHost(host.id, host.label, host.baseUrl)}
+                        aria-label={t('修改地址')}
+                        className="w-11 h-11 rounded-full flex items-center justify-center cursor-pointer touch-manipulation"
+                        style={{ color: 'var(--m-text-secondary)' }}
+                      >
+                        <Edit3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPendingUnbind({ hostId: host.id, label: host.label })}
+                        aria-label={t('解绑')}
+                        className="w-11 h-11 rounded-full flex items-center justify-center cursor-pointer touch-manipulation"
+                        style={{ color: 'var(--m-danger)' }}
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          </>
+        )}
+        {panel === 'language' &&
+          languages.map((l) => (
+            <button
+              className="pick"
+              aria-pressed={langPref === l.id}
+              key={l.id}
+              onClick={() => {
+                void handleLanguageChange(l.id)
+                setPanel(null)
+              }}
+            >
+              {l.label}
+              {langPref === l.id && <CheckCircle2 size={16} />}
+            </button>
+          ))}
+        {panel === 'security' && activeHost && (
+          <div className="space-y-3 text-sm">
+            <p>
+              {activeHost.label} · {status}
+            </p>
+            <p className="break-all">{activeHost.baseUrl}</p>
+            {snapshot.isInsecureHttp && (
+              <p className="text-[var(--m-warn)]">{t('未启用 HTTPS，仅限可信私有网络')}</p>
+            )}
+            <button
+              className="pick"
+              onClick={() => handleStartEditHost(activeHost.id, activeHost.label, activeHost.baseUrl)}
+            >
+              <Edit3 size={17} />
+              {t('修改地址')}
+            </button>
+            <button
+              className="pick"
+              onClick={() => {
+                setPanel(null)
+                onOpenPairFlow({ url: activeHost.baseUrl, label: activeHost.label })
+              }}
+            >
+              <RefreshCw size={17} />
+              {t('重新配对')}
+            </button>
+          </div>
+        )}
+        {panel === 'about' && (
+          <div className="space-y-2 pb-4">
+            <p>
+              {t('在手机上创建任务、调整排期、与智能体对话和验收结果。自动化规则和效能图表请在电脑端查看。')}
+            </p>
+            <p>{t('手机与电脑直接连接。应用在前台时实时同步，后台连接中断后无法接收推送。')}</p>
+            <p>{t('事件序号 #{0}', snapshot.lastEventSeq)}</p>
+          </div>
+        )}
+      </MobileBottomSheet>
+      {/* Edit Host Address Bottom Sheet */}
+      <MobileBottomSheet
+        isOpen={editingHostId !== null}
+        title={t('修改电脑连接信息')}
+        onClose={() => setEditingHostId(null)}
+        footer={
+          <button
+            type="button"
+            onClick={handleSaveHostEdit}
+            className="w-full min-h-[48px] rounded-2xl text-mobile-body font-semibold text-white cursor-pointer touch-manipulation"
+            style={{ backgroundColor: 'var(--m-solid)' }}
+          >
+            {t('保存并重连')}
+          </button>
+        }
+      >
+        <div className="space-y-3 pb-2">
+          <label className="block space-y-1">
+            <span className="text-mobile-meta" style={{ color: 'var(--m-text-secondary)' }}>
+              {t('电脑名称')}
+            </span>
+            <input
+              type="text"
+              value={editLabel}
+              onChange={(e) => setEditLabel(e.target.value)}
+              className="w-full min-h-[44px] px-3 rounded-xl text-mobile-body"
+              style={{
+                backgroundColor: 'var(--m-surface-elevated)',
+                border: '1px solid var(--m-border)'
+              }}
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-mobile-meta" style={{ color: 'var(--m-text-secondary)' }}>
+              {t('HTTPS 访问地址')}
+            </span>
+            <input
+              type="url"
+              value={editUrl}
+              onChange={(e) => setEditUrl(e.target.value)}
+              className="w-full min-h-[44px] px-3 rounded-xl text-mobile-body"
+              style={{
+                backgroundColor: 'var(--m-surface-elevated)',
+                border: '1px solid var(--m-border)'
+              }}
+            />
+          </label>
+        </div>
+      </MobileBottomSheet>
+
+      {/* Unbind Host Confirmation Bottom Sheet */}
+      <MobileBottomSheet
+        isOpen={pendingUnbind !== null}
+        title={t('解绑电脑确认')}
+        onClose={() => setPendingUnbind(null)}
+        footer={
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setPendingUnbind(null)}
+              className="min-h-[46px] rounded-2xl text-mobile-body font-medium cursor-pointer touch-manipulation"
+              style={{ backgroundColor: 'var(--m-surface-variant)' }}
+            >
+              {t('取消')}
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConfirmUnbind()}
+              className="min-h-[46px] rounded-2xl text-mobile-body font-semibold text-white cursor-pointer touch-manipulation"
+              style={{ backgroundColor: 'var(--m-danger-solid)' }}
+            >
+              {t('确认解绑')}
+            </button>
+          </div>
+        }
+      >
+        <p className="text-mobile-body leading-relaxed py-2">
+          {pendingUnbind ? t('确定解绑电脑“{0}”并清除本地设备凭证吗？', pendingUnbind.label) : ''}
+        </p>
+      </MobileBottomSheet>
+    </div>
+  )
+}

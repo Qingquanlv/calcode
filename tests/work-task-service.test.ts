@@ -530,6 +530,7 @@ describe('Issue #44: unified completion guard and stop-before-complete consisten
       cache: db,
       workTaskService
     })
+    let verification: ReturnType<typeof verifier.verifySubtaskAfterTurn> | undefined
     schedulerRef = new CalendarSessionScheduler({
       cache: db,
       now: () => baseTime,
@@ -540,7 +541,7 @@ describe('Issue #44: unified completion guard and stop-before-complete consisten
         firstTurnOutcome
       })),
       onFirstTurnCompleted: (auto, outcome) => {
-        void verifier.verifySubtaskAfterTurn(auto.eventId, outcome)
+        verification = verifier.verifySubtaskAfterTurn(auto.eventId, outcome)
       }
     })
 
@@ -616,13 +617,9 @@ describe('Issue #44: unified completion guard and stop-before-complete consisten
       isTransientError: false
     })
     await schedulerRef.waitForStartingSession('codex', 'codex-turn1-live')
-    await verifier.verifySubtaskAfterTurn(created.event.eventId, {
-      exitCode: 0,
-      signal: null,
-      stdoutTail: '',
-      stderrTail: '',
-      isTransientError: false
-    })
+    // Await the scheduler's verification before closing the database, without starting a second one.
+    expect(verification).toBeDefined()
+    await verification
 
     expect(schedulerRef.backgroundRunningCount).toBe(0)
     expect(schedulerRef.isStartingSession('codex', 'codex-turn1-live')).toBe(false)

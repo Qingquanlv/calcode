@@ -446,8 +446,8 @@ export class AppCacheDb {
   listEffectiveCalendarEventsInWindow(startAt: number, endAt: number): CalendarEventItem[] {
     return this.calendarCacheRepo.listEffectiveCalendarEventsInWindow(startAt, endAt)
   }
-  createLocalCalendarEvent(input: CreateCalendarEventInput): CalendarEventItem {
-    return this.calendarCacheRepo.createLocalCalendarEvent(input)
+  createLocalCalendarEvent(input: CreateCalendarEventInput, existingTaskKey?: string): CalendarEventItem {
+    return this.calendarCacheRepo.createLocalCalendarEvent(input, existingTaskKey)
   }
   updateLocalCalendarEvent(input: UpdateCalendarEventInput): CalendarEventItem | null {
     return this.calendarCacheRepo.updateLocalCalendarEvent(input)

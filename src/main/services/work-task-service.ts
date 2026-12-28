@@ -1,6 +1,7 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { t } from '../../shared/i18n'
-import { isSubtaskClosed } from '../../shared/calendar-events'
+import { BACKLOG_PREFIX, canReturnToBacklog, isScheduleTime, isSubtaskClosed } from '../../shared/calendar-events'
 import type {
   AgentLauncherTool,
   AttachSubtaskFollowupResult,
@@ -12,6 +13,8 @@ import type {
   CreateScheduledTaskResult,
   DeleteTagInput,
   DeleteTagResult,
+  ScheduleExistingTaskInput,
+  ScheduleExistingTaskResult,
   SessionRuntimeState,
   StopSubtaskResult,
   SubtaskCompletionTarget,
@@ -77,6 +80,83 @@ export class WorkTaskService {
     return this.deps.now ? this.deps.now() : Date.now()
   }
 
+  createUnscheduledTask(input: { title: string; projectId?: string | null }) {
+    const title = typeof input?.title === 'string' ? input.title.trim() : ''
+    if (!title) throw new Error(t('任务标题不能为空'))
+    const project = input.projectId ? this.deps.cache.getProjectById(input.projectId) : null
+    if (input.projectId && !project) throw new Error(t('未找到对应的项目'))
+    const taskKey = BACKLOG_PREFIX + randomUUID()
+    this.deps.cache.upsertCalendarTasks([{
+      taskKey, taskTitle: title, projectName: project?.name ?? '', updatedAt: this.now(), plannedBlocks: []
+    }])
+    return { taskKey }
+  }
+
+  // Only withdraw a pending, passive block created for this backlog item.
+  // Never delete an EventKit event or discard a configured automation to simulate unscheduling.
+  unscheduleTask({ taskKey, eventId }: { taskKey: string; eventId: string }) {
+    const { cache } = this.deps
+    cache.runInTransaction(() => {
+      const task = cache.getCalendarTask(taskKey)
+      const automation = cache.getCalendarAutomation(eventId)
+      const draft = cache.getLocalCalendarCache().pendingOps.find(op => op.kind === 'create' && op.tempId === eventId)
+      if (!task || task.plannedBlocks.length !== 1 || task.plannedBlocks[0].eventId !== eventId ||
+          !canReturnToBacklog(taskKey, eventId, automation) || draft?.kind !== 'create' || draft.input.notes ||
+          cache.getBindingsForTask(taskKey).length || !cache.deleteLocalCalendarEvent({ eventId })) {
+        throw new Error(t('排期已变化，无法移入未排期'))
+      }
+      // Removing the last block also removes orphan rows. Restore the same durable key.
+      cache.upsertCalendarTasks([{ ...task, plannedBlocks: [], updatedAt: this.now() }])
+    })
+  }
+
+  /** Give a task its first active block. Scheduling alone never launches an agent. */
+  scheduleExistingTask(input: ScheduleExistingTaskInput): ScheduleExistingTaskResult {
+    const { cache } = this.deps
+    const { taskKey, startAt, endAt } = input ?? {}
+    if (typeof taskKey !== 'string' || !taskKey.trim()) {
+      return { ok: false, error: t('未找到对应的任务记录') }
+    }
+    if (!isScheduleTime(startAt) || !isScheduleTime(endAt)) {
+      return { ok: false, error: t('请选择有效的开始和结束时间') }
+    }
+    if (endAt <= startAt) return { ok: false, error: t('结束时间必须晚于开始时间') }
+
+    // Read under the same write lock as the draft insert, including on an RPC retry.
+    return cache.runInTransaction<ScheduleExistingTaskResult>(() => {
+      const task = cache.getCalendarTask(taskKey)
+      if (!task) return { ok: false, conflict: true, error: t('未找到对应的任务记录') }
+      if (task.plannedBlocks.length) {
+        const [block] = task.plannedBlocks
+        if (task.plannedBlocks.length === 1 && block.startAt === startAt && block.endAt === endAt) {
+          const event = cache.getEffectiveCalendarEvent(block.eventId)
+          if (event) return { ok: true, event }
+        }
+        return { ok: false, conflict: true, error: t('任务已有排期，请刷新后调整时间') }
+      }
+      const event = cache.createLocalCalendarEvent({
+        title: task.taskTitle,
+        projectName: task.projectName,
+        startAt,
+        endAt,
+        allDay: false,
+        calendarName: this.deps.getDefaultWriteCalendar?.()
+      }, taskKey)
+      cache.upsertCalendarAutomation(event.eventId, {
+        projectId: null,
+        projectName: task.projectName || null,
+        agentTool: null,
+        autoCreateSession: false,
+        createWorktree: false,
+        launchMode: 'scheduled'
+      })
+      if (cache.getTaskKeyForEvent(event.eventId) !== taskKey) {
+        throw new Error(t('更新排期失败'))
+      }
+      return { ok: true, event }
+    })
+  }
+
   /**
    * Atomically creates a calendar task block + automation row (optionally attached to a lightweight Tag).
    * The calendar block enters `pendingOps` so the user pushes to macOS Calendar via 「同步到 Mac」.
@@ -102,6 +182,9 @@ export class WorkTaskService {
       startAt = nowMs
       endAt = nowMs + durationMin * 60_000
     }
+
+    if (!isScheduleTime(startAt) || !isScheduleTime(endAt)) throw new Error(t('请选择有效的开始和结束时间'))
+    if (endAt <= startAt) throw new Error(t('结束时间必须晚于开始时间'))
 
     const calendarName = input.calendarName || this.deps.getDefaultWriteCalendar?.() || undefined
     const autoCreateSession = input.autoCreateSession ?? Boolean(input.agentTool)
@@ -136,6 +219,10 @@ export class WorkTaskService {
           })
       }
 
+      // Standalone tasks have no project, tag or agent for the calendar index to infer a task from.
+      const standaloneKey = !projectName && !tag && !input.agentTool
+        ? this.createUnscheduledTask({ title: cleanTitle }).taskKey
+        : undefined
       const event = cache.createLocalCalendarEvent({
         projectName: projectName ?? undefined,
         title: cleanTitle,
@@ -144,7 +231,7 @@ export class WorkTaskService {
         allDay: false,
         notes: input.notes ?? input.description ?? '',
         calendarName
-      })
+      }, standaloneKey)
 
       let automation = cache.upsertCalendarAutomation(event.eventId, {
         projectId,

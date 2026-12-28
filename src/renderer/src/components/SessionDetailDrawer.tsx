@@ -23,7 +23,7 @@ import { ExternalOpenSplitButton, type ExternalOpenMode } from './ExternalOpenSp
 import { SessionDetailComposer, type SessionDetailComposerHandle } from './SessionDetailComposer'
 import { isImageFileCandidate, isSafeDataUrl, MAX_STAGED_IMAGES } from './TaskChatComposer'
 import { ChatImageLightbox, TaskChatQueueStrip } from './TaskChatMessageList'
-import { fileToBase64 } from './useTaskChatImages'
+import { fileToBase64, isRemoteRendererMode, pickBrowserImageFiles } from './useTaskChatImages'
 import { SubtaskDeliveryBar } from './SubtaskDeliveryBar'
 import { TagSharedDirStrip } from './TagSharedDirStrip'
 import { MarkdownContent } from './MarkdownRenderer'
@@ -259,7 +259,7 @@ export const TurnTimelineItem = memo(function TurnTimelineItem({
 
       {/* Turn Content (Read-Only) */}
       <div className="space-y-3">
-        <div className="bg-[#F5F6F7] rounded-md p-2.5">
+        <div className="chat-question bg-[#F5F6F7] rounded-md p-2.5">
           <div className="flex items-center justify-between mb-1 text-[11px] text-[#646A73]">
             <span className="font-medium">{t('提问')}</span>
             <span className="tabular-nums">{formatDateTimeShort(turn.userSentAt)}</span>
@@ -270,7 +270,7 @@ export const TurnTimelineItem = memo(function TurnTimelineItem({
           />
         </div>
 
-        <div>
+        <div className="chat-response">
           <div className="flex items-center justify-between mb-1">
             <span className="text-[11px] font-medium text-[#245BDB]">{t('AI 回答')}</span>
             {turn.assistantReplyAt !== null && (
@@ -649,19 +649,6 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
     [cleanupUnreferencedDraftImages, commitStagedImages, notifyImageError]
   )
 
-  const handlePickImages = useCallback(async () => {
-    if (stagedImagesRef.current.length >= MAX_STAGED_IMAGES) {
-      notifyImageError(t('单条消息最多附带 {0} 张图片', MAX_STAGED_IMAGES))
-      return
-    }
-    try {
-      const res = await window.api.pickTaskChatImages?.()
-      if (res) appendStagedImages(res)
-    } catch (err) {
-      notifyImageError(err instanceof Error ? err.message : String(err))
-    }
-  }, [appendStagedImages, notifyImageError])
-
   const ingestImageFiles = useCallback(
     async (files: File[], initialHadNonImageFiles = false) => {
       const remaining = Math.max(0, MAX_STAGED_IMAGES - stagedImagesRef.current.length)
@@ -718,6 +705,26 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
     [appendStagedImages, notifyImageError]
   )
 
+  const handlePickImages = useCallback(async () => {
+    if (stagedImagesRef.current.length >= MAX_STAGED_IMAGES) {
+      notifyImageError(t('单条消息最多附带 {0} 张图片', MAX_STAGED_IMAGES))
+      return
+    }
+    try {
+      if (isRemoteRendererMode()) {
+        const files = await pickBrowserImageFiles()
+        if (files.length > 0) {
+          await ingestImageFiles(files)
+        }
+        return
+      }
+      const res = await window.api.pickTaskChatImages?.()
+      if (res) appendStagedImages(res)
+    } catch (err) {
+      notifyImageError(err instanceof Error ? err.message : String(err))
+    }
+  }, [appendStagedImages, ingestImageFiles, notifyImageError])
+
   const handleRemoveStagedImage = useCallback(
     (storageName: string) => {
       const existing = stagedImagesRef.current
@@ -731,6 +738,13 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
 
   const handleReadClipboardImages = useCallback(
     async (hadNonImageFiles: boolean): Promise<boolean> => {
+      if (isRemoteRendererMode()) {
+        if (hadNonImageFiles) {
+          notifyImageError(t('仅支持添加图片文件（PNG / JPEG / WebP / GIF）'))
+          return true
+        }
+        return false
+      }
       try {
         const res = await window.api.readClipboardTaskChatImages?.()
         if (!res) {
@@ -1386,7 +1400,7 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
           <div className="ml-auto flex items-center flex-nowrap gap-1.5 py-1 shrink-0">
             {isLinked ? (
               <>
-                {canOpenNativeSession(row) && (
+                {!isRemoteRendererMode() && canOpenNativeSession(row) && (
                   <ExternalOpenSplitButton
                     row={row}
                     onOpenNative={onOpenNative}
@@ -1429,7 +1443,7 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
           tailAnchorKey={String(turnCount)}
           active={activeTab === 'conversation' && !loadingDetail}
           sending={activeTab === 'conversation' && liveSending}
-          className={compact ? 'p-3 space-y-3' : 'p-4 space-y-4'}
+          className={compact ? 'chat-history-body p-3 space-y-3' : 'p-4 space-y-4'}
         >
           {activeTab === 'summary' ? (
             /* Dedicated AI Summary Tab: 任务目标 / 执行上下文总结 / 推荐下一步 */
@@ -1694,7 +1708,7 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
                         </div>
 
                         <div className="space-y-3">
-                          <div className="rounded-md bg-[#F5F6F7] p-2.5 space-y-2">
+                          <div className="chat-question rounded-md bg-[#F5F6F7] p-2.5 space-y-2">
                             <div className="text-[11px] font-medium text-[#646A73]">{t('提问')}</div>
                             {liveUserImages.length > 0 && (
                               <div className="flex flex-wrap gap-1.5">
@@ -1731,7 +1745,7 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
                             )}
                           </div>
 
-                          <div>
+                          <div className="chat-response">
                             <div className="text-[11px] font-medium text-[#245BDB] mb-1">{t('AI 回答')}</div>
                             {timeline.liveReplyDisplay ? (
                               <div className="markdown-body">
@@ -1768,7 +1782,7 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
           </p>
         )}
         {canContinue && activeTab === 'conversation' && (
-          <div className="shrink-0 bg-[#FAFBFD] border-t border-[#EBEDF0] p-3">
+          <div className="chat-composer-area shrink-0 bg-[#FAFBFD] border-t border-[#EBEDF0] p-3">
             <TaskChatQueueStrip
               queue={queue}
               sending={canStopSession || isExternalAnswering}

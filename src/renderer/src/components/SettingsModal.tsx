@@ -8,6 +8,7 @@ import {
   Bot,
   Calendar,
   Settings,
+  Smartphone,
   UserCog,
   X
 } from 'lucide-react'
@@ -28,6 +29,7 @@ import {
   type ProviderEditorState
 } from './settings/ProvidersSettingsSection'
 import { GeneralAndCalendarSettingsSection } from './settings/GeneralAndCalendarSettingsSection'
+import { RemoteAccessSettingsSection } from './settings/RemoteAccessSettingsSection'
 
 export type { SettingsSection }
 
@@ -68,6 +70,12 @@ const SETTINGS_NAV_ITEMS: ReadonlyArray<{
     get label() { return t('日历同步') },
     get description() { return t('读写目标与同步筛选') },
     icon: Calendar
+  },
+  {
+    id: 'remote',
+    get label() { return t('远程访问') },
+    get description() { return t('Android 远程客户端与安全配对') },
+    icon: Smartphone
   }
 ]
 
@@ -686,6 +694,8 @@ export function SettingsModal({
                 onToggleProviderEnabled={(prov) => void handleToggleProviderEnabled(prov)}
                 onDeleteProvider={(prov) => void handleDeleteProvider(prov)}
               />
+            ) : activeSection === 'remote' ? (
+              <RemoteAccessSettingsSection />
             ) : (
               <GeneralAndCalendarSettingsSection
                 section={activeSection}

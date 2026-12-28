@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import type { BoardSnapshot, ElectronAPI, SessionRuntimeState } from '../../../shared/types'
+import { applySessionUpdate } from '../utils/session-update'
 import { useAutomationStore } from './automation-store'
 import { useBoardStore } from './board-store'
 import { useCalendarStore } from './calendar-store'
@@ -60,31 +61,7 @@ export function mountAppBootstrap(options: AppBootstrapOptions = {}): () => void
       board.invalidateBoard()
       return
     }
-    board.setRows((prevRows) => {
-      let changed = false
-      const nextRows = prevRows.map((row) => {
-        if (row.tool !== state.tool || row.sessionId !== state.sessionId) {
-          return row
-        }
-        if (row.completion === 'local') return row
-        changed = true
-        const summaryStillValid =
-          row.summary && row.summary.lastMessageTs === state.lastMessageTs
-            ? row.summary
-            : null
-        return {
-          ...row,
-          lastMessageTs: state.lastMessageTs,
-          status: state.status,
-          turns: state.turns,
-          startedAt: state.startedAt,
-          endedAt: state.endedAt,
-          sessionTitle: state.title || row.sessionTitle,
-          summary: summaryStillValid
-        }
-      })
-      return changed ? nextRows : prevRows
-    })
+    board.setRows((rows) => applySessionUpdate(rows, state))
   })
   if (unsubSession) unsubscribers.push(unsubSession)
 
