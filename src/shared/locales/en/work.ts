@@ -770,5 +770,10 @@ export default {
   '仍有 {0} 项未完成任务，请先验收闭环后再关闭目标': '{0} tasks are still unfinished. Complete them before closing the goal.',
   '目标：{0}': 'Goal: {0}',
   '关键节点·需人工确认': 'Key gate · Human review',
-  '托管串联·主会话自动放行': 'Managed chaining · Auto-advance'
+  '托管串联·主会话自动放行': 'Managed chaining · Auto-advance',
+  '标签预算已达上限（${0} / ${1}），需人工放行或提高上限': 'Tag budget reached (${0} / ${1}). Approve override or raise budget.',
+  '今日总预算已达上限（${0} / ${1}），新任务派发已暂停': 'Daily budget reached (${0} / ${1}). New task dispatch paused.',
+  '已接近预设预算上限（≥80%），请注意控制后续拆解规模': 'Approaching budget limit (≥80%). Keep further plan steps lean.',
+  '当前执行客户端不支持远程单次授权，请前往原会话处理': 'This client does not support remote single-run approval. Handle it in the native session.',
+  '该授权请求已过期，请刷新后核对': 'This approval request has expired. Refresh and check again.'
 } as const
