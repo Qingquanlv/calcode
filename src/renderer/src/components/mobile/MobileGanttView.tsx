@@ -1,3 +1,4 @@
+import { localDay } from './mobile-tasks'
 import { MobilePeriodBar, type MobileTimeScale } from './MobilePeriodBar'
 import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
 import {
@@ -47,51 +48,15 @@ export function ganttLabelLayout(barLeft: number, barWidth: number, viewLeft: nu
   }
 }
 
-function startOfDay(ms: number): number {
-  const d = new Date(ms)
-  d.setHours(0, 0, 0, 0)
-  return d.getTime()
-}
-
-function statusBarColor(status: GanttRow['status']): string {
-  switch (status) {
-    case 'answering':
-      return '#2059C5'
-    case 'questioning':
-      return '#AB470A'
-    case 'error':
-      return '#DC2626'
-    case 'answered':
-      return '#245BDB'
-    case 'completed':
-      return '#087354'
-    case 'cancelled':
-      return '#6B7280'
-    default:
-      return '#5A697E'
-  }
-}
-
-function statusUrgencyRank(status: GanttRow['status']): number {
-  switch (status) {
-    case 'questioning':
-      return 0
-    case 'error':
-      return 1
-    case 'answering':
-      return 2
-    case 'answered':
-      return 3
-    case 'unlinked':
-      return 4
-    case 'completed':
-      return 5
-    case 'cancelled':
-      return 6
-    default:
-      return 7
-  }
-}
+const ganttStatus = {
+  questioning: { urgency: 0, color: '#AB470A' },
+  error: { urgency: 1, color: '#DC2626' },
+  answering: { urgency: 2, color: '#2059C5' },
+  answered: { urgency: 3, color: '#245BDB' },
+  unlinked: { urgency: 4, color: '#5A697E' },
+  completed: { urgency: 5, color: '#087354' },
+  cancelled: { urgency: 6, color: '#6B7280' }
+} satisfies Record<GanttRow['status'], { urgency: number; color: string }>
 
 function resolveRowBounds(row: GanttRow, fallbackStart: number): { startAt: number; endAt: number } {
   const starts: number[] = []
@@ -129,13 +94,6 @@ interface MobileGanttTimelineSpec {
   ticks: MobileGanttTick[]
 }
 
-/**
- * Feishu-inspired Mobile Gantt View optimized for narrow Android phones:
- * - Default active/current-window scope + newest/active-first sorting so today's tasks appear at the top
- * - Full-width single-row colored Gantt bars with inline titles (high information density)
- * - Sticky clickable left/right edge jump pills (`←` / `→`) that scroll directly to off-screen bars
- * - Vertical date gridlines, Today marker, collapsible Project/Tag grouping, and scale/zoom controls
- */
 export function MobileGanttView({
   rows,
   nowMs,
@@ -166,7 +124,7 @@ export function MobileGanttView({
   const scrollRef = useRef<HTMLDivElement>(null)
   const pendingScrollTargetMsRef = useRef<number | null>(null)
 
-  const todayStartMs = startOfDay(nowMs)
+  const todayStartMs = localDay(nowMs)
   const locale = getLocale()
   const anchorDayStart = todayStartMs + windowOffsetDays * DAY_MS
 
@@ -191,7 +149,7 @@ export function MobileGanttView({
                 ? `${d.getMonth() + 1}/${d.getDate()}`
                 : `${String(d.getHours()).padStart(2, '0')}:00`,
             isMajor: d.getHours() === 0,
-            isToday: startOfDay(ts) === todayStartMs
+            isToday: localDay(ts) === todayStartMs
           }
         })
       }
@@ -259,7 +217,7 @@ export function MobileGanttView({
       const span = timelineSpec.endMs - timelineSpec.startMs
       if (targetMs < timelineSpec.startMs || targetMs > timelineSpec.endMs) {
         pendingScrollTargetMsRef.current = targetMs
-        const deltaDays = Math.round((startOfDay(targetMs) - todayStartMs) / DAY_MS)
+        const deltaDays = Math.round((localDay(targetMs) - todayStartMs) / DAY_MS)
         setWindowOffsetDays(deltaDays)
         return
       }
@@ -378,22 +336,24 @@ export function MobileGanttView({
     }
   }
 
-  // Filter rows by scope (default 'window' shows tasks overlapping current timeline or currently active;
-  // falls back automatically to all rows if current window has zero matches so the canvas is never misleadingly blank).
-  const { visibleRows, inWindowCount } = useMemo(() => {
-    const inWin = rows.filter((row) => {
+  const { groups, visibleCount, inWindowCount } = useMemo(() => {
+    const entries = rows.map(row => {
       const { startAt, endAt } = resolveRowBounds(row, nowMs)
       const overlaps = endAt > timelineSpec.startMs && startAt < timelineSpec.endMs
-      const isActive = row.status === 'answering' || row.status === 'questioning' || row.status === 'error'
-      return overlaps || isActive
+      const { urgency, color } = ganttStatus[row.status]
+      return { row, startAt, endAt, overlaps, urgency, color, latest: Math.max(endAt, row.lastMessageTs ?? 0) }
     })
-    const activeList = scope === 'window' && inWin.length > 0 ? inWin : rows
-    return { visibleRows: activeList, inWindowCount: inWin.length }
-  }, [rows, scope, timelineSpec.startMs, timelineSpec.endMs, nowMs])
-
-  const groups = useMemo(() => {
-    const map = new Map<string, GanttRow[]>()
-    for (const row of visibleRows) {
+    const inWindow = entries.filter(({ row, overlaps }) =>
+      overlaps || row.status === 'answering' || row.status === 'questioning' || row.status === 'error'
+    )
+    const visible = scope === 'window' && inWindow.length ? inWindow : entries
+    // Rank tasks and groups by the same key. Each group takes the score of its first task.
+    type Entry = (typeof entries)[number]
+    const compare = (a: Entry, b: Entry) =>
+      Number(b.overlaps) - Number(a.overlaps) || a.urgency - b.urgency || b.latest - a.latest
+    const map = new Map<string, Entry[]>()
+    for (const entry of visible) {
+      const { row } = entry
       const key =
         groupBy === 'all'
           ? t('全部任务')
@@ -403,41 +363,18 @@ export function MobileGanttView({
               : t('未分组标签')
             : row.projectName || t('未归属项目')
       const list = map.get(key) ?? []
-      list.push(row)
+      list.push(entry)
       map.set(key, list)
     }
-
-    const scoreRow = (row: GanttRow) => {
-      const bounds = resolveRowBounds(row, nowMs)
-      const overlaps = bounds.endAt > timelineSpec.startMs && bounds.startAt < timelineSpec.endMs
-      return { overlaps, urgency: statusUrgencyRank(row.status), latest: Math.max(bounds.endAt, row.lastMessageTs ?? 0) }
-    }
-
-    const sortedGroups = Array.from(map.entries()).map(([name, items]) => {
-      const sortedItems = [...items].sort((a, b) => {
-        const sa = scoreRow(a)
-        const sb = scoreRow(b)
-        if (sa.overlaps !== sb.overlaps) return sa.overlaps ? -1 : 1
-        if (sa.urgency !== sb.urgency) return sa.urgency - sb.urgency
-        return sb.latest - sa.latest
-      })
-      const topScore = sortedItems[0] ? scoreRow(sortedItems[0]) : { overlaps: false, urgency: 99, latest: 0 }
-      return { name, items: sortedItems, topScore }
-    })
-
-    sortedGroups.sort((a, b) => {
-      if (a.topScore.overlaps !== b.topScore.overlaps) return a.topScore.overlaps ? -1 : 1
-      if (a.topScore.urgency !== b.topScore.urgency) return a.topScore.urgency - b.topScore.urgency
-      return b.topScore.latest - a.topScore.latest
-    })
-
-    return sortedGroups
-  }, [visibleRows, groupBy, nowMs, timelineSpec.startMs, timelineSpec.endMs])
+    const groups = Array.from(map, ([name, items]) => ({ name, items: items.sort(compare) }))
+    groups.sort((a, b) => compare(a.items[0], b.items[0]))
+    return { groups, visibleCount: visible.length, inWindowCount: inWindow.length }
+  }, [rows, scope, groupBy, nowMs, timelineSpec.startMs, timelineSpec.endMs])
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden" data-mobile-gantt="">
       <MobilePeriodBar kind="gantt" anchorMs={anchorDayStart} onShift={shiftWindow} onToday={scrollToToday}
-        view={scale} onViewChange={setScale} count={visibleRows.length}>
+        view={scale} onViewChange={setScale} count={visibleCount}>
         <div className="flex flex-wrap items-center justify-between gap-1 text-mobile-meta">
           <div className="flex flex-wrap items-center gap-1">
             <button
@@ -451,7 +388,7 @@ export function MobileGanttView({
               }}
             >
               {scope === 'window' && inWindowCount > 0
-                ? t('窗口内 {0}', visibleRows.length)
+                ? t('窗口内 {0}', visibleCount)
                 : t('全部 {0}', rows.length)}
             </button>
 
@@ -641,10 +578,8 @@ export function MobileGanttView({
                     </button>
                   </div>
 
-                  {/* Single-Row Feishu Rounded Bars */}
                   {!collapsed &&
-                    group.items.map((row) => {
-                      const { startAt, endAt } = resolveRowBounds(row, nowMs)
+                    group.items.map(({ row, startAt, endAt, color: barColor }) => {
                       const spanTotal = timelineSpec.endMs - timelineSpec.startMs
                       const beforeWindow = endAt <= timelineSpec.startMs
                       const afterWindow = startAt >= timelineSpec.endMs
@@ -654,7 +589,6 @@ export function MobileGanttView({
                       const rawWidthPx = ((clampedEnd - clampedStart) / spanTotal) * timelineSpec.totalWidthPx
                       const barLeft = Math.max(2, Math.min(timelineSpec.totalWidthPx - 28, leftPx))
                       const barWidth = Math.max(32, Math.min(timelineSpec.totalWidthPx - barLeft, rawWidthPx))
-                      const barColor = statusBarColor(row.status)
                       const statusLabel = STATUS_META[row.status]?.label ?? row.status
 
                       const viewLeft = viewportMetrics.scrollLeft
@@ -708,7 +642,6 @@ export function MobileGanttView({
                             </button>
                           ) : (
                             <>
-                              {/* Feishu Colored Rounded Bar with Inline Title (long-press drag horizontally to reschedule) */}
                               <div
                                 onTouchStart={(e) => handleBarTouchStart(row, startAt, endAt, e)}
                                 onTouchMove={handleBarTouchMove}

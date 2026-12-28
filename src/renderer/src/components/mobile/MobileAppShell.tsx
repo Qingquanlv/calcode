@@ -38,13 +38,9 @@ import type {
   TriageQueueItem
 } from '../../../../shared/types'
 import {
-  applyThemeMode,
   RemoteClientError,
-  getRemoteClientController,
-  getSavedThemeMode,
   parsePairingPayload,
-  type RemoteClientController,
-  type RemoteClientSnapshot
+  type RemoteClientController
 } from '../../platform/remote-client'
 import { closeTopMobileSheet, MobileBottomSheet } from './MobileBottomSheet'
 import { MobileCalendarView } from './MobileCalendarView'
@@ -108,19 +104,6 @@ export function mergeCalendarRanges(
   return merged
 }
 
-const FALLBACK_SNAPSHOT: RemoteClientSnapshot = {
-  status: 'connected',
-  activeHost: null,
-  hosts: [],
-  identity: null,
-  lastSyncAt: null,
-  lastEventSeq: 0,
-  lastError: null,
-  reconnectAttempt: 0,
-  networkOnline: true,
-  isInsecureHttp: false
-}
-
 const SENSITIVE_LABELS: Record<string, string> = {
   [IPC_REQUESTS.unscheduleTask]: '确认撤下本地排期并保留任务？',
   [IPC_REQUESTS.completeSubtask]: '确认将该任务标记为已完成并验收闭环？',
@@ -134,19 +117,9 @@ const SENSITIVE_LABELS: Record<string, string> = {
   [IPC_REQUESTS.discardTaskChatThread]: '确认清空当前主会话线程？'
 }
 
-export interface MobileAppShellProps {
-  controllerOverride?: RemoteClientController | null
-}
-
-export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
+export function MobileAppShell({ controller }: { controller: RemoteClientController }) {
   const language = useSyncExternalStore(subscribeLanguage, getLanguagePreference, getLanguagePreference)
-  const controller = controllerOverride !== undefined ? controllerOverride : getRemoteClientController()
-
-  const snapshot = useSyncExternalStore(
-    useCallback((cb) => (controller ? controller.subscribe(cb) : () => {}), [controller]),
-    () => (controller ? controller.getSnapshot() : FALLBACK_SNAPSHOT),
-    () => (controller ? controller.getSnapshot() : FALLBACK_SNAPSHOT)
-  )
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot)
 
   const [activeTab, setActiveTab] = useState<MobileNavTab>('home')
   const [homeProgress, setHomeProgress] = useState<ProgressFilter | null>(null)
@@ -184,7 +157,6 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
     type: 'info' | 'success' | 'error'
   } | null>(null)
   const [pendingConfirm, setPendingConfirm] = useState<{
-    channel: string
     message: string
     resolve: (ok: boolean) => void
   } | null>(null)
@@ -199,24 +171,16 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
     }, 3200)
   }, [])
 
-  // Apply persisted light/dark theme on mount
-  useEffect(() => {
-    applyThemeMode(getSavedThemeMode())
-  }, [])
-
   // Minute ticker for elapsed time & current time line
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 30_000)
     return () => clearInterval(timer)
   }, [])
 
-  // Register custom Material 3 sensitive action confirmation sheet
   useEffect(() => {
-    if (!controller) return
     controller.setConfirmSensitiveHandler((channel) => {
       return new Promise<boolean>((resolve) => {
         setPendingConfirm({
-          channel,
           message: t((SENSITIVE_LABELS[channel] || '确认执行此敏感操作？') as Parameters<typeof t>[0]),
           resolve
         })
@@ -225,54 +189,31 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
     return () => controller.setConfirmSensitiveHandler(undefined)
   }, [controller])
 
-  // Merge EventKit/local calendar cache with all CalCode scheduled task blocks (rows[].plannedBlocks)
-  // so Mobile Calendar always displays every CalCode task even on hosts without EventKit permission.
-  const mergedCalendarEvents = useMemo<CalendarEventItem[]>(() => {
-    const map = new Map<string, CalendarEventItem>()
-    for (const ev of calendarEvents) {
-      map.set(ev.eventId, ev)
-    }
+  // Board blocks own the task title and time. Only enrich those blocks with calendar metadata.
+  const { taskEvents, eventById } = useMemo(() => {
+    const eventById = new Map(calendarEvents.map((event) => [event.eventId, event]))
+    const slots = new Map<string, CalendarEventItem>()
     for (const row of rows) {
-      for (const block of row.plannedBlocks) {
-        if (!block.eventId || !Number.isFinite(block.startAt) || !Number.isFinite(block.endAt)) continue
-        if (map.has(block.eventId)) continue
-        map.set(block.eventId, {
-          eventId: block.eventId,
-          baseEventId: block.eventId,
-          title: row.taskTitle,
+      for (const { eventId, startAt, endAt, calendarName } of row.plannedBlocks) {
+        if (!eventId || !Number.isFinite(startAt) || !Number.isFinite(endAt)) continue
+        const metadata = eventById.get(eventId) ?? {
+          eventId,
+          baseEventId: eventId,
           projectName: row.projectName,
-          calendarName: block.calendarName || row.projectName || 'CalCode',
-          calendarType: 'local',
-          startAt: block.startAt,
-          endAt: Math.max(block.startAt + 15 * 60_000, block.endAt),
+          calendarName: calendarName || row.projectName || 'CalCode',
+          calendarType: 'local' as const,
           allDay: false,
           notes: '',
           isRecurring: false,
           isReadOnly: false
-        })
+        }
+        const event = { ...metadata, title: row.taskTitle, startAt, endAt }
+        slots.set(eventId, event)
+        eventById.set(eventId, event)
       }
     }
-    return Array.from(map.values())
+    return { taskEvents: [...slots.values()], eventById }
   }, [calendarEvents, rows])
-
-  // Only board-backed slots belong on the task timelines. Retain calendar
-  // metadata (all-day, notes, permissions) for those same blocks.
-  const taskEvents = useMemo(() => {
-    const eventById = new Map(mergedCalendarEvents.map((event) => [event.eventId, event]))
-    const slots = new Map<string, CalendarEventItem>()
-    for (const row of rows)
-      for (const block of row.plannedBlocks) {
-        const event = eventById.get(block.eventId)
-        if (event)
-          slots.set(block.eventId, {
-            ...event,
-            title: row.taskTitle,
-            startAt: block.startAt,
-            endAt: block.endAt
-          })
-      }
-    return [...slots.values()]
-  }, [rows, mergedCalendarEvents])
 
   // Live-derived Task Detail target so schedule shifts / SSE updates are never stale
   const detailTarget = useMemo<MobileTaskDetailTarget | null>(() => {
@@ -284,15 +225,11 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
           : r.plannedBlocks.some((block) => block.eventId === detailKey.eventId)
       ) ?? null
     const evId = detailKey.eventId ?? row?.plannedBlocks[0]?.eventId ?? null
-    const event = evId
-      ? (taskEvents.find((e) => e.eventId === evId) ??
-        mergedCalendarEvents.find((e) => e.eventId === evId) ??
-        null)
-      : null
+    const event = evId ? eventById.get(evId) ?? null : null
     const automation = evId ? (automations.find((a) => a.eventId === evId) ?? null) : null
     if (!row && !event && !automation) return null
     return { row, event, automation }
-  }, [detailKey, rows, taskEvents, mergedCalendarEvents, automations])
+  }, [detailKey, rows, eventById, automations])
 
   // Handle Android calcode://pair deep links (cold start + warm onNewIntent)
   useEffect(() => {
@@ -307,7 +244,6 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
       delete window.__calcodePendingPairingLink
       consumeDeepLink(pending)
     }
-    if (!controller) return
     return controller.onDeepLink(consumeDeepLink)
   }, [controller])
 
@@ -369,7 +305,7 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
   }, [snapshot.activeHost?.id])
 
   const loadWorkspaceData = useCallback(async () => {
-    if (controller && snapshot.status !== 'connected') return
+    if (snapshot.status !== 'connected') return
     const request = ++loadSequence.current
     const hostIdAtStart = activeHostIdRef.current
     setIsLoading(true)
@@ -408,17 +344,15 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
     } finally {
       if (request === loadSequence.current) setIsLoading(false)
     }
-  }, [controller, snapshot.status, windowStart, windowEnd, showToast])
+  }, [snapshot.status, windowStart, windowEnd, showToast])
 
   useEffect(() => {
-    if (!controller || snapshot.status === 'connected') {
-      void loadWorkspaceData()
-    }
-  }, [controller, snapshot.status, snapshot.activeHost?.id, loadWorkspaceData])
+    void loadWorkspaceData()
+  }, [snapshot.activeHost?.id, loadWorkspaceData])
 
   const handleCalendarRangeChange = useCallback(
     async (startAt: number, endAt: number) => {
-      if (controller && snapshot.status !== 'connected') return
+      if (snapshot.status !== 'connected') return
       if (isCalendarRangeCovered(loadedCalendarRangesRef.current, startAt, endAt)) return
 
       const reqId = ++calendarRangeReqIdRef.current
@@ -457,35 +391,30 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
         showToast(err instanceof Error ? err.message : t('同步桌面端数据失败'), 'error')
       }
     },
-    [controller, snapshot.status, showToast]
+    [snapshot.status, showToast]
   )
 
   // Real-time SSE updates & reconnect resync compensation
   useEffect(() => {
-    const unsubs: Array<() => void> = []
-    const unsubBoard = window.api.onBoardUpdated?.((snap) => {
+    const unsubBoard = controller.api.onBoardUpdated((snap) => {
       if (snap?.window && (snap.window.start !== windowStart || snap.window.end !== windowEnd)) {
         void loadWorkspaceData()
         return
       }
       if (Array.isArray(snap?.rows)) setRows(snap.rows)
     })
-    if (unsubBoard) unsubs.push(unsubBoard)
 
-    const unsubTriage = window.api.onTriageUpdated?.(() => {
+    const unsubTriage = controller.api.onTriageUpdated(() => {
       void window.api
         .listTriageQueue()
         .then(setTriageItems)
         .catch(() => undefined)
     })
-    if (unsubTriage) unsubs.push(unsubTriage)
 
-    const unsubAuto = window.api.onCalendarAutomationUpdated?.(() => {
-      void loadWorkspaceData()
-    })
-    if (unsubAuto) unsubs.push(unsubAuto)
-
-    const unsubSession = window.api.onSessionUpdated?.((state) => {
+    const refresh = () => void loadWorkspaceData()
+    const unsubAuto = controller.api.onCalendarAutomationUpdated(refresh)
+    const unsubResync = controller.onResyncRequired(refresh)
+    const unsubSession = controller.api.onSessionUpdated((state) => {
       setRows((prev) =>
         prev.map((row) =>
           row.tool === state.tool && row.sessionId === state.sessionId
@@ -501,13 +430,12 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
         )
       )
     })
-    if (unsubSession) unsubs.push(unsubSession)
-
-    if (controller) {
-      unsubs.push(controller.onResyncRequired(() => void loadWorkspaceData()))
-    }
     return () => {
-      for (const fn of unsubs) fn()
+      unsubBoard()
+      unsubTriage()
+      unsubAuto()
+      unsubResync()
+      unsubSession()
     }
   }, [controller, loadWorkspaceData, windowStart, windowEnd])
 
@@ -516,7 +444,7 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
     [rows, triageItems, automations, language]
   )
 
-  const isReadOnly = Boolean(controller && snapshot.activeHost?.scope === 'read')
+  const isReadOnly = snapshot.activeHost?.scope === 'read'
   const homeAction = useHomeAction(
     overview.cards,
     snapshot.activeHost?.id ?? null,
@@ -525,7 +453,7 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
   )
 
   // First-launch / unpaired / explicit pair screen
-  const pairing = controller && (snapshot.status === 'unpaired' || showPairFlow) && (
+  const pairing = (snapshot.status === 'unpaired' || showPairFlow) && (
     <MobileOnboardingView
       controller={controller}
       initialUrl={pairPrefill?.url}
@@ -762,7 +690,7 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
       showToast(t('该会话未绑定日程，暂不支持直接拖动改期'), 'info')
       return
     }
-    const existingEv = mergedCalendarEvents.find((e) => e.eventId === eventId)
+    const existingEv = eventById.get(eventId)
     if (!existingEv) {
       showToast(t('未找到关联日程'), 'error')
       return
@@ -824,7 +752,12 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
     setTasksSubView('calendar')
     setActiveTab('tasks')
   }
-  const warnHttp = controller && snapshot.status === 'connected' && snapshot.isInsecureHttp
+  const resolveConfirmation = (confirmed: boolean) => {
+    pendingConfirm?.resolve(confirmed)
+    setPendingConfirm(null)
+  }
+
+  const warnHttp = snapshot.status === 'connected' && snapshot.isInsecureHttp
   const renderHeader = (heading?: ReactNode) => (
     <>
       <header className="mw shrink-0">
@@ -873,7 +806,7 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
         )}
       </header>
       {/* Offline / Reconnecting / Revoked Status Banner */}
-      {controller && snapshot.status !== 'connected' && (
+      {snapshot.status !== 'connected' && (
         <div
           role="status"
           className="px-3.5 py-2 flex items-center justify-between gap-2 text-mobile-meta shrink-0"
@@ -995,11 +928,10 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
               return tasksSubView === 'calendar' ? (
                 <MobileCalendarView
                   events={taskEvents.filter((e) => ids.has(e.eventId))}
-                  automations={automations}
                   rows={visible}
                   nowMs={nowMs}
                   isReadOnly={isReadOnly}
-                  jumpDateMs={anchor}
+                  day={anchor}
                   onDayChange={setCalendarJumpDateMs}
                   onSelectEvent={(event, row) => setDetailKey({ rowId: row?.rowId, eventId: event.eventId })}
                   onCreateAtSlot={(ms) => {
@@ -1073,7 +1005,7 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
           />
         )}
 
-        {activeTab === 'profile' && controller && (
+        {activeTab === 'profile' && (
           <MobileProfileView
             key={snapshot.activeHost?.id}
             toolbar={toolbar}
@@ -1086,18 +1018,8 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
             onToast={showToast}
           />
         )}
-
-        {activeTab === 'profile' && !controller && (
-          <>
-            {toolbar}
-            <div className="flex-1 p-5 text-sm" style={{ color: 'var(--m-text-secondary)' }}>
-              {t('当前正在桌面窄屏预览模式下运行，连接管理仅在 Android / 远程客户端中启用。')}
-            </div>
-          </>
-        )}
       </main>
 
-      {/* Material Design 3 5-Tab Bottom Navigation Bar */}
       {!inConversation && (
         <nav
           data-mobile-nav=""
@@ -1230,18 +1152,12 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
       <MobileBottomSheet
         isOpen={pendingConfirm !== null}
         title={t('敏感操作确认')}
-        onClose={() => {
-          pendingConfirm?.resolve(false)
-          setPendingConfirm(null)
-        }}
+        onClose={() => resolveConfirmation(false)}
         footer={
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={() => {
-                pendingConfirm?.resolve(false)
-                setPendingConfirm(null)
-              }}
+              onClick={() => resolveConfirmation(false)}
               className="min-h-[46px] rounded-2xl text-mobile-body font-medium cursor-pointer touch-manipulation"
               style={{ backgroundColor: 'var(--m-surface-variant)' }}
             >
@@ -1249,10 +1165,7 @@ export function MobileAppShell({ controllerOverride }: MobileAppShellProps) {
             </button>
             <button
               type="button"
-              onClick={() => {
-                pendingConfirm?.resolve(true)
-                setPendingConfirm(null)
-              }}
+              onClick={() => resolveConfirmation(true)}
               className="min-h-[46px] rounded-2xl text-mobile-body font-semibold text-white cursor-pointer touch-manipulation"
               style={{ backgroundColor: 'var(--m-solid)' }}
             >

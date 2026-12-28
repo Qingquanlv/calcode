@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useState } from 'react'
 import {
   CheckCircle2,
   ClipboardPaste,
@@ -11,14 +11,14 @@ import {
   XCircle
 } from 'lucide-react'
 import { MobileBottomSheet } from './MobileBottomSheet'
+import { validateRemoteUrl } from '../../../../shared/remote-url'
 import { t } from '../../../../shared/i18n'
 import type { RemoteTestConnectionResult } from '../../../../shared/types/remote'
 import {
   parsePairingPayload,
-  pollPairingRequest,
+  requestPairing,
   probeRemoteHost,
-  submitPairingRequest,
-  validateRemoteServerUrl,
+  type PairingResult,
   type RemoteClientController
 } from '../../platform/remote-client'
 
@@ -65,18 +65,7 @@ export function MobileOnboardingView({
     baseUrl: string
     requestId: string
     pollSecret: string
-    expiresAt: number
   } | null>(null)
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
-
-  const clearPoll = useCallback(() => {
-    if (pollTimerRef.current) {
-      clearInterval(pollTimerRef.current)
-      pollTimerRef.current = null
-    }
-  }, [])
-
-  useEffect(() => () => clearPoll(), [clearPoll])
 
   useEffect(() => {
     if (initialUrl) setServerUrl(initialUrl)
@@ -87,7 +76,7 @@ export function MobileOnboardingView({
   }, [initialCode])
 
   const trimmedServerUrl = serverUrl.trim()
-  const urlValidation = trimmedServerUrl ? validateRemoteServerUrl(trimmedServerUrl) : null
+  const urlValidation = trimmedServerUrl ? validateRemoteUrl(trimmedServerUrl) : null
   const showInsecureHttpWarning = Boolean(urlValidation?.ok && urlValidation.isInsecureHttp)
 
   const applyPastedText = useCallback((raw: string) => {
@@ -118,7 +107,7 @@ export function MobileOnboardingView({
   const handleTestConnection = async () => {
     setError(null)
     setProbeResult(null)
-    const validation = validateRemoteServerUrl(serverUrl)
+    const validation = validateRemoteUrl(serverUrl)
     if (!validation.ok) {
       setError(validation.error)
       return
@@ -136,7 +125,7 @@ export function MobileOnboardingView({
   }
 
   const handleSubmitPairing = async () => {
-    const validation = validateRemoteServerUrl(serverUrl)
+    const validation = validateRemoteUrl(serverUrl)
     if (!validation.ok) {
       setError(validation.error)
       return
@@ -151,78 +140,63 @@ export function MobileOnboardingView({
     setSubmitting(true)
     setError(null)
     try {
-      const res = await submitPairingRequest({
-        baseUrl: normalized,
+      const result = await requestPairing(normalized, {
         code: cleanCode,
-        deviceName,
+        deviceName: deviceName.trim() || 'Android Device',
         devicePlatform: /Android/i.test(navigator.userAgent) ? 'android' : 'mobile-web'
       })
-      if (!res.ok) {
-        setError(res.error)
-        return
-      }
-      if (res.status === 'approved') {
-        await controller.addOrSelectHost({
-          baseUrl: normalized,
-          label: hostLabel.trim() || res.identity.hostName,
-          deviceId: res.deviceId,
-          token: res.token,
-          identity: res.identity
-        })
-        onPaired?.()
-        return
-      }
-
-      // Waiting for desktop-side confirmation
-      setPendingState({
-        baseUrl: normalized,
-        requestId: res.requestId,
-        pollSecret: res.pollSecret,
-        expiresAt: res.expiresAt
-      })
-      clearPoll()
-      pollTimerRef.current = setInterval(() => {
-        void pollPairingRequest({
-          baseUrl: normalized,
-          requestId: res.requestId,
-          pollSecret: res.pollSecret
-        }).then(async (poll) => {
-          if (!poll.ok) return
-          if (poll.status === 'approved') {
-            clearPoll()
-            setPendingState(null)
-            await controller.addOrSelectHost({
-              baseUrl: normalized,
-              label: hostLabel.trim() || poll.identity.hostName,
-              deviceId: poll.deviceId,
-              token: poll.token,
-              identity: poll.identity
-            })
-            onPaired?.()
-          } else if (poll.status === 'rejected') {
-            clearPoll()
-            setPendingState(null)
-            setError(t('桌面端已拒绝本次配对请求。'))
-          } else if (poll.status === 'expired') {
-            clearPoll()
-            setPendingState(null)
-            setError(t('配对等待已超时，请在桌面端重新生成配对码。'))
-          }
-        })
-      }, 1500)
+      await handlePairingResult(normalized, result)
     } finally {
       setSubmitting(false)
     }
   }
 
-  const cancel = () => {
-    clearPoll()
-    onCancel?.()
+  const handlePairingResult = async (baseUrl: string, result: PairingResult) => {
+    if (result.status === 'pending') {
+      setPendingState({ baseUrl, requestId: result.requestId, pollSecret: result.pollSecret })
+      return
+    }
+    setPendingState(null)
+    if (result.status === 'approved') {
+      await controller.addOrSelectHost({ baseUrl, label: hostLabel, ...result })
+      onPaired?.()
+    } else if (result.status === 'error') {
+      setError(result.error)
+    } else {
+      setError(
+        result.status === 'rejected'
+          ? t('桌面端已拒绝本次配对请求。')
+          : t('配对等待已超时，请在桌面端重新生成配对码。')
+      )
+    }
   }
+
+  // Schedule the next poll only after a response. Ignore late approvals after cancellation.
+  const finishPairing = useEffectEvent(handlePairingResult)
+  useEffect(() => {
+    if (!pendingState) return
+    const { baseUrl, requestId, pollSecret } = pendingState
+    let cancelled = false
+    const poll = async () => {
+      const result = await requestPairing(baseUrl, { requestId, pollSecret })
+      if (cancelled) return
+      if (result.status === 'pending' || result.status === 'error') {
+        timer = setTimeout(poll, 1500)
+      } else {
+        await finishPairing(baseUrl, result)
+      }
+    }
+    let timer = setTimeout(poll, 1500)
+    return () => {
+      cancelled = true
+      clearTimeout(timer)
+    }
+  }, [pendingState])
+
   const actions = !pendingState && (
     <div className="sheet-actions">
       {canCancel && (
-        <button type="button" onClick={cancel}>
+        <button type="button" onClick={onCancel}>
           {t('取消')}
         </button>
       )}
@@ -276,10 +250,7 @@ export function MobileOnboardingView({
           </p>
           <button
             type="button"
-            onClick={() => {
-              clearPoll()
-              setPendingState(null)
-            }}
+            onClick={() => setPendingState(null)}
             className="min-h-[44px] px-5 rounded-full text-sm font-medium cursor-pointer touch-manipulation"
             style={{
               backgroundColor: 'var(--m-surface-variant)',
@@ -440,7 +411,7 @@ export function MobileOnboardingView({
   )
   if (canCancel) {
     return (
-      <MobileBottomSheet isOpen title={t('配对电脑')} onClose={cancel} footer={actions}>
+      <MobileBottomSheet isOpen title={t('配对电脑')} onClose={() => onCancel?.()} footer={actions}>
         {form}
       </MobileBottomSheet>
     )

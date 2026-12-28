@@ -9,7 +9,6 @@ on:
       - 'src/renderer/src/components/mobile/**'
       - 'src/renderer/src/platform/remote-client.ts'
       - 'src/shared/remote-*.ts'
-      - 'src/shared/platform.ts'
 
 jobs:
   build-android-apk:
@@ -35,9 +34,6 @@ jobs:
         with:
           distribution: temurin
           java-version: 17
-
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
 
       - name: Setup Gradle 8.11.1
         uses: gradle/actions/setup-gradle@v4

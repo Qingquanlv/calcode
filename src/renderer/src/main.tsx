@@ -13,7 +13,7 @@ async function start() {
   const rootElement = document.getElementById('root')
   if (!rootElement) return
 
-  const { controller } = installRemoteClientBridgeIfNeeded()
+  const controller = installRemoteClientBridgeIfNeeded()
 
   const saved = await window.api.language().catch(() => null)
   initializeLanguage(saved?.preference, saved?.system ?? navigator.language)
@@ -25,7 +25,7 @@ async function start() {
   createRoot(rootElement).render(
     <StrictMode>
       <Suspense fallback={null}>
-        {controller ? <MobileAppShell controllerOverride={controller} /> : <DesktopApp />}
+        {controller ? <MobileAppShell controller={controller} /> : <DesktopApp />}
       </Suspense>
     </StrictMode>
   )

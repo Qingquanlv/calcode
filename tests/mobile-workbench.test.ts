@@ -23,7 +23,14 @@ const { useHomeAction } = await vi.importActual<{
   }
 }>('../src/renderer/src/components/mobile/useHomeAction')
 
-describe('Android inline decisions', () => {
+const { MobileCalendarView } = await vi.importActual<{
+  MobileCalendarView: ComponentType<Record<string, unknown>>
+}>('../src/renderer/src/components/mobile/MobileCalendarView')
+const { MobileOnboardingView } = await vi.importActual<{
+  MobileOnboardingView: ComponentType<Record<string, unknown>>
+}>('../src/renderer/src/components/mobile/MobileOnboardingView')
+
+describe('Android workspace', () => {
   let host: HTMLDivElement
   let root: Root
   const send = vi.fn(async () => true)
@@ -81,13 +88,12 @@ describe('Android inline decisions', () => {
     act(async () => {
       await vi.advanceTimersByTimeAsync(4000)
     })
-  beforeEach(async () => {
+  beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     host = window.document.createElement('div')
     window.document.body.appendChild(host)
     root = createRoot(host as unknown as Element)
-    await act(async () => root.render(createElement(Workbench, {})))
   })
   afterEach(async () => {
     await act(async () => root.unmount())
@@ -97,7 +103,89 @@ describe('Android inline decisions', () => {
     vi.unstubAllGlobals()
   })
 
+  it('keeps one all-day entry and the correct timed slots across calendar modes', async () => {
+    const day = new Date(2026, 11, 28).getTime() // Monday
+    const events = [0, 2, 5].map((offset) => ({
+      eventId: String(offset),
+      title: `Slot ${offset}`,
+      allDay: false,
+      startAt: new Date(2026, 11, 28 + offset, 9).getTime(),
+      endAt: new Date(2026, 11, 28 + offset, 10).getTime()
+    }))
+    events.push({
+      eventId: 'multi',
+      title: 'Trip',
+      allDay: true,
+      startAt: day,
+      endAt: new Date(2027, 0, 1).getTime()
+    })
+    const onSelectEvent = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(MobileCalendarView, {
+          day,
+          nowMs: day,
+          events,
+          rows: [],
+          onSelectEvent,
+          isReadOnly: true
+        })
+      )
+    )
+    for (const [mode, count] of [
+      ['3day', 2],
+      ['week', 3],
+      ['day', 1]
+    ] as const) {
+      await click('button[aria-controls]')
+      await click(`[data-mobile-calendar-mode="${mode}"]`)
+      expect(host.querySelectorAll('.mobile-all-day')).toHaveLength(1)
+      expect(host.querySelectorAll('button[aria-label^="Slot"]')).toHaveLength(count)
+    }
+    await click('button[aria-label^="Slot"]')
+    expect(onSelectEvent).toHaveBeenCalledWith(events[0], null)
+  })
+
+  it('ignores a late desktop approval after cancelling a pending pairing', async () => {
+    const addOrSelectHost = vi.fn()
+    let approve!: (response: Response) => void
+    const poll = new Promise<Response>((resolve) => {
+      approve = resolve
+    })
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ ok: true, status: 'pending', requestId: 'fixture', pollSecret: 'fixture' })
+      )
+      .mockReturnValueOnce(poll)
+    vi.stubGlobal('fetch', fetch)
+    await act(async () =>
+      root.render(
+        createElement(MobileOnboardingView, {
+          controller: { addOrSelectHost },
+          initialUrl: 'https://calcode.example.com',
+          initialCode: 'A7K9P2'
+        })
+      )
+    )
+    await click('.sheet-actions .solid')
+    await expire()
+    expect(fetch).toHaveBeenCalledTimes(2)
+    await click('.pair-form .mobile-panel button')
+    await act(async () => {
+      approve(
+        Response.json({ ok: true, status: 'approved', token: 'fixture', deviceId: 'fixture', identity: {} })
+      )
+      await vi.advanceTimersByTimeAsync(4000)
+    })
+    expect(addOrSelectHost).not.toHaveBeenCalled()
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  const mountWorkbench = () => act(async () => root.render(createElement(Workbench, {})))
+
   it('opens the entire queue from the count and keeps the day preview below the four default rows', async () => {
+    await mountWorkbench()
     const items = [...rows, ...rows.map((row) => ({ ...row, rowId: 'other-' + row.rowId }))]
     await act(async () =>
       root.render(
@@ -122,6 +210,7 @@ describe('Android inline decisions', () => {
   })
 
   it('previews a suggested answer and keeps the draft through undo and failed sends', async () => {
+    await mountWorkbench()
     expect(host.querySelectorAll('.inlinebody')).toHaveLength(1)
     await click('.inlineactions button')
     expect(host.querySelector('textarea')?.value).toBe('After lunch')
@@ -141,6 +230,7 @@ describe('Android inline decisions', () => {
   })
 
   it('cancels a delayed action when the prompt or the paired host changes', async () => {
+    await mountWorkbench()
     await click('.inlineactions button')
     await click('.send')
     await act(async () => root.render(createElement(Workbench, { revision: 2 })))
@@ -155,6 +245,7 @@ describe('Android inline decisions', () => {
   })
 
   it('expands one decision at a time and dispatches the selected block only', async () => {
+    await mountWorkbench()
     await click('.mobile-decision:nth-child(2) .action')
     expect(host.querySelectorAll('.inlinebody')).toHaveLength(1)
     await click('.inlineactions button')

@@ -1,11 +1,6 @@
 import { IPC_EVENTS, IPC_REQUESTS, type IpcEventArgs, type IpcRequest } from '../../../shared/ipc'
 import { getLanguagePreference, setLanguagePreference, type LanguagePreference } from '../../../shared/i18n'
-import { detectRendererPlatform, type RuntimeMode } from '../../../shared/platform'
-import {
-  isTrustedPrivateHost,
-  validateRemoteUrl,
-  type RemoteUrlValidationResult
-} from '../../../shared/remote-url'
+import { validateRemoteUrl } from '../../../shared/remote-url'
 import { getRemoteChannelPolicy, REMOTE_SSE_EVENT_CHANNELS } from '../../../shared/remote-whitelist'
 import {
   MIN_REMOTE_PROTOCOL_VERSION,
@@ -101,20 +96,8 @@ type WebSpeechCtor = new () => WebSpeechRecognitionLike
 type SubscriptionKey = keyof typeof IPC_EVENTS
 type EventListener = (...args: unknown[]) => void
 
-interface BridgeWindowLike {
-  api?: ElectronAPI
-  AndroidCalCodeBridge?: AndroidNativeShellBridge
-  __calcodeBridgeMode?: RuntimeMode
-  __calcodeRemoteController?: RemoteClientController
-  __calcodeDispatchNativeEvent?: (channel: string, payloadJson: string) => void
-  __calcodeHandleAndroidBack?: () => boolean
-  __calcodePendingPairingLink?: string
-  SpeechRecognition?: WebSpeechCtor
-  webkitSpeechRecognition?: WebSpeechCtor
-}
-
-function getRuntimeWindow(): BridgeWindowLike | undefined {
-  return (globalThis as unknown as { window?: BridgeWindowLike }).window
+function getRuntimeWindow() {
+  return typeof window === 'undefined' ? undefined : window
 }
 
 function getSafeStorage(override?: StorageLike): StorageLike | null {
@@ -152,14 +135,7 @@ function getSecureStorage(override?: StorageLike): StorageLike | null {
   return getSafeStorage()
 }
 
-export {
-  isTrustedPrivateHost,
-  validateRemoteUrl,
-  validateRemoteUrl as validateRemoteServerUrl,
-  type RemoteUrlValidationResult
-}
-
-export function normalizeRemoteBaseUrl(raw: string): string | null {
+function normalizeRemoteBaseUrl(raw: string): string | null {
   const result = validateRemoteUrl(raw)
   return result.ok ? result.baseUrl : null
 }
@@ -336,128 +312,57 @@ export async function probeRemoteHost(
   }
 }
 
-export type PairingRequestResult =
-  | {
-      ok: true
-      status: 'approved'
-      deviceId: string
-      token: string
-      identity: RemoteAuthIdentity
-    }
-  | {
-      ok: true
-      status: 'pending'
-      requestId: string
-      pollSecret: string
-      expiresAt: number
-    }
-  | {
-      ok: false
-      code?: string
-      error: string
-    }
+type PairingInput =
+  | { code: string; deviceName: string; devicePlatform: string }
+  | { requestId: string; pollSecret: string }
 
-export async function submitPairingRequest(input: {
-  baseUrl: string
-  code: string
-  deviceName: string
-  devicePlatform?: string
-  fetchImpl?: typeof fetch
-}): Promise<PairingRequestResult> {
-  const validation = validateRemoteUrl(input.baseUrl)
-  if (!validation.ok) return { ok: false, error: validation.error }
-  const normalized = validation.baseUrl
-  const fetchFn = input.fetchImpl ?? globalThis.fetch.bind(globalThis)
+export type PairingResult =
+  | { status: 'approved'; deviceId: string; token: string; identity: RemoteAuthIdentity }
+  | { status: 'pending'; requestId: string; pollSecret: string }
+  | { status: 'rejected' | 'expired' }
+  | { status: 'error'; error: string }
+
+// Both immediate approval and desktop approval return the same device credential.
+export async function requestPairing(baseUrl: string, input: PairingInput): Promise<PairingResult> {
+  const url = validateRemoteUrl(baseUrl)
+  if (!url.ok) return { status: 'error', error: url.error }
+  const polling = 'requestId' in input
   try {
-    const res = await fetchFn(`${normalized}/api/pair/request`, {
+    const res = await fetch(`${url.baseUrl}/api/pair/${polling ? 'poll' : 'request'}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION)
       },
       redirect: 'error',
-      body: JSON.stringify({
-        code: input.code.trim(),
-        deviceName: input.deviceName.trim() || 'Android Device',
-        devicePlatform: input.devicePlatform ?? 'android'
-      })
+      body: JSON.stringify(input)
     })
     const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
-    if (!res.ok || !data || data.ok !== true) {
+    if (polling && data?.code === 'PAIRING_NOT_FOUND') return { status: 'expired' }
+    if (!res.ok || data?.ok !== true) {
       return {
-        ok: false,
-        code: typeof data?.code === 'string' ? data.code : undefined,
+        status: 'error',
         error: typeof data?.error === 'string' ? data.error : `配对失败 (HTTP ${res.status})`
       }
     }
     if (data.status === 'approved' && typeof data.token === 'string' && data.identity) {
       return {
-        ok: true,
         status: 'approved',
         deviceId: String(data.deviceId ?? ''),
         token: data.token,
         identity: data.identity as RemoteAuthIdentity
       }
     }
-    return {
-      ok: true,
-      status: 'pending',
-      requestId: String(data.requestId ?? ''),
-      pollSecret: String(data.pollSecret ?? ''),
-      expiresAt: Number(data.expiresAt ?? Date.now() + 180_000)
-    }
-  } catch (err) {
-    return {
-      ok: false,
-      error: err instanceof Error ? err.message : '网络异常，无法发起配对'
-    }
-  }
-}
-
-export async function pollPairingRequest(input: {
-  baseUrl: string
-  requestId: string
-  pollSecret: string
-  fetchImpl?: typeof fetch
-}): Promise<
-  | { ok: true; status: 'pending' | 'rejected' | 'expired' }
-  | { ok: true; status: 'approved'; deviceId: string; token: string; identity: RemoteAuthIdentity }
-  | { ok: false; error: string }
-> {
-  const validation = validateRemoteUrl(input.baseUrl)
-  if (!validation.ok) return { ok: false, error: validation.error }
-  const normalized = validation.baseUrl
-  const fetchFn = input.fetchImpl ?? globalThis.fetch.bind(globalThis)
-  try {
-    const res = await fetchFn(`${normalized}/api/pair/poll`, {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION)
-      },
-      redirect: 'error',
-      body: JSON.stringify({
-        requestId: input.requestId,
-        pollSecret: input.pollSecret
-      })
-    })
-    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null
-    if (!res.ok || !data || data.ok !== true) {
-      return { ok: false, error: typeof data?.error === 'string' ? data.error : '查询配对状态失败' }
-    }
-    if (data.status === 'approved' && typeof data.token === 'string' && data.identity) {
-      return {
-        ok: true,
-        status: 'approved',
-        deviceId: String(data.deviceId ?? ''),
-        token: data.token,
-        identity: data.identity as RemoteAuthIdentity
+    if (data.status === 'rejected' || data.status === 'expired') return { status: data.status }
+    if (data.status === 'pending') {
+      if (polling) return { status: 'pending', ...input }
+      if (typeof data.requestId === 'string' && typeof data.pollSecret === 'string') {
+        return { status: 'pending', requestId: data.requestId, pollSecret: data.pollSecret }
       }
     }
-    const status = data.status === 'rejected' || data.status === 'expired' ? data.status : 'pending'
-    return { ok: true, status }
+    return { status: 'error', error: `配对失败 (HTTP ${res.status})` }
   } catch (err) {
-    return { ok: false, error: err instanceof Error ? err.message : '轮询配对失败' }
+    return { status: 'error', error: err instanceof Error ? err.message : '网络异常，无法发起配对' }
   }
 }
 
@@ -548,7 +453,6 @@ export class RemoteClientController {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private activeSpeech: WebSpeechRecognitionLike | null = null
   private recentIdemKeys = new Map<string, { key: string; expiresAt: number }>()
-  private preConfirmedChannels = new Set<string>()
   private snapshotCache: RemoteClientSnapshot | null = null
   private disposed = false
 
@@ -577,18 +481,6 @@ export class RemoteClientController {
     handler: ((channel: string, args: unknown[]) => Promise<boolean> | boolean) | undefined
   ): void {
     this.confirmHandler = handler
-  }
-
-  /**
-   * Marks the next call to a sensitive channel as explicitly confirmed by the user in a custom UI modal.
-   */
-  async runWithConfirmation<T>(channel: string, fn: () => Promise<T>): Promise<T> {
-    this.preConfirmedChannels.add(channel)
-    try {
-      return await fn()
-    } finally {
-      this.preConfirmedChannels.delete(channel)
-    }
   }
 
   getActiveHost(): SavedRemoteHost | null {
@@ -666,15 +558,12 @@ export class RemoteClientController {
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', this.handleVisibilityChange)
     }
-    const win = getRuntimeWindow()
-    if (win) {
-      win.__calcodeDispatchNativeEvent = (channel: string, payloadJson: string) => {
-        try {
-          const parsed: unknown = payloadJson ? JSON.parse(payloadJson) : []
-          this.hub.emit(channel, Array.isArray(parsed) ? parsed : [parsed])
-        } catch {
-          // Ignore malformed native event
-        }
+    window.__calcodeDispatchNativeEvent = (channel: string, payloadJson: string) => {
+      try {
+        const parsed: unknown = payloadJson ? JSON.parse(payloadJson) : []
+        this.hub.emit(channel, Array.isArray(parsed) ? parsed : [parsed])
+      } catch {
+        // Ignore malformed native event
       }
     }
   }
@@ -1059,11 +948,7 @@ export class RemoteClientController {
     return key
   }
 
-  async invokeRpc<T = unknown>(
-    channel: string,
-    args: unknown[],
-    options?: { confirmed?: boolean; idempotencyKey?: string }
-  ): Promise<T> {
+  private async invokeRpc(channel: string, args: unknown[]): Promise<unknown> {
     const host = this.getActiveHost()
     if (!host) {
       throw new RemoteClientError('尚未连接桌面端电脑，请先完成配对。', 401, 'UNPAIRED')
@@ -1073,8 +958,8 @@ export class RemoteClientController {
       throw new RemoteClientError(`远程客户端不支持调用桌面内部接口：${channel}`, 403, 'CHANNEL_NOT_ALLOWED')
     }
 
-    let confirmed = Boolean(options?.confirmed || this.preConfirmedChannels.has(channel))
-    if (policy.sensitive && !confirmed) {
+    if (policy.sensitive) {
+      let confirmed = false
       if (this.confirmHandler) {
         confirmed = await this.confirmHandler(channel, args)
       } else if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
@@ -1090,11 +975,9 @@ export class RemoteClientController {
       authorization: `Bearer ${host.token}`,
       'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION)
     }
-    if (confirmed) {
-      headers['x-calcode-confirm'] = 'confirmed'
-    }
-    if (policy.idempotent || options?.idempotencyKey) {
-      headers['x-idempotency-key'] = options?.idempotencyKey ?? this.resolveIdempotencyKey(channel, args)
+    if (policy.sensitive) headers['x-calcode-confirm'] = 'confirmed'
+    if (policy.idempotent) {
+      headers['x-idempotency-key'] = this.resolveIdempotencyKey(channel, args)
     }
 
     let response: Response
@@ -1118,7 +1001,7 @@ export class RemoteClientController {
     }
 
     const payload = (await response.json().catch(() => null)) as
-      | { ok?: boolean; result?: T; error?: string; code?: string }
+      | { ok?: boolean; result?: unknown; error?: string; code?: string }
       | null
 
     if (response.status === 401) {
@@ -1151,12 +1034,15 @@ export class RemoteClientController {
       this.notifyStateChanged()
     }
     this.lastSyncAt = Date.now()
-    return payload?.result as T
+    return payload?.result
   }
 
   private resolveSpeechCtor(): WebSpeechCtor | null {
     if (this.speechCtorOverride !== undefined) return this.speechCtorOverride
-    const win = getRuntimeWindow()
+    const win = getRuntimeWindow() as {
+      SpeechRecognition?: WebSpeechCtor
+      webkitSpeechRecognition?: WebSpeechCtor
+    } | undefined
     return win?.SpeechRecognition ?? win?.webkitSpeechRecognition ?? null
   }
 
@@ -1319,31 +1205,13 @@ export class RemoteClientController {
   }
 }
 
-export function installRemoteClientBridgeIfNeeded(): {
-  mode: RuntimeMode
-  controller: RemoteClientController | null
-} {
-  const win = getRuntimeWindow()
-  const detected = detectRendererPlatform()
-  if (win?.api && !win.__calcodeBridgeMode) {
-    return { mode: 'electron', controller: null }
-  }
-  if (win?.__calcodeRemoteController) {
-    return { mode: detected.runtimeMode, controller: win.__calcodeRemoteController }
-  }
+export function installRemoteClientBridgeIfNeeded(): RemoteClientController | null {
+  // Electron already supplies its own preload API. Reuse a previously installed mobile bridge.
+  if (window.api) return window.__calcodeRemoteController ?? null
   const controller = new RemoteClientController()
-  if (win) {
-    win.api = controller.api
-    win.__calcodeBridgeMode = detected.runtimeMode
-    win.__calcodeRemoteController = controller
-  }
+  window.api = controller.api
+  window.__calcodeRemoteController = controller
   applyThemeMode(getSavedThemeMode())
-  if (controller.getActiveHost()) {
-    void controller.connectActiveHost({ isReconnect: false })
-  }
-  return { mode: detected.runtimeMode, controller }
-}
-
-export function getRemoteClientController(): RemoteClientController | null {
-  return getRuntimeWindow()?.__calcodeRemoteController ?? null
+  if (controller.getActiveHost()) void controller.connectActiveHost()
+  return controller
 }

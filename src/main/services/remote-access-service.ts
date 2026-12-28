@@ -3,7 +3,6 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from 'node:net'
 import { hostname } from 'node:os'
 import { IPC_EVENTS, type IpcEventArgs } from '../../shared/ipc'
-import { normalizeNodePlatform } from '../../shared/platform'
 import { validateRemoteUrl } from '../../shared/remote-url'
 import {
   getRemoteChannelPolicy,
@@ -331,7 +330,10 @@ export class RemoteAccessService {
     this.invokeChannel = options.invokeChannel
     this.appVersion = options.appVersion ?? '1.0.0'
     this.hostName = options.hostName ?? hostname()
-    this.platform = options.platform ?? normalizeNodePlatform(process.platform)
+    const hostPlatforms: Partial<Record<NodeJS.Platform, string>> = {
+      darwin: 'macos', win32: 'windows', linux: 'linux', android: 'android'
+    }
+    this.platform = options.platform ?? hostPlatforms[process.platform] ?? 'web'
     this.now = options.now ?? (() => Date.now())
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis)
     this.onStatusChanged = options.onStatusChanged

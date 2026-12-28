@@ -50,7 +50,6 @@ export interface HomeActionCard {
   bucket: 'questioning' | 'error' | 'review' | 'running'
   title: string
   projectName: string
-  priority: string
   toolLabel: string
   snippet: string
   row: GanttRow | null
@@ -89,7 +88,6 @@ export function buildHomeOverview(
       bucket,
       title: item.taskTitle,
       projectName: item.projectName,
-      priority: item.priority || 'P1',
       toolLabel: item.tool === 'event' ? t('计划任务') : formatCliToolLabel(item.tool),
       snippet:
         item.analysis?.blockerSummary ||
@@ -131,7 +129,6 @@ export function buildHomeOverview(
       bucket,
       title: row.taskTitle,
       projectName: row.projectName,
-      priority: row.priority ?? 'P1',
       toolLabel: row.tool ? formatCliToolLabel(row.tool) : t('未绑定'),
       snippet,
       row,

@@ -3,7 +3,7 @@ import { ChevronRight, MessageSquare, Square } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
 import type { CalendarEventItem, GanttRow } from '../../../../shared/types'
 import { MobileMast } from './MobileMast'
-import { taskStyles, clock, toolLabel, projectLabel } from './mobile-tasks'
+import { taskStyles, clock, localDay, toolLabel, projectLabel } from './mobile-tasks'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import type { MobileHomeViewProps } from './MobileHomeView'
 import { MobileTaskSummary } from './MobileTaskSummary'
@@ -28,9 +28,7 @@ type TodayProps = Pick<
 > & { children: ReactNode }
 
 function dayRange(now: number) {
-  const date = new Date(now)
-  const start = date.setHours(0, 0, 0, 0)
-  return { start, end: date.setDate(date.getDate() + 1) }
+  return { start: localDay(now), end: localDay(now, 1) }
 }
 
 // Use a half-open local day so midnight boundaries and daylight saving transitions work.

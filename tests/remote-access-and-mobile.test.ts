@@ -8,7 +8,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IPC_EVENTS, IPC_REQUESTS } from '../src/shared/ipc'
 import { getLanguagePreference, setLanguagePreference } from '../src/shared/i18n'
 import { applyPendingOpsToEvents } from '../src/shared/calendar-cache'
-import { classifyViewport, detectRendererPlatform, getPlatformCapabilities } from '../src/shared/platform'
 import { generateQrMatrix, generateQrSvg } from '../src/shared/qr-svg'
 import { isTrustedPrivateHost, validateRemoteUrl } from '../src/shared/remote-url'
 import { getRemoteChannelPolicy, isRemoteScopeAllowed } from '../src/shared/remote-whitelist'
@@ -104,8 +103,7 @@ const layoutParallelDayEvents = mobileCalendarMod.layoutParallelDayEvents as (
 ) => Array<{ event: CalendarEventItem; col: number; colCount: number }>
 const computeCalendarFetchRange = mobileCalendarMod.computeCalendarFetchRange as (
   anchorMs: number,
-  mode: 'agenda' | 'day' | 'week' | 'month',
-  weekSpan?: 3 | 7
+  mode: 'agenda' | 'day' | '3day' | 'week' | 'month'
 ) => { startAt: number; endAt: number }
 
 const MobileAppShell = mobileAppShellMod.MobileAppShell as ComponentType<Record<string, unknown>>
@@ -473,7 +471,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       for (const locale of ['en', 'zh-CN'] as const) {
         setLanguagePreference(locale)
         const calendar = renderToStaticMarkup(createElement(MobileCalendarView, {
-          events: [], automations: [], rows: [], nowMs, isReadOnly: true
+          events: [], rows: [], nowMs, day: nowMs, isReadOnly: true
         }))
         const gantt = renderToStaticMarkup(createElement(MobileGanttView, { rows: [], nowMs }))
         for (const html of [calendar, gantt]) {
@@ -527,7 +525,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       startAt: nowMs + index * 3600_000, endAt: nowMs + index * 3600_000 + minutes * 60_000
     }))
     const html = renderToStaticMarkup(createElement(MobileCalendarView, {
-      events, automations: [], rows: [], nowMs, isReadOnly: true
+      events, rows: [], nowMs, day: nowMs, isReadOnly: true
     }))
     expect(html).toContain('aria-label="Slot 30 09:00–09:30"')
     expect(html).toContain('>Slot 30<')
@@ -939,6 +937,19 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(handlers.get('revokeAllRemoteDevices')?.()).toEqual({ ok: false, revokedCount: 0 })
   })
 
+  it('preserves the Electron preload API and installs the mobile bridge only once', () => {
+    const install = remoteClientMod.installRemoteClientBridgeIfNeeded as () => { dispose(): void } | null
+    const desktop = { api: {} }
+    vi.stubGlobal('window', desktop)
+    expect(install()).toBeNull()
+    expect(isRemoteRendererMode()).toBe(false)
+    vi.stubGlobal('window', {})
+    const controller = install()
+    expect(isRemoteRendererMode()).toBe(true)
+    expect(install()).toBe(controller)
+    controller?.dispose()
+  })
+
   it('handles broken Node localStorage stub safely and renders Onboarding, Profile, Home, Calendar, Gantt, Chat', async () => {
     // Regression: Node 25 exposes a global localStorage object without .getItem when --localstorage-file is invalid
     vi.stubGlobal('localStorage', {} as Storage)
@@ -1003,7 +1014,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     vi.stubGlobal('window', {
       innerWidth: 390,
       innerHeight: 844,
-      __calcodeBridgeMode: 'android-remote',
+      __calcodeRemoteController: controller,
       api: controller.api
     })
     const readOnlyChatHtml = renderToStaticMarkup(
@@ -1122,8 +1133,8 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
 
     const calHtml = renderToStaticMarkup(
       createElement(MobileCalendarView, {
+        day: nowMs,
         events: [],
-        automations: [],
         rows: [],
         nowMs,
         isReadOnly: false,
@@ -1165,13 +1176,6 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     const probeRes = await probeRemoteHost('http://calcode.example.com')
     expect(probeRes.ok).toBe(false)
 
-    // Platform detection & remote renderer image picker mode
-    expect(classifyViewport(390)).toBe('mobile')
-    expect(getPlatformCapabilities('android', 'android-remote').localCliAgents).toBe(false)
-    expect(detectRendererPlatform({ userAgent: 'Android', hasElectronApi: false }).runtimeMode).toBe(
-      'android-remote'
-    )
-
     expect(isRemoteRendererMode()).toBe(true)
     expect(await pickBrowserImageFiles(undefined)).toEqual([])
 
@@ -1184,7 +1188,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     })
     const receivedLinks: string[] = []
     controller.onDeepLink((u) => receivedLinks.push(u))
-    const shellHtml = renderToStaticMarkup(createElement(MobileAppShell, { controllerOverride: controller }))
+    const shellHtml = renderToStaticMarkup(createElement(MobileAppShell, { controller }))
     expect(shellHtml).toContain('data-mobile-shell')
 
     controller.dispose()

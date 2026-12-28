@@ -1,20 +1,20 @@
-import { MobilePeriodBar } from './MobilePeriodBar'
+import { clock, localDay, taskWeek, toLocalInput } from './mobile-tasks'
+import { MobilePeriodBar, type MobileTimeScale } from './MobilePeriodBar'
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
 import { Calendar as CalendarIcon, Plus } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
-import type { CalendarEventAutomation, CalendarEventItem, GanttRow } from '../../../../shared/types'
+import type { CalendarEventItem, GanttRow } from '../../../../shared/types'
 
-export type MobileCalendarMode = 'agenda' | 'day' | 'week' | 'month'
+type MobileCalendarMode = 'agenda' | MobileTimeScale
 
 export interface MobileCalendarViewProps {
   events: CalendarEventItem[]
-  automations: CalendarEventAutomation[]
   rows: GanttRow[]
   nowMs: number
   isReadOnly: boolean
-  jumpDateMs?: number | null
-  onDayChange?: (day:number)=>void
-  onSelectEvent: (event: CalendarEventItem, row: GanttRow | null, automation: CalendarEventAutomation | null) => void
+  day: number
+  onDayChange: (day: number) => void
+  onSelectEvent: (event: CalendarEventItem, row: GanttRow | null) => void
   onCreateAtSlot: (startAt: number) => void
   onRescheduleEvent: (event: CalendarEventItem, startAt: number, endAt: number) => Promise<void>
   onRangeChange?: (startAt: number, endAt: number) => void
@@ -25,26 +25,8 @@ const MIN_EVENT_HEIGHT = 26
 const DAY_MS = 86_400_000
 const PALETTE = ['#245BDB', '#0D9488', '#D97706', '#7C3AED', '#DB2777', '#2563EB', '#059669']
 
-function startOfDay(ms: number): number {
-  const d = new Date(ms)
-  d.setHours(0, 0, 0, 0)
-  return d.getTime()
-}
-
-function addDays(ms: number, days: number): number {
-  const d = new Date(ms)
-  d.setDate(d.getDate() + days)
-  return d.getTime()
-}
-
 function isSameDayMs(a: number, b: number): boolean {
-  const da = new Date(a)
-  const db = new Date(b)
-  return (
-    da.getFullYear() === db.getFullYear() &&
-    da.getMonth() === db.getMonth() &&
-    da.getDate() === db.getDate()
-  )
+  return localDay(a) === localDay(b)
 }
 
 function isMultiDayEvent(ev: CalendarEventItem): boolean {
@@ -58,11 +40,6 @@ function colorForEvent(ev: CalendarEventItem): string {
   let hash = 0
   for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) | 0
   return PALETTE[Math.abs(hash) % PALETTE.length]
-}
-
-function formatTimeHM(ms: number): string {
-  const d = new Date(ms)
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
 }
 
 function TimedEventLabel({ event, height, compact = false, showTime = true }: {
@@ -82,8 +59,8 @@ function TimedEventLabel({ event, height, compact = false, showTime = true }: {
         {showTime && height >= (compact ? 56 : 58) && (
           // Fit whole time fields on one line. On narrow cards the end time wraps out of view.
           <span className="flex flex-wrap h-4 overflow-hidden text-xs leading-4 tabular-nums whitespace-nowrap text-[var(--m-text-secondary)]">
-            <span>{formatTimeHM(event.startAt)}</span>
-            <span>–{formatTimeHM(event.endAt)}</span>
+            <span>{clock(event.startAt)}</span>
+            <span>–{clock(event.endAt)}</span>
             {!compact && event.projectName && <span className="truncate pl-1">{event.projectName}</span>}
           </span>
         )}
@@ -97,16 +74,11 @@ function formatDayHeader(ms: number): string {
   return d.toLocaleDateString(getLocale(), { month: 'short', day: 'numeric', weekday: 'short' })
 }
 
-function toDateInputValue(ms: number): string {
-  const d = new Date(ms)
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-}
-
 function getMonthGridStart(anchorMs: number): number {
   const d = new Date(anchorMs)
   const firstOfMonth = new Date(d.getFullYear(), d.getMonth(), 1)
   const startOffset = (firstOfMonth.getDay() + 6) % 7
-  return addDays(firstOfMonth.getTime(), -startOffset)
+  return localDay(firstOfMonth.getTime(), -startOffset)
 }
 
 // Keep the six-week fetch buffer, but don't render a row entirely in the next month.
@@ -115,8 +87,8 @@ export function monthGridDates(anchorMs: number): number[] {
   const start = getMonthGridStart(anchorMs)
   const nextMonth = new Date(date.getFullYear(), date.getMonth() + 1, 1).getTime()
   const days: number[] = []
-  for (let monday = start; monday < nextMonth; monday = addDays(monday, 7)) {
-    for (let offset = 0; offset < 7; offset++) days.push(addDays(monday, offset))
+  for (let monday = start; monday < nextMonth; monday = localDay(monday, 7)) {
+    for (let offset = 0; offset < 7; offset++) days.push(localDay(monday, offset))
   }
   return days
 }
@@ -126,33 +98,16 @@ export function monthGridDates(anchorMs: number): number[] {
  */
 export function computeCalendarFetchRange(
   anchorMs: number,
-  mode: MobileCalendarMode,
-  weekSpan: 3 | 7 = 7
+  mode: MobileCalendarMode
 ): { startAt: number; endAt: number } {
-  const dayStart = startOfDay(anchorMs)
-  if (mode === 'agenda') {
-    return {
-      startAt: dayStart,
-      endAt: addDays(dayStart, 14)
-    }
+  const day = localDay(anchorMs)
+  if (mode === 'agenda') return { startAt: day, endAt: localDay(day, 14) }
+  if (mode === 'day') return { startAt: localDay(day, -3), endAt: localDay(day, 4) }
+  if (mode === 'month') {
+    const startAt = getMonthGridStart(day)
+    return { startAt, endAt: localDay(startAt, 42) }
   }
-  if (mode === 'day') {
-    return {
-      startAt: addDays(dayStart, -3),
-      endAt: addDays(dayStart, 4)
-    }
-  }
-  if (mode === 'week') {
-    return {
-      startAt: addDays(dayStart, -7),
-      endAt: addDays(dayStart, weekSpan + 7)
-    }
-  }
-  const gridStart = getMonthGridStart(dayStart)
-  return {
-    startAt: gridStart,
-    endAt: addDays(gridStart, 42)
-  }
+  return { startAt: localDay(day, -7), endAt: localDay(day, mode === '3day' ? 10 : 14) }
 }
 
 export interface PositionedEvent {
@@ -189,7 +144,7 @@ export function calendarScrollTop(
  * Lay out timed events within a single day into parallel columns when intervals overlap.
  */
 export function layoutParallelDayEvents(dayStart: number, timedEvents: CalendarEventItem[]): PositionedEvent[] {
-  const dayEnd = dayStart + DAY_MS
+  const dayEnd = localDay(dayStart, 1)
   const clamped = timedEvents
     .map((event) => {
       const s = Math.max(dayStart, event.startAt)
@@ -242,46 +197,25 @@ export function layoutParallelDayEvents(dayStart: number, timedEvents: CalendarE
 
 export function MobileCalendarView({
   events,
-  automations,
   rows,
   nowMs,
   isReadOnly,
-  jumpDateMs, onDayChange,
+  day,
+  onDayChange: setAnchorMs,
   onSelectEvent,
   onCreateAtSlot,
   onRescheduleEvent,
   onRangeChange
 }: MobileCalendarViewProps) {
   const [mode, setMode] = useState<MobileCalendarMode>('day')
-  const [localAnchor,setLocalAnchor] = useState(()=> startOfDay(jumpDateMs??nowMs))
-  const anchorMs=onDayChange && jumpDateMs!=null ? startOfDay(jumpDateMs) : localAnchor
-  const setAnchorMs=(next:number|((prev:number)=>number))=>{
-    const ms=typeof next==='function'?next(anchorMs):next
-    if(onDayChange)onDayChange(ms)
-    else setLocalAnchor(ms)
-  }
-  const [weekSpan, setWeekSpan] = useState<3 | 7>(3)
-  const lastReportedRangeRef = useRef<{ startAt: number; endAt: number } | null>(null)
-  const dayTimelineScrollRef = useRef<HTMLDivElement>(null)
-  const weekTimelineScrollRef = useRef<HTMLDivElement>(null)
+  const anchorMs = localDay(day)
+  const singleDay = mode === 'day'
+  const timelineRef = useRef<HTMLDivElement>(null)
 
+  const { startAt, endAt } = computeCalendarFetchRange(anchorMs, mode)
   useEffect(() => {
-    if (!onDayChange && jumpDateMs!=null && Number.isFinite(jumpDateMs)) {
-      setLocalAnchor(startOfDay(jumpDateMs))
-      setMode('day')
-    }
-  }, [jumpDateMs,onDayChange])
-
-  useEffect(() => {
-    if (!onRangeChange) return
-    const range = computeCalendarFetchRange(anchorMs, mode, weekSpan)
-    const prev = lastReportedRangeRef.current
-    if (prev && prev.startAt === range.startAt && prev.endAt === range.endAt) {
-      return
-    }
-    lastReportedRangeRef.current = range
-    onRangeChange(range.startAt, range.endAt)
-  }, [anchorMs, mode, weekSpan, onRangeChange])
+    onRangeChange?.(startAt, endAt)
+  }, [startAt, endAt, onRangeChange])
 
   // Long-press drag reschedule state (supports both Day view and 3-Day/Week cross-day drag)
   const [dragState, setDragState] = useState<{
@@ -295,17 +229,16 @@ export function MobileCalendarView({
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null)
-  const weekGridRef = useRef<HTMLDivElement>(null)
+  const gridRef = useRef<HTMLDivElement>(null)
   const [gridWidth, setGridWidth] = useState(0)
   useEffect(() => {
-    const grid = weekGridRef.current
-    if (!grid) return
+    const grid = gridRef.current
+    if (!grid || singleDay) return
     const observer = new ResizeObserver(() => setGridWidth(grid.clientWidth))
     observer.observe(grid)
     return () => observer.disconnect()
   }, [mode])
 
-  const autoByEventId = useMemo(() => new Map(automations.map((a) => [a.eventId, a])), [automations])
   const rowByEventId = useMemo(() => {
     const map = new Map<string, GanttRow>()
     for (const r of rows) {
@@ -317,60 +250,47 @@ export function MobileCalendarView({
   }, [rows])
 
   const openEvent = (ev: CalendarEventItem) => {
-    onSelectEvent(ev, rowByEventId.get(ev.eventId) ?? null, autoByEventId.get(ev.eventId) ?? null)
+    onSelectEvent(ev, rowByEventId.get(ev.eventId) ?? null)
   }
 
   const shiftPeriod = (dir: -1 | 1) => {
-    if (mode === 'day' || mode === 'agenda') {
-      setAnchorMs((prev) => addDays(prev, dir))
-    } else if (mode === 'week') {
-      setAnchorMs((prev) => addDays(prev, dir * weekSpan))
-    } else {
-      const d = new Date(anchorMs)
-      d.setMonth(d.getMonth() + dir, 1)
-      setAnchorMs(startOfDay(d.getTime()))
+    if (mode === 'month') {
+      const date = new Date(anchorMs)
+      setAnchorMs(date.setMonth(date.getMonth() + dir, 1))
+      return
     }
+    const step = mode === 'week' ? 7 : mode === '3day' ? 3 : 1
+    setAnchorMs(localDay(anchorMs, dir * step))
   }
 
-  // 7-day strip centered around anchor for Day mode
-  const dayStrip = useMemo(() => {
-    const d = new Date(anchorMs)
-    const offsetToMon = (d.getDay() + 6) % 7
-    const monday = addDays(anchorMs, -offsetToMon)
-    return Array.from({ length: 7 }, (_, i) => addDays(monday, i))
-  }, [anchorMs])
-
-  const weekDays = useMemo(() => {
-    if (weekSpan === 3) {
-      return [anchorMs, addDays(anchorMs, 1), addDays(anchorMs, 2)]
-    }
-    return dayStrip
-  }, [anchorMs, weekSpan, dayStrip])
+  const dayStrip = useMemo(() => taskWeek(anchorMs), [anchorMs])
 
   // Events for a specific day
   const eventsOnDay = (dayStart: number) => {
-    const dayEnd = dayStart + DAY_MS
+    const dayEnd = localDay(dayStart, 1)
     return events.filter((ev) => ev.startAt < dayEnd && ev.endAt > dayStart)
   }
 
   // Agenda grouped by upcoming 14 days from anchor
   const agendaGroups = useMemo(() => {
+    if (mode !== 'agenda') return []
     const rangeStart = anchorMs
-    const rangeEnd = addDays(anchorMs, 14)
+    const rangeEnd = localDay(anchorMs, 14)
     const relevant = events
       .filter((ev) => ev.endAt > rangeStart && ev.startAt < rangeEnd)
       .sort((a, b) => a.startAt - b.startAt)
     const groups = new Map<number, CalendarEventItem[]>()
     for (const ev of relevant) {
-      const dayKey = startOfDay(Math.max(ev.startAt, rangeStart))
+      const dayKey = localDay(Math.max(ev.startAt, rangeStart))
       const list = groups.get(dayKey) ?? []
       list.push(ev)
       groups.set(dayKey, list)
     }
     return Array.from(groups.entries()).sort((a, b) => a[0] - b[0])
-  }, [events, anchorMs])
+  }, [events, anchorMs, mode])
 
   const monthCells = useMemo(() => {
+    if (mode !== 'month') return []
     const d = new Date(anchorMs)
     return monthGridDates(anchorMs).map((cellMs) => {
       const cellDate = new Date(cellMs)
@@ -378,36 +298,47 @@ export function MobileCalendarView({
         ms: cellMs,
         dayNum: cellDate.getDate(),
         inMonth: cellDate.getMonth() === d.getMonth(),
-        events: eventsOnDay(cellMs)
+        events: eventsOnDay(cellMs).sort((a, b) => a.startAt - b.startAt)
       }
     })
-  }, [anchorMs, events])
+  }, [anchorMs, events, mode])
 
   const nowMinutes = useMemo(() => {
     const d = new Date(nowMs)
     return d.getHours() * 60 + d.getMinutes()
   }, [nowMs])
-  const timelineDays = useMemo(() => {
-    const days = mode === 'week' ? weekDays : [anchorMs]
-    return days.map(ms => {
-      const timed = eventsOnDay(ms).filter(ev => !isMultiDayEvent(ev))
+  const { timelineDays, allDayEvents } = useMemo(() => {
+    const days = mode === 'week' ? dayStrip
+      : mode === '3day' ? [anchorMs, localDay(anchorMs, 1), localDay(anchorMs, 2)]
+      : mode === 'day' ? [anchorMs] : []
+    // A multi-day block appears only once, even when it spans several visible columns.
+    const allDay = new Map<string, CalendarEventItem>()
+    const timelineDays = days.map(ms => {
+      const timed: CalendarEventItem[] = []
+      for (const event of eventsOnDay(ms)) {
+        if (isMultiDayEvent(event)) allDay.set(event.eventId, event)
+        else timed.push(event)
+      }
       return { ms, positioned: layoutParallelDayEvents(ms, timed) }
     })
-  }, [mode, anchorMs, weekDays, events])
+    const allDayEvents = [...allDay.values()]
+    if (mode === 'day') allDayEvents.sort((a, b) => a.startAt - b.startAt)
+    return { timelineDays, allDayEvents }
+  }, [mode, anchorMs, dayStrip, events])
 
   const focusTimeline = () => {
-    const el = mode === 'day' ? dayTimelineScrollRef.current : weekTimelineScrollRef.current
+    const el = timelineRef.current
     if (!el) return
     const includesToday = timelineDays.some(day => isSameDayMs(day.ms, nowMs))
     el.scrollTop = calendarScrollTop(el.clientHeight, includesToday ? nowMinutes : null, timelineDays.flatMap(day => day.positioned))
   }
   // Refreshes and the clock tick must not interrupt manual scrolling.
   const focusOnNavigation = useEffectEvent(focusTimeline)
-  useEffect(() => { focusOnNavigation() }, [mode, anchorMs, weekSpan])
+  useEffect(() => { focusOnNavigation() }, [mode, anchorMs])
 
   const goToday = () => {
     if (isSameDayMs(anchorMs, nowMs)) focusTimeline()
-    else setAnchorMs(startOfDay(nowMs))
+    else setAnchorMs(localDay(nowMs))
   }
 
   // Native non-passive touchmove guard while dragging to prevent WebView scroll interference
@@ -416,14 +347,9 @@ export function MobileCalendarView({
     const blockScroll = (ev: TouchEvent) => {
       ev.preventDefault()
     }
-    const dayEl = dayTimelineScrollRef.current
-    const weekEl = weekTimelineScrollRef.current
-    dayEl?.addEventListener('touchmove', blockScroll, { passive: false })
-    weekEl?.addEventListener('touchmove', blockScroll, { passive: false })
-    return () => {
-      dayEl?.removeEventListener('touchmove', blockScroll)
-      weekEl?.removeEventListener('touchmove', blockScroll)
-    }
+    const el = timelineRef.current
+    el?.addEventListener('touchmove', blockScroll, { passive: false })
+    return () => el?.removeEventListener('touchmove', blockScroll)
   }, [dragState !== null])
 
   // Long-press touch handlers for Day & 3-Day/Week rescheduling
@@ -434,14 +360,14 @@ export function MobileCalendarView({
     }
   }
 
-  const handleEventTouchStart = (ev: CalendarEventItem, e: ReactTouchEvent, allowCrossDay = false) => {
+  const handleEventTouchStart = (ev: CalendarEventItem, e: ReactTouchEvent) => {
     if (isReadOnly || ev.isReadOnly || ev.allDay) return
     const touch = e.touches[0]
     if (!touch) return
     touchStartRef.current = { x: touch.clientX, y: touch.clientY }
     const colWidthPx =
-      allowCrossDay && weekGridRef.current
-        ? Math.max(40, weekGridRef.current.clientWidth / Math.max(1, weekDays.length))
+      !singleDay && gridRef.current
+        ? Math.max(40, gridRef.current.clientWidth / timelineDays.length)
         : 0
     cancelLongPress()
     longPressTimerRef.current = setTimeout(() => {
@@ -515,29 +441,21 @@ export function MobileCalendarView({
     }
   }
 
-  const dayEvents = eventsOnDay(anchorMs).sort((a, b) => a.startAt - b.startAt)
-  const dayAllDay = dayEvents.filter(isMultiDayEvent)
+  const dayEvents = monthCells.find(cell => cell.ms === anchorMs)?.events ?? []
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden" data-mobile-calendar="">
       <MobilePeriodBar kind="calendar" anchorMs={anchorMs} onShift={shiftPeriod} onToday={goToday}
-        date={toDateInputValue(anchorMs)}
+        date={toLocalInput(anchorMs).slice(0, 10)}
         onDateChange={date => {
           const parsed = new Date(date + 'T00:00:00').getTime()
-          if (Number.isFinite(parsed)) setAnchorMs(startOfDay(parsed))
+          if (Number.isFinite(parsed)) setAnchorMs(localDay(parsed))
         }}
-        view={mode === 'week' && weekSpan === 3 ? '3day' : mode}
-        onViewChange={view => {
-          if (view === '3day' || view === 'week') {
-            setWeekSpan(view === '3day' ? 3 : 7)
-            setMode('week')
-          } else {
-            setMode(view)
-          }
-        }}
+        view={mode}
+        onViewChange={setMode}
       />
 
-      {/* MODE 1: AGENDA VIEW */}
+      {/* Agenda */}
       {mode === 'agenda' && (
         <div className="flex-1 min-h-0 mobile-scroll-y px-3 py-1.5 space-y-2">
           {agendaGroups.length === 0 ? (
@@ -600,8 +518,8 @@ export function MobileCalendarView({
                               {ev.allDay
                                 ? t('全天')
                                 : multi
-                                  ? `${t('跨天')} · ${formatTimeHM(ev.startAt)}`
-                                  : `${formatTimeHM(ev.startAt)} - ${formatTimeHM(ev.endAt)}`}
+                                  ? `${t('跨天')} · ${clock(ev.startAt)}`
+                                  : `${clock(ev.startAt)} - ${clock(ev.endAt)}`}
                             </span>
                             {ev.projectName && <span className="truncate">· {ev.projectName}</span>}
                           </div>
@@ -616,56 +534,106 @@ export function MobileCalendarView({
         </div>
       )}
 
-      {/* MODE 2: DAY VIEW (7-day strip + All-day bar + 24h parallel grid + long-press drag reschedule) */}
-      {mode === 'day' && (
+      {timelineDays.length > 0 && (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          {/* Horizontal 7-day strip */}
-          <div
-            className="grid grid-cols-7 px-2 py-1 gap-1 shrink-0"
-            style={{
-              backgroundColor: 'var(--m-surface)',
-              borderBottom: '1px solid var(--m-border)'
-            }}
-          >
-            {dayStrip.map((dMs) => {
-              const d = new Date(dMs)
-              const selected = isSameDayMs(dMs, anchorMs)
-              const today = isSameDayMs(dMs, nowMs)
-              const hasEvents = eventsOnDay(dMs).length > 0
-              return (
-                <button
-                  key={dMs}
-                  type="button"
-                  onClick={() => setAnchorMs(dMs)}
-                  aria-pressed={selected}
-                  className="h-11 rounded-xl flex flex-col items-center justify-center cursor-pointer touch-manipulation"
-                  style={
-                    selected
-                      ? { backgroundColor: 'var(--m-solid)', color: '#FFFFFF' }
-                      : { color: today ? 'var(--m-primary)' : 'var(--m-text-primary)' }
-                  }
-                >
-                  <span className="text-xs">
-                    {d.toLocaleDateString(getLocale(), { weekday: 'narrow' })}
-                  </span>
-                  <span className="text-mobile-body font-bold leading-tight">{d.getDate()}</span>
-                  <span
-                    className="w-1.5 h-1.5 rounded-full"
-                    style={{
-                      backgroundColor: hasEvents
-                        ? selected
-                          ? '#FFFFFF'
-                          : 'var(--m-primary)'
-                        : 'transparent'
+          {singleDay ? (
+            <div
+              className="grid grid-cols-7 px-2 py-1 gap-1 shrink-0"
+              style={{
+                backgroundColor: 'var(--m-surface)',
+                borderBottom: '1px solid var(--m-border)'
+              }}
+            >
+              {dayStrip.map((dMs) => {
+                const d = new Date(dMs)
+                const selected = isSameDayMs(dMs, anchorMs)
+                const today = isSameDayMs(dMs, nowMs)
+                const hasEvents = eventsOnDay(dMs).length > 0
+                return (
+                  <button
+                    key={dMs}
+                    type="button"
+                    onClick={() => setAnchorMs(dMs)}
+                    aria-pressed={selected}
+                    className="h-11 rounded-xl flex flex-col items-center justify-center cursor-pointer touch-manipulation"
+                    style={
+                      selected
+                        ? { backgroundColor: 'var(--m-solid)', color: '#FFFFFF' }
+                        : { color: today ? 'var(--m-primary)' : 'var(--m-text-primary)' }
+                    }
+                  >
+                    <span className="text-xs">
+                      {d.toLocaleDateString(getLocale(), { weekday: 'narrow' })}
+                    </span>
+                    <span className="text-mobile-body font-bold leading-tight">{d.getDate()}</span>
+                    <span
+                      className="w-1.5 h-1.5 rounded-full"
+                      style={{
+                        backgroundColor: hasEvents
+                          ? selected
+                            ? '#FFFFFF'
+                            : 'var(--m-primary)'
+                          : 'transparent'
+                      }}
+                    />
+                  </button>
+                )
+              })}
+            </div>
+          ) : (
+            <div
+              className="flex items-center shrink-0 pr-1 py-0.5"
+              style={{
+                backgroundColor: 'var(--m-surface)',
+                borderBottom: '1px solid var(--m-border)'
+              }}
+            >
+              <div
+                className="w-12 shrink-0 text-center text-xs font-medium select-none"
+                style={{ color: 'var(--m-text-muted)' }}
+              >
+                {(() => {
+                  const offsetH = -Math.round(new Date().getTimezoneOffset() / 60)
+                  return `GMT${offsetH >= 0 ? '+' : ''}${offsetH}`
+                })()}
+              </div>
+              {timelineDays.map(({ ms: dMs, positioned }) => {
+                const d = new Date(dMs)
+                const today = isSameDayMs(dMs, nowMs)
+                return (
+                  <button
+                    key={dMs}
+                    type="button"
+                    onClick={() => {
+                      setAnchorMs(dMs)
+                      setMode('day')
                     }}
-                  />
-                </button>
-              )
-            })}
-          </div>
+                    className="flex-1 min-w-0 h-11 text-center rounded-xl cursor-pointer touch-manipulation"
+                  >
+                    <div
+                      className="text-xs font-medium"
+                      style={{ color: today ? 'var(--m-primary)' : 'var(--m-text-secondary)' }}
+                    >
+                      {d.toLocaleDateString(getLocale(), { weekday: 'short' })}
+                    </div>
+                    <div
+                      className="flex items-center justify-center gap-0.5 text-[18px] font-bold leading-tight tabular-nums"
+                      style={{ color: today ? 'var(--m-primary)' : 'var(--m-text-primary)' }}
+                    >
+                      {d.getDate()}
+                      {positioned.length > 0 && (
+                        <span className="rounded-md px-1 text-xs font-semibold text-[var(--m-on-primary-container)] bg-[var(--m-primary-container)]">
+                          {mode === '3day' ? t('{0} 项', positioned.length) : positioned.length}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
 
-          {/* All-day / Multi-day Banner */}
-          {dayAllDay.length > 0 && (
+          {allDayEvents.length > 0 && (
             <div
               className="px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto mobile-scroll-x shrink-0"
               style={{
@@ -676,7 +644,7 @@ export function MobileCalendarView({
               <span className="text-xs font-medium shrink-0" style={{ color: 'var(--m-text-muted)' }}>
                 {t('全天/跨天')}
               </span>
-              {dayAllDay.map((ev) => (
+              {allDayEvents.map((ev) => (
                 <button
                   key={ev.eventId}
                   type="button"
@@ -698,223 +666,20 @@ export function MobileCalendarView({
                 color: '#FFFFFF'
               }}
             >
-              {t(
-                '拖动改期：{0} → {1}',
-                dragState.event.title,
-                formatTimeHM(dragState.event.startAt + dragState.deltaMinutes * 60_000)
-              )}
-            </div>
-          )}
-
-          {/* 24h Vertical Timeline */}
-          <div
-            ref={dayTimelineScrollRef}
-            onTouchStart={handleTimelineSwipeStart}
-            onTouchEnd={handleTimelineSwipeEnd}
-            className="flex-1 min-h-0 mobile-scroll-y relative"
-            style={{ touchAction: dragState ? 'none' : 'pan-y' }}
-          >
-            <div className="relative" style={{ height: `${24 * HOUR_HEIGHT}px` }}>
-              {Array.from({ length: 24 }, (_, hour) => (
-                <div
-                  key={hour}
-                  onClick={() => {
-                    if (!isReadOnly) onCreateAtSlot(anchorMs + hour * 3600_000)
-                  }}
-                  className="absolute left-0 right-0 flex items-start cursor-pointer"
-                  style={{
-                    top: `${hour * HOUR_HEIGHT}px`,
-                    height: `${HOUR_HEIGHT}px`,
-                    borderTop: '1px solid var(--m-border)'
-                  }}
-                >
-                  <span
-                    className="w-12 pr-2 pt-0.5 text-right text-xs tabular-nums shrink-0 select-none"
-                    style={{ color: 'var(--m-text-muted)' }}
-                  >
-                    {`${String(hour).padStart(2, '0')}:00`}
-                  </span>
-                  <div className="flex-1 h-full" />
-                </div>
-              ))}
-
-              {/* Current Time Red Line */}
-              {isSameDayMs(anchorMs, nowMs) && (
-                <div
-                  className="absolute left-12 right-0 -mt-[5px] z-[5] pointer-events-none flex items-center"
-                  style={{ top: `${(nowMinutes / 60) * HOUR_HEIGHT}px` }}
-                >
-                  <div className="w-2.5 h-2.5 -ml-1.5 rounded-full bg-[#EF4444]" />
-                  <div className="flex-1 h-[2px] bg-[#EF4444]" />
-                </div>
-              )}
-
-              {/* Parallel Positioned Events */}
-              <div className="absolute top-0 bottom-0 left-12 right-2">
-                {timelineDays[0].positioned.map(({ event, topPx, heightPx, col, colCount }) => {
-                  const isDragging = dragState?.event.eventId === event.eventId
-                  const dragOffsetPx = isDragging
-                    ? (dragState.deltaMinutes / 60) * HOUR_HEIGHT
-                    : 0
-                  const color = colorForEvent(event)
-                  const widthPct = 100 / colCount
-                  const leftPct = col * widthPct
-
-                  return (
-                    <button
-                      key={event.eventId}
-                      type="button"
-                      aria-label={`${event.title} ${formatTimeHM(event.startAt)}–${formatTimeHM(event.endAt)}`}
-                      onClick={() => {
-                        if (!dragState) openEvent(event)
-                      }}
-                      onTouchStart={(e) => handleEventTouchStart(event, e)}
-                      onTouchMove={handleEventTouchMove}
-                      onTouchEnd={() => void handleEventTouchEnd()}
-                      onTouchCancel={() => {
-                        cancelLongPress()
-                        setDragState(null)
-                      }}
-                      className="absolute rounded-xl px-1.5 py-[3px] text-left flex flex-col justify-start overflow-clip cursor-pointer select-none shadow-xs"
-                      style={{
-                        top: `${topPx + dragOffsetPx}px`,
-                        height: `${heightPx}px`,
-                        left: `calc(${leftPct}% + 2px)`,
-                        width: `calc(${widthPct}% - 4px)`,
-                        backgroundColor: 'var(--m-surface)',
-                        borderLeft: `3px solid ${color}`,
-                        color: 'var(--m-text-primary)',
-                        zIndex: isDragging ? 30 : 10,
-                        opacity: isDragging ? 0.92 : 1,
-                        transform: isDragging ? 'scale(1.02)' : undefined
-                      }}
-                    >
-                      <TimedEventLabel event={event} height={heightPx} />
-                    </button>
-                  )
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* MODE 3: WEEK / 3-DAY VIEW */}
-      {mode === 'week' && (
-        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-          {/* Day Column Headers (Feishu-style GMT offset + clean weekday/date columns) */}
-          <div
-            className="flex items-center shrink-0 pr-1 py-0.5"
-            style={{
-              backgroundColor: 'var(--m-surface)',
-              borderBottom: '1px solid var(--m-border)'
-            }}
-          >
-            <div
-              className="w-12 shrink-0 text-center text-xs font-medium select-none"
-              style={{ color: 'var(--m-text-muted)' }}
-            >
-              {(() => {
-                const offsetH = -Math.round(new Date().getTimezoneOffset() / 60)
-                return `GMT${offsetH >= 0 ? '+' : ''}${offsetH}`
-              })()}
-            </div>
-            {timelineDays.map(({ ms: dMs, positioned }) => {
-              const d = new Date(dMs)
-              const today = isSameDayMs(dMs, nowMs)
-              return (
-                <button
-                  key={dMs}
-                  type="button"
-                  onClick={() => {
-                    setAnchorMs(dMs)
-                    setMode('day')
-                  }}
-                  className="flex-1 min-w-0 h-11 text-center rounded-xl cursor-pointer touch-manipulation"
-                >
-                  <div
-                    className="text-xs font-medium"
-                    style={{ color: today ? 'var(--m-primary)' : 'var(--m-text-secondary)' }}
-                  >
-                    {d.toLocaleDateString(getLocale(), { weekday: 'short' })}
-                  </div>
-                  <div
-                    className="flex items-center justify-center gap-0.5 text-[18px] font-bold leading-tight tabular-nums"
-                    style={{ color: today ? 'var(--m-primary)' : 'var(--m-text-primary)' }}
-                  >
-                    {d.getDate()}
-                    {positioned.length > 0 && (
-                      <span className="rounded-md px-1 text-xs font-semibold text-[var(--m-on-primary-container)] bg-[var(--m-primary-container)]">
-                        {weekSpan === 3 ? t('{0} 项', positioned.length) : positioned.length}
-                      </span>
-                    )}
-                  </div>
-                </button>
-              )
-            })}
-          </div>
-
-          {/* Week All-Day / Multi-Day Strip */}
-          {(() => {
-            const seen = new Set<string>()
-            const weekAllDay: CalendarEventItem[] = []
-            for (const dMs of weekDays) {
-              for (const ev of eventsOnDay(dMs)) {
-                if (isMultiDayEvent(ev) && !seen.has(ev.eventId)) {
-                  seen.add(ev.eventId)
-                  weekAllDay.push(ev)
-                }
-              }
-            }
-            if (weekAllDay.length === 0) return null
-            return (
-              <div
-                className="px-3 py-1.5 flex items-center gap-1.5 overflow-x-auto mobile-scroll-x shrink-0"
-                style={{
-                  backgroundColor: 'var(--m-surface-elevated)',
-                  borderBottom: '1px solid var(--m-border)'
-                }}
-              >
-                <span className="text-xs font-medium shrink-0" style={{ color: 'var(--m-text-muted)' }}>
-                  {t('全天/跨天')}
-                </span>
-                {weekAllDay.map((ev) => (
-                  <button
-                    key={ev.eventId}
-                    type="button"
-                    onClick={() => openEvent(ev)}
-                    className="mobile-all-day shrink-0 px-2.5 py-1 rounded-lg text-mobile-meta font-medium text-white cursor-pointer touch-manipulation"
-                    style={{ backgroundColor: colorForEvent(ev) }}
-                  >
-                    {ev.title}
-                  </button>
-                ))}
-              </div>
-            )
-          })()}
-
-          {dragState && (
-            <div
-              className="px-3 py-1.5 text-mobile-meta font-semibold text-center shrink-0"
-              style={{
-                backgroundColor: 'var(--m-solid)',
-                color: '#FFFFFF'
-              }}
-            >
               {(() => {
                 const nextMs = dragState.event.startAt + dragState.deltaDays * DAY_MS + dragState.deltaMinutes * 60_000
                 const d = new Date(nextMs)
                 return t(
                   '拖动改期：{0} → {1}',
                   dragState.event.title,
-                  `${d.getMonth() + 1}/${d.getDate()} ${formatTimeHM(nextMs)}`
+                  singleDay ? clock(nextMs) : `${d.getMonth() + 1}/${d.getDate()} ${clock(nextMs)}`
                 )
               })()}
             </div>
           )}
 
           <div
-            ref={weekTimelineScrollRef}
+            ref={timelineRef}
             onTouchStart={handleTimelineSwipeStart}
             onTouchEnd={handleTimelineSwipeEnd}
             className="flex-1 min-h-0 mobile-scroll-y relative"
@@ -926,19 +691,22 @@ export function MobileCalendarView({
                 {Array.from({ length: 24 }, (_, hour) => (
                   <div
                     key={hour}
-                    className="absolute right-2 text-xs tabular-nums select-none"
-                    style={{ top: `${hour * HOUR_HEIGHT - 6}px`, color: 'var(--m-text-muted)' }}
+                    onClick={() => {
+                      if (singleDay && !isReadOnly) onCreateAtSlot(anchorMs + hour * 3600_000)
+                    }}
+                    className="absolute w-full pr-2 text-right text-xs tabular-nums select-none"
+                    style={{ top: `${hour * HOUR_HEIGHT + (singleDay ? 3 : -6)}px`, color: 'var(--m-text-muted)' }}
                   >
-                    {hour > 0 ? `${String(hour).padStart(2, '0')}:00` : ''}
+                    {singleDay || hour > 0 ? `${String(hour).padStart(2, '0')}:00` : ''}
                   </div>
                 ))}
               </div>
 
               {/* Columns */}
               <div
-                ref={weekGridRef}
-                className="flex-1 grid relative"
-                style={{ gridTemplateColumns: `repeat(${weekDays.length}, minmax(0, 1fr))` }}
+                ref={gridRef}
+                className={singleDay ? 'flex-1 grid relative mr-2' : 'flex-1 grid relative'}
+                style={{ gridTemplateColumns: `repeat(${timelineDays.length}, minmax(0, 1fr))` }}
               >
                 {timelineDays.map(({ ms: dMs, positioned }) => {
                   const today = isSameDayMs(dMs, nowMs)
@@ -946,7 +714,7 @@ export function MobileCalendarView({
                     <div
                       key={dMs}
                       className="relative"
-                      style={{ borderLeft: '1px solid var(--m-border)' }}
+                      style={{ borderLeft: singleDay ? undefined : '1px solid var(--m-border)' }}
                     >
                       {Array.from({ length: 24 }, (_, hour) => (
                         <div
@@ -976,17 +744,19 @@ export function MobileCalendarView({
                         const dragOffsetX = isDragging ? dragState.deltaDays * dragState.colWidthPx : 0
                         const color = colorForEvent(event)
                         const widthPct = 100 / colCount
-                        const laneWidth = gridWidth / weekSpan / colCount
-                        const narrow = laneWidth < 44
+                        const laneWidth = gridWidth / timelineDays.length / colCount
+                        const narrow = !singleDay && laneWidth < 44
+                        const gap = singleDay ? 4 : 3
+                        const height = singleDay ? heightPx : Math.max(24, heightPx - 2)
                         return (
                           <button
                             key={event.eventId}
                             type="button"
-                            aria-label={`${event.title} ${formatTimeHM(event.startAt)}–${formatTimeHM(event.endAt)}`}
+                            aria-label={`${event.title} ${clock(event.startAt)}–${clock(event.endAt)}`}
                             onClick={() => {
                               if (!dragState) openEvent(event)
                             }}
-                            onTouchStart={(e) => handleEventTouchStart(event, e, true)}
+                            onTouchStart={(e) => handleEventTouchStart(event, e)}
                             onTouchMove={handleEventTouchMove}
                             onTouchEnd={() => void handleEventTouchEnd()}
                             onTouchCancel={() => {
@@ -994,13 +764,13 @@ export function MobileCalendarView({
                               setDragState(null)
                             }}
                             className={`absolute py-[3px] text-left flex flex-col overflow-clip cursor-pointer select-none ${
-                              narrow ? 'rounded items-center' : 'rounded-lg px-1 shadow-2xs'
+                              singleDay ? 'rounded-xl px-1.5 shadow-xs' : narrow ? 'rounded items-center' : 'rounded-lg px-1 shadow-2xs'
                             }`}
                             style={{
-                              top: `${topPx + 1}px`,
-                              height: `${Math.max(24, heightPx - 2)}px`,
-                              left: `calc(${col * widthPct}% + 1.5px)`,
-                              width: `calc(${widthPct}% - 3px)`,
+                              top: singleDay ? topPx : topPx + 1,
+                              height,
+                              left: `calc(${col * widthPct}% + ${gap / 2}px)`,
+                              width: `calc(${widthPct}% - ${gap}px)`,
                               backgroundColor: 'var(--m-surface)',
                               borderLeft: `3px solid ${color}`,
                               color: 'var(--m-text-primary)',
@@ -1016,12 +786,12 @@ export function MobileCalendarView({
                                 <span className="absolute inset-0 opacity-20" style={{ backgroundColor: color }} />
                                 {laneWidth >= 23 && heightPx >= 48 && (
                                   <span className="sticky top-1 text-xs font-semibold tabular-nums [writing-mode:vertical-rl]">
-                                    {formatTimeHM(event.startAt)}
+                                    {clock(event.startAt)}
                                   </span>
                                 )}
                               </>
                             ) : (
-                              <TimedEventLabel event={event} height={heightPx - 2} compact showTime={laneWidth >= 58} />
+                              <TimedEventLabel event={event} height={height} compact={!singleDay} showTime={singleDay || laneWidth >= 58} />
                             )}
                           </button>
                         )
@@ -1035,7 +805,7 @@ export function MobileCalendarView({
         </div>
       )}
 
-      {/* MODE 4: MONTH SPLIT VIEW (Top 7-col grid with density dots + Bottom Selected Day Agenda) */}
+      {/* Month grid and selected day agenda */}
       {mode === 'month' && (
         <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
           <div
@@ -1140,7 +910,7 @@ export function MobileCalendarView({
                     <div className="min-w-0 flex-1">
                       <div className="text-base font-semibold truncate">{ev.title}</div>
                       <div className="text-mobile-meta truncate" style={{ color: 'var(--m-text-secondary)' }}>
-                        {ev.allDay ? t('全天') : `${formatTimeHM(ev.startAt)} - ${formatTimeHM(ev.endAt)}`}
+                        {ev.allDay ? t('全天') : `${clock(ev.startAt)} - ${clock(ev.endAt)}`}
                         {ev.projectName ? ` · ${ev.projectName}` : ''}
                       </div>
                     </div>

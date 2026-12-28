@@ -1,3 +1,4 @@
+import { toLocalInput } from './mobile-tasks'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronDown, Loader2, Mic, MicOff } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
@@ -14,7 +15,6 @@ import { MobileBottomSheet } from './MobileBottomSheet'
 export interface MobileQuickCreateSheetProps {
   isOpen: boolean
   initialStartAt?: number | null
-  initialDurationMin?: number
   projects: ProjectRecord[]
   tags: TagRecord[]
   agentOptions: AgentLaunchOption[]
@@ -23,16 +23,9 @@ export interface MobileQuickCreateSheetProps {
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
 
-function toDatetimeLocalValue(ms: number): string {
-  const d = new Date(ms)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
-
 export function MobileQuickCreateSheet({
   isOpen,
   initialStartAt,
-  initialDurationMin = 60,
   projects,
   tags,
   agentOptions,
@@ -48,8 +41,8 @@ export function MobileQuickCreateSheet({
   const [agentTool, setAgentTool] = useState<AgentLauncherTool | ''>('')
   const [agentModel, setAgentModel] = useState('')
   const [launchMode, setLaunchMode] = useState<CalendarLaunchMode | 'backlog'>('immediate')
-  const [startAtStr, setStartAtStr] = useState(() => toDatetimeLocalValue(Date.now() + 5 * 60_000))
-  const [durationMin, setDurationMin] = useState(initialDurationMin)
+  const [startAtStr, setStartAtStr] = useState(() => toLocalInput(Date.now() + 5 * 60_000))
+  const [durationMin, setDurationMin] = useState(60)
   const [createWorktree, setCreateWorktree] = useState(true)
   const [submitting, setSubmitting] = useState(false)
   const [recording, setRecording] = useState(false)
@@ -69,12 +62,12 @@ export function MobileQuickCreateSheet({
     submitGuardRef.current = false
     if (initialStartAt && Number.isFinite(initialStartAt)) {
       setLaunchMode('scheduled')
-      setStartAtStr(toDatetimeLocalValue(initialStartAt))
+      setStartAtStr(toLocalInput(initialStartAt))
     } else {
       setLaunchMode('immediate')
-      setStartAtStr(toDatetimeLocalValue(Date.now() + 5 * 60_000))
+      setStartAtStr(toLocalInput(Date.now() + 5 * 60_000))
     }
-    setDurationMin(initialDurationMin)
+    setDurationMin(60)
     const defaultAgent = agentOptions.find((a) => a.enabled && a.detected) ?? agentOptions[0]
     if (defaultAgent) {
       setAgentTool(defaultAgent.tool)
@@ -83,7 +76,7 @@ export function MobileQuickCreateSheet({
       setAgentTool('')
       setAgentModel('')
     }
-  }, [isOpen, initialStartAt, initialDurationMin, agentOptions])
+  }, [isOpen, initialStartAt, agentOptions])
 
   useEffect(() => {
     if (!isOpen) return
@@ -310,7 +303,7 @@ export function MobileQuickCreateSheet({
                 <label className="form-field">
                   {t('预计时长')}
                   <select value={durationMin} onChange={(e) => setDurationMin(Number(e.target.value))}>
-                    {[...new Set([30, 60, 120, initialDurationMin])].map((min) => (
+                    {[30, 60, 120].map((min) => (
                       <option key={min} value={min}>
                         {min % 60 === 0 ? min / 60 + ' h' : min + ' min'}
                       </option>

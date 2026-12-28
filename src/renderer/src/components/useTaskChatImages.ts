@@ -11,7 +11,7 @@ import { isImageFileCandidate, MAX_STAGED_IMAGES } from './TaskChatComposer'
 const MAX_CLIENT_IMAGE_BYTES = 10 * 1024 * 1024
 
 export function isRemoteRendererMode(): boolean {
-  return typeof window !== 'undefined' && Boolean(window.__calcodeBridgeMode)
+  return typeof window !== 'undefined' && Boolean(window.__calcodeRemoteController)
 }
 
 export function pickBrowserImageFiles(doc?: Document): Promise<File[]> {

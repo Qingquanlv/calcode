@@ -1,9 +1,8 @@
 import { IPC_EVENTS, IPC_REQUESTS, type IpcRequest } from './ipc'
 import type { RemotePermissionScope } from './types/remote'
 
-export interface RemoteChannelPolicy {
+interface RemoteChannelPolicy {
   method: IpcRequest
-  channel: string
   scope: RemotePermissionScope
   sensitive?: boolean
   idempotent?: boolean
@@ -19,12 +18,7 @@ export interface RemoteChannelPolicy {
  * - Sensitive mutations require an explicit `X-CalCode-Confirm: confirmed` header.
  * - Non-idempotent creation/message mutations support `X-Idempotency-Key` deduplication.
  */
-const REMOTE_WHITELIST_ENTRIES: ReadonlyArray<{
-  method: IpcRequest
-  scope: RemotePermissionScope
-  sensitive?: boolean
-  idempotent?: boolean
-}> = [
+const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   // Read-only business data
   { method: 'language', scope: 'read' },
   { method: 'listGanttPlans', scope: 'read' },
@@ -99,20 +93,11 @@ const REMOTE_WHITELIST_ENTRIES: ReadonlyArray<{
   { method: 'setTriagePriority', scope: 'operate' }
 ]
 
-export const REMOTE_RPC_WHITELIST: ReadonlyMap<string, RemoteChannelPolicy> = new Map(
-  REMOTE_WHITELIST_ENTRIES.map((entry) => {
-    const channel = IPC_REQUESTS[entry.method]
-    return [
-      channel,
-      {
-        method: entry.method,
-        channel,
-        scope: entry.scope,
-        sensitive: Boolean(entry.sensitive),
-        idempotent: Boolean(entry.idempotent)
-      }
-    ]
-  })
+const REMOTE_RPC_WHITELIST = new Map<string, RemoteChannelPolicy>(
+  REMOTE_WHITELIST_ENTRIES.map(entry => [
+    IPC_REQUESTS[entry.method],
+    { sensitive: false, idempotent: false, ...entry }
+  ])
 )
 
 export const REMOTE_SSE_EVENT_CHANNELS: ReadonlySet<string> = new Set([
