@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionChatStreamEvent } from '../src/shared/types'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { ChatAttachmentStore } from '../src/main/services/chat-attachment-store'
-import { DetachedCliRunner } from '../src/main/services/detached-cli-runner'
+import { DetachedCliRunner, type DetachedRunMeta } from '../src/main/services/detached-cli-runner'
 import { WorkTaskService } from '../src/main/services/work-task-service'
 import {
   isAntigravityDesktopOnlySession,
@@ -690,91 +690,69 @@ echo '{"type":"result","result":"Hello World"}'
   })
 
   it('resets resume idle timer on streaming AGY CLI output with no total-duration cap, while killing silent hangs', async () => {
-    const fakeAgy = join(tempDir, 'fake-agy-idle.js')
-    writeFileSync(
-      fakeAgy,
-      [
-        '#!/usr/bin/env node',
-        'process.stdin.resume();',
-        'if (process.env.AGY_IDLE_MODE === "hang") {',
-        '  setTimeout(() => process.exit(0), 5000);',
-        '} else {',
-        '  let i = 1;',
-        '  const emit = () => {',
-        '    process.stdout.write(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "p" + i } }) + "\\n");',
-        '    i += 1;',
-        '    if (i <= 6) setTimeout(emit, 250);',
-        '    else {',
-        '      process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "done" } }) + "\\n");',
-        '      process.exit(0);',
-        '    }',
-        '  };',
-        '  emit();',
-        '}'
-      ].join('\n') + '\n',
-      'utf8'
-    )
-    chmodSync(fakeAgy, 0o755)
-    settingsStore.saveSettings({ agentCommands: { agy: fakeAgy } })
+    settingsStore.saveSettings({ agentCommands: { agy: process.execPath } })
+    const runner = new DetachedCliRunner({ runsDir: join(tempDir, 'cli-runs-idle') })
+    const stop = vi.fn(() => ({ ok: true }))
+    let emit!: (line: string) => void
+    let finish!: () => void
 
-    const runner = new DetachedCliRunner({
-      runsDir: join(tempDir, 'cli-runs-idle'),
-      nodeExecPath: process.execPath,
-      pollIntervalMs: 25
+    // Drive the real watchdog independently of process startup and filesystem polling.
+    vi.spyOn(runner, 'startRun').mockImplementation(({ purpose, tool, cwd, sessionId }) => {
+      const meta: DetachedRunMeta = {
+        runId: String(sessionId), purpose, tool, cwd, sessionId, startedAt: Date.now(),
+        runnerPid: 0, childPid: null, lockToken: 'fixture', finishedAt: null, exitCode: null, signal: null
+      }
+      return {
+        runId: meta.runId,
+        meta,
+        done: new Promise<DetachedRunMeta>((resolve) => {
+          finish = () => resolve({ ...meta, finishedAt: Date.now(), exitCode: 0 })
+        }),
+        onStdoutLine: (listener) => {
+          emit = listener
+          return () => {}
+        },
+        onStderrChunk: () => () => {},
+        disconnect: () => {},
+        stop
+      }
     })
+    const events: SessionChatStreamEvent[] = []
+    const start = (sessionId: string, idleTimeoutMs: number) => {
+      const service = new SessionChatService({
+        cache, settingsStore, detachedRunner: runner, idleTimeoutMs,
+        onStream: (event) => events.push(event)
+      })
+      expect(service.sendMessage({ tool: 'agy', sessionId, text: 'continue', cwd: tempDir })).toEqual({ ok: true })
+      return service
+    }
 
-    const prevMode = process.env.AGY_IDLE_MODE
+    vi.useFakeTimers()
     try {
-      // 1. Active AGY CLI emitting every 250ms for ~1250ms (> 900ms idleTimeoutMs) finishes cleanly
-      process.env.AGY_IDLE_MODE = 'active'
-      const activeEvents: SessionChatStreamEvent[] = []
-      const activeService = new SessionChatService({
-        cache,
-        settingsStore,
-        detachedRunner: runner,
-        idleTimeoutMs: 900,
-        onStream: (ev) => activeEvents.push(ev)
-      })
-      expect(
-        activeService.sendMessage({
-          tool: 'agy',
-          sessionId: 'agy-active-long',
-          text: 'keep working',
-          cwd: tempDir
-        })
-      ).toEqual({ ok: true })
-      await activeService.waitForSendDone('agy', 'agy-active-long', 8_000)
-      expect(activeEvents.filter((e) => e.chunk).map((e) => e.chunk).join('')).toBe('p1p2p3p4p5p6')
-      expect(activeEvents.at(-1)).toEqual({ tool: 'agy', sessionId: 'agy-active-long', done: true })
+      const service = start('agy-active-long', 900)
+      for (let i = 1; i <= 6; i++) {
+        if (i > 1) vi.advanceTimersByTime(250)
+        emit(JSON.stringify({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'p' + i } }))
+      }
+      emit(JSON.stringify({ event: 'result', result: { status: 'SUCCESS', response: 'done' } }))
+      finish()
+      await service.waitForSendDone('agy', 'agy-active-long')
+      expect(stop).not.toHaveBeenCalled()
+      expect(events.map(e => e.chunk).join('')).toBe('p1p2p3p4p5p6')
+      expect(events.at(-1)).toEqual({ tool: 'agy', sessionId: 'agy-active-long', done: true })
 
-      // 2. Truly silent hung AGY CLI is terminated by the idle watchdog
-      process.env.AGY_IDLE_MODE = 'hang'
-      const hangEvents: SessionChatStreamEvent[] = []
-      const hangService = new SessionChatService({
-        cache,
-        settingsStore,
-        detachedRunner: runner,
-        idleTimeoutMs: 350,
-        onStream: (ev) => hangEvents.push(ev)
+      start('agy-hang-silent', 350)
+      // Detached runs get a one-second minimum watchdog on startup.
+      vi.advanceTimersByTime(1_000)
+      expect(stop).toHaveBeenCalledTimes(1)
+      expect(events.at(-1)).toMatchObject({
+        tool: 'agy', sessionId: 'agy-hang-silent', done: true, error: expect.stringContaining('响应超时')
       })
-      expect(
-        hangService.sendMessage({
-          tool: 'agy',
-          sessionId: 'agy-hang-silent',
-          text: 'stall',
-          cwd: tempDir
-        })
-      ).toEqual({ ok: true })
-      await hangService.waitForSendDone('agy', 'agy-hang-silent', 5_000)
-      expect(hangEvents.at(-1)).toMatchObject({
-        tool: 'agy',
-        sessionId: 'agy-hang-silent',
-        done: true,
-        error: expect.stringContaining('响应超时')
-      })
+      finish()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(events.filter(e => e.sessionId === 'agy-hang-silent' && e.done)).toHaveLength(1)
     } finally {
-      if (prevMode === undefined) delete process.env.AGY_IDLE_MODE
-      else process.env.AGY_IDLE_MODE = prevMode
+      vi.useRealTimers()
     }
   })
 })
