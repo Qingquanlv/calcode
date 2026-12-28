@@ -34,6 +34,7 @@ import type {
 } from '../../shared/types'
 import type { AppCacheDb } from '../db/app-cache'
 import { callCliChatCompletion } from './cli-chat-transport'
+import { checkReviewVersionToken, type ReviewSubmitResult, type ReviewVersionToken } from '../../shared/workbench'
 import { redactSecrets } from './secret-redaction'
 import type { MemoryStore } from './memory-store'
 import { callChatCompletion, extractChoiceText, parseJsonFromModel } from './openai-client'
@@ -324,6 +325,7 @@ export class TriageQueueService {
     result: Promise<AnalysisResponse>
   }>()
   private readonly pendingRepliedSessions = new Map<string, string | null>()
+  private readonly processedIdempotencyKeys = new Map<string, { ok: boolean; receiptMessageId?: string }>()
 
   constructor(deps: TriageQueueServiceDeps) {
     this.deps = deps
@@ -1141,7 +1143,13 @@ export class TriageQueueService {
     optionLabel?: string
     action?: HandoffOptionAction
     decidedBy?: 'human' | 'auto_orchestrator'
-  }): Promise<{ ok: boolean; error?: string; receiptMessageId?: string }> {
+    expectedVersion?: ReviewVersionToken
+    idempotencyKey?: string
+  }): Promise<{ ok: boolean; error?: string; code?: ReviewSubmitResult['code']; receiptMessageId?: string }> {
+    if (input.idempotencyKey && this.processedIdempotencyKeys.has(input.idempotencyKey)) {
+      const cached = this.processedIdempotencyKeys.get(input.idempotencyKey)!
+      return { ...cached, code: 'DUPLICATE' }
+    }
     if (input.tool === 'event') {
       return { ok: false, error: t('未启动会话的日程任务不支持直接回复') }
     }
@@ -1168,9 +1176,22 @@ export class TriageQueueService {
     // click can invalidate a rendered card while the working directory resolves.
     const key = sessionKey(tool, input.sessionId)
     const current = this.listQueue().find(item => item.itemId === key)
+    if (input.expectedVersion && current) {
+      const check = checkReviewVersionToken(input.expectedVersion, {
+        lastMessageTs: current.lastMessageTs,
+        runVersion: input.expectedVersion.runVersion
+      })
+      if (!check.ok) {
+        return { ok: false, code: 'STALE_VERSION', error: check.error }
+      }
+    }
     if (!current?.canDirectReply || current.lastMessageTs !== input.lastMessageTs ||
         (input.rowId && input.rowId !== current.rowId) || this.pendingRepliedSessions.has(key)) {
-      return { ok: false, error: t('该会话当前不在待决策队列中') }
+      return {
+        ok: false,
+        code: current && current.lastMessageTs !== input.lastMessageTs ? 'STALE_VERSION' : undefined,
+        error: t('该会话当前不在待决策队列中')
+      }
     }
 
     const res = this.deps.sendSessionMessage({
@@ -1219,7 +1240,15 @@ export class TriageQueueService {
     this.pendingRepliedSessions.set(key, receiptMessageId ?? null)
 
     this.deps.onUpdated?.()
-    return { ok: true, ...(receiptMessageId ? { receiptMessageId } : {}) }
+    const result = { ok: true, ...(receiptMessageId ? { receiptMessageId } : {}) }
+    if (input.idempotencyKey) {
+      if (this.processedIdempotencyKeys.size >= 200) {
+        const oldest = this.processedIdempotencyKeys.keys().next().value
+        if (oldest) this.processedIdempotencyKeys.delete(oldest)
+      }
+      this.processedIdempotencyKeys.set(input.idempotencyKey, result)
+    }
+    return result
   }
 
   /**

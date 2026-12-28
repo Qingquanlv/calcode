@@ -281,5 +281,158 @@ export interface Breakdown {
     endAt: number
     after: number[]
     agentTool: CalendarEventAutomation['agentTool']
+    gate?: 'auto' | 'human'
   }>
+}
+
+export interface ReviewVersionToken {
+  itemId: string
+  eventId: string | null
+  rowId: string | null
+  lastMessageTs: number
+  runVersion: number
+  planId?: string | null
+}
+
+export interface ReviewSubmitResult {
+  ok: boolean
+  code?: 'STALE_VERSION' | 'TIMEOUT' | 'CAPABILITY_UNSUPPORTED' | 'DUPLICATE'
+  receiptId?: string
+  latestVersion?: number
+  error?: string
+}
+
+export function checkReviewVersionToken(
+  expected: ReviewVersionToken,
+  current: { lastMessageTs: number; runVersion: number }
+): ReviewSubmitResult {
+  if (expected.lastMessageTs !== current.lastMessageTs || expected.runVersion !== current.runVersion) {
+    return {
+      ok: false,
+      code: 'STALE_VERSION',
+      latestVersion: current.runVersion,
+      error: t('该待决策项已更新，请刷新后核对再提交')
+    }
+  }
+  return { ok: true }
+}
+
+export function computeNextReviewKey(input: {
+  queueBefore: readonly ReviewEntry[]
+  queueAfter: readonly ReviewEntry[]
+  resolvedKey: string
+  autoNext: boolean
+  result: ReviewSubmitResult
+  action: string
+  sameWindowAndSelection: boolean
+}): string | null {
+  if (!input.result.ok || !input.autoNext || !input.sameWindowAndSelection) return null
+  if (input.action === 'reject') return null
+  if (input.queueAfter.length === 0) return null
+
+  const afterKeys = new Set(input.queueAfter.map((entry) => entry.key))
+  const resolvedIndex = input.queueBefore.findIndex((entry) => entry.key === input.resolvedKey)
+  if (resolvedIndex >= 0) {
+    for (let i = resolvedIndex + 1; i < input.queueBefore.length; i++) {
+      const candidate = input.queueBefore[i]
+      if (candidate.key !== input.resolvedKey && afterKeys.has(candidate.key)) {
+        return candidate.key
+      }
+    }
+    for (let i = 0; i < resolvedIndex; i++) {
+      const candidate = input.queueBefore[i]
+      if (candidate.key !== input.resolvedKey && afterKeys.has(candidate.key)) {
+        return candidate.key
+      }
+    }
+  }
+  const fallback = input.queueAfter.find((entry) => entry.key !== input.resolvedKey)
+  return fallback?.key ?? null
+}
+
+export interface HumanReviewEstimateInput {
+  kind: 'permit' | 'question' | 'plan_draft' | 'code_review' | 'report_review'
+  diffLines?: number
+  changedFiles?: number
+  testsPassed?: boolean
+  reportChars?: number
+  stepCount?: number
+}
+
+export interface HumanReviewCalibration {
+  p50Ratio: number
+  p75Ratio: number
+  sampleCount: number
+}
+
+export interface HumanReviewRange {
+  minMinutes: number
+  maxMinutes: number
+  basis: string
+  splitSuggested: boolean
+  recommendedBufferPct: number
+}
+
+export function estimateHumanReviewRange(
+  input: HumanReviewEstimateInput,
+  calibration?: HumanReviewCalibration | null
+): HumanReviewRange {
+  let baseLo = 3
+  let baseHi = 5
+  let basis = ''
+  let splitSuggested = false
+
+  switch (input.kind) {
+    case 'permit':
+      baseLo = 2
+      baseHi = 4
+      basis = t('单次授权核对')
+      break
+    case 'question':
+      baseLo = 2
+      baseHi = 5
+      basis = t('阻塞问题拍板')
+      break
+    case 'plan_draft': {
+      const steps = Math.max(1, input.stepCount ?? 3)
+      baseLo = Math.max(4, steps * 2)
+      baseHi = Math.max(baseLo + 2, steps * 2 + 4)
+      basis = t('{0} 步拆解草案核对', steps)
+      break
+    }
+    case 'report_review': {
+      const chars = Math.max(400, input.reportChars ?? 2400)
+      const mid = Math.max(5, Math.min(20, Math.round(chars / 600)))
+      baseLo = Math.max(4, Math.round(mid * 0.75))
+      baseHi = Math.max(baseLo + 2, Math.round(mid * 1.25))
+      basis = t('报告文档审阅')
+      break
+    }
+    case 'code_review': {
+      const loc = Math.max(10, input.diffLines ?? 80)
+      const files = Math.max(1, input.changedFiles ?? 2)
+      const testFactor = input.testsPassed === false ? 1.15 : 0.85
+      const mid = Math.max(5, Math.round((loc / 5 + files * 1.5) * testFactor))
+      baseLo = Math.max(4, Math.round(mid * 0.75))
+      baseHi = Math.max(baseLo + 2, Math.round(mid * 1.15))
+      splitSuggested = loc > 400
+      basis = t('约 {0} 行变更 · {1} 个文件', loc, files)
+      break
+    }
+  }
+
+  if (calibration && calibration.sampleCount >= 3) {
+    const loMul = Math.max(0.6, Math.min(2.2, calibration.p50Ratio))
+    const hiMul = Math.max(loMul, Math.min(2.6, calibration.p75Ratio))
+    baseLo = Math.max(2, Math.round(baseLo * loMul))
+    baseHi = Math.max(baseLo + 1, Math.round(baseHi * hiMul))
+  }
+
+  return {
+    minMinutes: baseLo,
+    maxMinutes: baseHi,
+    basis,
+    splitSuggested,
+    recommendedBufferPct: 20
+  }
 }

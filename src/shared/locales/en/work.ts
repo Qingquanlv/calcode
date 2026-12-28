@@ -750,5 +750,15 @@ export default {
   '在外部客户端打开': 'Open in external client',
   '绑定会话': 'Bind session',
   '重新打开任务': 'Reopen task',
-  '标记完成': 'Mark completed'
+  '标记完成': 'Mark completed',
+  '该待决策项已更新，请刷新后核对再提交': 'This decision item has changed. Refresh and review before submitting.',
+  '单次授权核对': 'Single-run approval review',
+  '阻塞问题拍板': 'Blocking question decision',
+  '{0} 步拆解草案核对': '{0}-step draft plan review',
+  '报告文档审阅': 'Report review',
+  '约 {0} 行变更 · {1} 个文件': '~{0} lines · {1} files',
+  '解除 {0} 项下游阻塞：{1}': 'Unblocks {0} downstream tasks: {1}',
+  '查看原会话': 'View original session',
+  '发起侧聊': 'Start side chat',
+  '稍后处理': 'Later'
 } as const
