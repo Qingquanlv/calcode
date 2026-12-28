@@ -3,6 +3,7 @@ import { ListTree, Settings2, Tag } from 'lucide-react'
 import type { GanttRow, TagRecord } from '../../../shared/types'
 import type { Breakdown, WorkProfile } from '../../../shared/workbench'
 import { t } from '../../../shared/i18n'
+import { ProviderBrandIcon, toolToBrandPreset } from './ProviderBrandIcon'
 import { TaskChatPanel, type TaskChatPanelProps } from './TaskChatPanel'
 import { TagSharedDirStrip } from './TagSharedDirStrip'
 import { ChatStateBadge } from './ChatStateBadge'
@@ -157,23 +158,45 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
             </div>
           </form>
         )}
+        {!editing && own?.context && (
+          <button
+            type="button"
+            onClick={() => setEditing(true)}
+            className="w-full px-3 pb-2 text-left text-[11px] text-text-secondary truncate hover:text-[#1F2329] cursor-pointer"
+            title={own.context}
+          >
+            {t('目标：{0}', own.context)}
+          </button>
+        )}
         <TagSharedDirStrip tagId={tag.id} tagName={tag.name} compact />
         {plan && (
           <div className="p-3 bg-[#F6F8FC] space-y-2">
             <strong>{t('拆解草案 · {0} 项', plan.steps.length)}</strong>
-            {plan.steps.map((step, i) => (
-              <div className="bg-white rounded-md border border-[#E3E7EF] p-2" key={i}>
-                <strong>
-                  {i + 1}. {step.title}
-                </strong>
-                <div className="text-primary mt-1">
-                  {shortDate(step.startAt)} {clockTime(step.startAt)} – {clockTime(step.endAt)} ·{' '}
-                  {step.agentTool || t('手动')}
-                  {step.after.length > 0 && ` · ${t('前置 {0}', step.after.join(', '))}`}
+            {plan.steps.map((step, i) => {
+              const preset = toolToBrandPreset(step.agentTool ?? null)
+              const isHumanGate = step.gate === 'human'
+              return (
+                <div className="bg-white rounded-md border border-[#E3E7EF] p-2" key={i}>
+                  <div className="flex items-center justify-between gap-2">
+                    <strong>
+                      {i + 1}. {step.title}
+                    </strong>
+                    {preset && <ProviderBrandIcon presetId={preset} className="size-3.5 shrink-0 text-[#1F2329]" />}
+                  </div>
+                  <div className="text-primary mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    <span>
+                      {shortDate(step.startAt)} {clockTime(step.startAt)} – {clockTime(step.endAt)} ·{' '}
+                      {step.agentTool || t('手动')}
+                      {step.after.length > 0 && ` · ${t('前置 {0}', step.after.join(', '))}`}
+                    </span>
+                    <span className={isHumanGate ? 'text-amber-700 font-medium' : 'text-[#245BDB]'}>
+                      {isHumanGate ? t('关键节点·需人工确认') : t('托管串联·主会话自动放行')}
+                    </span>
+                  </div>
+                  <p className="select-text mt-1 whitespace-pre-wrap break-words">{step.criteria}</p>
                 </div>
-                <p className="select-text mt-1 whitespace-pre-wrap break-words">{step.criteria}</p>
-              </div>
-            ))}
+              )
+            })}
             {projectKey && plan.steps.some((s) => s.agentTool) && (
               <p className="text-text-secondary">{t('项目任务使用独立 Worktree，本地交付，不自动推送。')}</p>
             )}

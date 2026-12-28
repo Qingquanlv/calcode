@@ -760,5 +760,15 @@ export default {
   '解除 {0} 项下游阻塞：{1}': 'Unblocks {0} downstream tasks: {1}',
   '查看原会话': 'View original session',
   '发起侧聊': 'Start side chat',
-  '稍后处理': 'Later'
+  '稍后处理': 'Later',
+  '单次拆解步骤不能超过 {0} 项': 'A single draft cannot exceed {0} steps',
+  '拆解步骤存在循环依赖，请重新调整': 'Draft steps contain a dependency cycle. Please adjust.',
+  '拆解依赖层级不能超过 {0} 层': 'Draft dependency depth cannot exceed {0} levels',
+  '已达单标签拆解修订上限（{0} 次），请先收口现有任务': 'Reached max plan revisions ({0}) for this tag. Close existing tasks first.',
+  '活跃任务数将超过该标签上限（{0} 项），请精简步骤或先收口': 'Active tasks would exceed this tag limit ({0}). Trim steps or finish current tasks.',
+  '请至少勾选一项要排期的步骤': 'Select at least one step to schedule',
+  '仍有 {0} 项未完成任务，请先验收闭环后再关闭目标': '{0} tasks are still unfinished. Complete them before closing the goal.',
+  '目标：{0}': 'Goal: {0}',
+  '关键节点·需人工确认': 'Key gate · Human review',
+  '托管串联·主会话自动放行': 'Managed chaining · Auto-advance'
 } as const

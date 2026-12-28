@@ -46,6 +46,7 @@ import {
 import { AutomationRepository } from './automation-repository'
 import { TriageOutboxRepository } from './triage-outbox-repository'
 import { ReviewReportRepository } from './review-report-repository'
+import { TagPlanRepository, type TagPlanRevision } from './tag-plan-repository'
 import {
   SessionLinkRepository,
   type SessionLink,
@@ -75,6 +76,7 @@ export class AppCacheDb {
   private readonly automationRepo: AutomationRepository
   private readonly triageOutboxRepo: TriageOutboxRepository
   private readonly reviewReportRepo: ReviewReportRepository
+  private readonly tagPlanRepo: TagPlanRepository
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -122,6 +124,7 @@ export class AppCacheDb {
     })
     this.triageOutboxRepo = new TriageOutboxRepository(this.db, runInTransaction)
     this.reviewReportRepo = new ReviewReportRepository(this.db, runInTransaction)
+    this.tagPlanRepo = new TagPlanRepository(this.db, runInTransaction)
   }
 
   /** Synchronous operations join the caller's transaction. Errors roll back the outer change. */
@@ -349,8 +352,38 @@ export class AppCacheDb {
   upsertTag(input: UpsertTagInput): TagRecord {
     return this.projectTagRepo.upsertTag(input)
   }
+  updateTagGoalState(
+    ...args: Parameters<ProjectTagRepository['updateTagGoalState']>
+  ): TagRecord | null {
+    return this.projectTagRepo.updateTagGoalState(...args)
+  }
   deleteTag(tagId: string): { deleted: boolean; detachedEventIds: string[] } {
     return this.projectTagRepo.deleteTag(tagId)
+  }
+  countTagPlanRevisions(tagId: string): number {
+    return this.tagPlanRepo.countRevisions(tagId)
+  }
+  getTagPlanRevision(id: string): TagPlanRevision | null {
+    return this.tagPlanRepo.getRevision(id)
+  }
+  getLatestTagPlanDraft(tagId: string): TagPlanRevision | null {
+    return this.tagPlanRepo.getLatestDraft(tagId)
+  }
+  listTagPlanRevisions(tagId: string): TagPlanRevision[] {
+    return this.tagPlanRepo.listRevisions(tagId)
+  }
+  createTagPlanDraftRevision(
+    input: Parameters<TagPlanRepository['createDraftRevision']>[0]
+  ): TagPlanRevision {
+    return this.tagPlanRepo.createDraftRevision(input)
+  }
+  markTagPlanRevisionDecided(
+    id: string,
+    status: 'confirmed' | 'discarded',
+    decidedAt: number,
+    createdEventIds?: readonly string[]
+  ): TagPlanRevision | null {
+    return this.tagPlanRepo.markRevisionDecided(id, status, decidedAt, createdEventIds)
   }
 
   // ==================== Calendar Event Automation & Local Calendar Cache ====================

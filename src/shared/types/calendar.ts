@@ -106,13 +106,41 @@ export function resolveTaskSourceKind(value: unknown): TaskSourceKind {
   return 'manual'
 }
 
+export type TagOrchestrationState =
+  | 'idle'
+  | 'clarifying'
+  | 'plan_pending'
+  | 'active'
+  | 'waiting_human'
+  | 'ready_to_close'
+  | 'closed'
+
+export type TagHandoffMode = 'managed' | 'step_review'
+
 export interface TagRecord {
   id: string
   name: string
   projectId: string | null
   projectName: string | null
+  goal?: string | null
+  acceptanceCriteria?: string | null
+  constraintsText?: string | null
+  handoffMode?: TagHandoffMode
+  orchestrationState?: TagOrchestrationState
+  maxActiveTasks?: number
+  maxRevisions?: number
+  budgetUsd?: number | null
+  closedAt?: number | null
   createdAt: number
   updatedAt: number
+}
+
+export interface TagClosePreview {
+  tagId: string
+  unfinishedTaskIds: string[]
+  cleanWorktrees: string[]
+  dirtyWorktrees: Array<{ eventId: string; path: string; dirtyFiles: number }>
+  sharedFileCount: number
 }
 
 export interface TagSharedFileEntry {
@@ -127,6 +155,15 @@ export interface UpsertTagInput {
   name: string
   projectId?: string | null
   projectName?: string | null
+  goal?: string | null
+  acceptanceCriteria?: string | null
+  constraintsText?: string | null
+  handoffMode?: TagHandoffMode
+  orchestrationState?: TagOrchestrationState
+  maxActiveTasks?: number
+  maxRevisions?: number
+  budgetUsd?: number | null
+  closedAt?: number | null
 }
 
 export interface DeleteTagInput {

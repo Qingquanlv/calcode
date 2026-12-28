@@ -6,6 +6,8 @@ import {
   isProjectDeliveryMode,
   type ProjectDeliveryMode,
   type ProjectRecord,
+  type TagHandoffMode,
+  type TagOrchestrationState,
   type TagRecord,
   type UpsertTagInput
 } from '../../shared/types'
@@ -25,6 +27,15 @@ interface TagRow {
   name: string
   project_id: string | null
   project_name: string | null
+  goal?: string | null
+  acceptance_criteria?: string | null
+  constraints_text?: string | null
+  handoff_mode?: string | null
+  orchestration_state?: string | null
+  max_active_tasks?: number | null
+  max_revisions?: number | null
+  budget_usd?: number | null
+  closed_at?: number | null
   created_at: number
   updated_at: number
 }
@@ -216,9 +227,59 @@ export class ProjectTagRepository {
       name: row.name,
       projectId: row.project_id,
       projectName: row.project_name,
+      goal: row.goal ?? null,
+      acceptanceCriteria: row.acceptance_criteria ?? null,
+      constraintsText: row.constraints_text ?? null,
+      handoffMode: row.handoff_mode === 'step_review' ? 'step_review' : 'managed',
+      orchestrationState: (row.orchestration_state as TagOrchestrationState) || 'idle',
+      maxActiveTasks: typeof row.max_active_tasks === 'number' ? row.max_active_tasks : 12,
+      maxRevisions: typeof row.max_revisions === 'number' ? row.max_revisions : 5,
+      budgetUsd: typeof row.budget_usd === 'number' ? row.budget_usd : null,
+      closedAt: typeof row.closed_at === 'number' ? row.closed_at : null,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     }
+  }
+
+  updateTagGoalState(
+    tagId: string,
+    patch: {
+      goal?: string | null
+      acceptanceCriteria?: string | null
+      constraintsText?: string | null
+      handoffMode?: TagHandoffMode
+      orchestrationState?: TagOrchestrationState
+      maxActiveTasks?: number
+      maxRevisions?: number
+      budgetUsd?: number | null
+      closedAt?: number | null
+    }
+  ): TagRecord | null {
+    const existing = this.getTag(tagId)
+    if (!existing) return null
+    const now = Date.now()
+    this.db
+      .prepare(
+        `UPDATE tags
+         SET goal = ?, acceptance_criteria = ?, constraints_text = ?, handoff_mode = ?,
+             orchestration_state = ?, max_active_tasks = ?, max_revisions = ?,
+             budget_usd = ?, closed_at = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.goal !== undefined ? patch.goal : existing.goal ?? null,
+        patch.acceptanceCriteria !== undefined ? patch.acceptanceCriteria : existing.acceptanceCriteria ?? null,
+        patch.constraintsText !== undefined ? patch.constraintsText : existing.constraintsText ?? null,
+        patch.handoffMode !== undefined ? patch.handoffMode : existing.handoffMode ?? 'managed',
+        patch.orchestrationState !== undefined ? patch.orchestrationState : existing.orchestrationState ?? 'idle',
+        patch.maxActiveTasks !== undefined ? patch.maxActiveTasks : existing.maxActiveTasks ?? 12,
+        patch.maxRevisions !== undefined ? patch.maxRevisions : existing.maxRevisions ?? 5,
+        patch.budgetUsd !== undefined ? patch.budgetUsd : existing.budgetUsd ?? null,
+        patch.closedAt !== undefined ? patch.closedAt : existing.closedAt ?? null,
+        now,
+        tagId
+      )
+    return this.getTag(tagId)
   }
 
   listTags(): TagRecord[] {

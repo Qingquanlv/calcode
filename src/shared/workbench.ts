@@ -436,3 +436,59 @@ export function estimateHumanReviewRange(
     recommendedBufferPct: 20
   }
 }
+
+export type TagRollupStatus =
+  | 'closed'
+  | 'plan_pending'
+  | 'waiting_reply'
+  | 'error'
+  | 'waiting_review'
+  | 'ready_to_close'
+  | 'running'
+  | 'idle'
+
+export interface TagChildTaskLike {
+  status?: string | null
+  runState?: string | null
+  closedAt?: number | null
+}
+
+export function deriveTagRollupStatus(
+  tag: Pick<TagRecord, 'orchestrationState' | 'closedAt'>,
+  childTasks: ReadonlyArray<TagChildTaskLike>,
+  pendingAsks: ReadonlyArray<ReviewEntry>
+): TagRollupStatus {
+  if (tag.orchestrationState === 'closed' || tag.closedAt) return 'closed'
+  if (
+    tag.orchestrationState === 'plan_pending' ||
+    pendingAsks.some((a) => a.chat?.reason === 'plan')
+  ) {
+    return 'plan_pending'
+  }
+  const hasWaitingReply =
+    childTasks.some((t) => !t.closedAt && t.runState === 'waiting_human') ||
+    pendingAsks.some(
+      (a) => a.chat?.reason === 'question' || a.item?.category === 'questioning' || a.item?.category === 'waiting_human'
+    )
+  if (hasWaitingReply) return 'waiting_reply'
+
+  const hasError =
+    childTasks.some(
+      (t) => !t.closedAt && (t.runState === 'failed' || t.status === 'failed' || t.status === 'interrupted')
+    ) ||
+    pendingAsks.some((a) => a.chat?.reason === 'error' || a.item?.category === 'error')
+  if (hasError) return 'error'
+
+  const hasReview =
+    childTasks.some((t) => !t.closedAt && (t.runState === 'ready' || t.runState === 'in_review')) ||
+    pendingAsks.some((a) => a.item?.category === 'ready_review' || a.item?.category === 'answered')
+  if (hasReview) return 'waiting_review'
+
+  if (childTasks.length > 0 && childTasks.every((t) => Boolean(t.closedAt) || t.runState === 'completed')) {
+    return 'ready_to_close'
+  }
+  if (childTasks.some((t) => !t.closedAt && (t.runState === 'running' || t.status === 'running'))) {
+    return 'running'
+  }
+  return 'idle'
+}

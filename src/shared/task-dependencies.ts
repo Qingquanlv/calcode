@@ -35,6 +35,47 @@ export function normalizeDependsOnEventIds(
   return result
 }
 
+export function detectDependencyCycle(
+  steps: ReadonlyArray<{ after?: readonly number[] }>
+): { hasCycle: boolean; maxDepth: number } {
+  const n = steps.length
+  if (n === 0) return { hasCycle: false, maxDepth: 0 }
+  // 0 = unvisited, 1 = visiting, 2 = visited
+  const state = new Uint8Array(n)
+  const depth = new Int32Array(n)
+  let hasCycle = false
+
+  const dfs = (idx: number): number => {
+    if (state[idx] === 1) {
+      hasCycle = true
+      return 0
+    }
+    if (state[idx] === 2) return depth[idx]
+    state[idx] = 1
+    let maxParent = 0
+    for (const rawDep of steps[idx].after ?? []) {
+      if (!Number.isInteger(rawDep) || rawDep < 1 || rawDep > n) continue
+      const depIdx = rawDep - 1
+      if (depIdx === idx) {
+        hasCycle = true
+        continue
+      }
+      const d = dfs(depIdx)
+      if (d > maxParent) maxParent = d
+    }
+    state[idx] = 2
+    depth[idx] = maxParent + 1
+    return depth[idx]
+  }
+
+  let maxDepth = 0
+  for (let i = 0; i < n; i++) {
+    const d = dfs(i)
+    if (d > maxDepth) maxDepth = d
+  }
+  return { hasCycle, maxDepth }
+}
+
 export function wouldCreateDependencyCycle(
   eventId: string,
   nextDeps: readonly string[],

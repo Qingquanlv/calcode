@@ -823,7 +823,37 @@ export function initSchema(
 
       CREATE INDEX IF NOT EXISTS idx_review_reports_range_generated
         ON review_reports(range, generated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS tag_plan_revisions (
+        id TEXT PRIMARY KEY,
+        tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        project_id TEXT,
+        revision INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'draft',
+        summary TEXT,
+        steps_json TEXT NOT NULL,
+        created_event_ids_json TEXT NOT NULL DEFAULT '[]',
+        source_message_id TEXT,
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_tag_plan_revisions_tag
+        ON tag_plan_revisions(tag_id, revision DESC);
     `)
+
+  // Backwards-compatible migrations for enhanced goal-bearing Tag columns
+  const tagCols = db.prepare(`PRAGMA table_info(tags)`).all() as unknown as Array<{ name: string }>
+  const tagColNames = new Set(tagCols.map((c) => c.name))
+  if (!tagColNames.has('goal')) db.exec(`ALTER TABLE tags ADD COLUMN goal TEXT;`)
+  if (!tagColNames.has('acceptance_criteria')) db.exec(`ALTER TABLE tags ADD COLUMN acceptance_criteria TEXT;`)
+  if (!tagColNames.has('constraints_text')) db.exec(`ALTER TABLE tags ADD COLUMN constraints_text TEXT;`)
+  if (!tagColNames.has('handoff_mode')) db.exec(`ALTER TABLE tags ADD COLUMN handoff_mode TEXT NOT NULL DEFAULT 'managed';`)
+  if (!tagColNames.has('orchestration_state')) db.exec(`ALTER TABLE tags ADD COLUMN orchestration_state TEXT NOT NULL DEFAULT 'idle';`)
+  if (!tagColNames.has('max_active_tasks')) db.exec(`ALTER TABLE tags ADD COLUMN max_active_tasks INTEGER NOT NULL DEFAULT 12;`)
+  if (!tagColNames.has('max_revisions')) db.exec(`ALTER TABLE tags ADD COLUMN max_revisions INTEGER NOT NULL DEFAULT 5;`)
+  if (!tagColNames.has('budget_usd')) db.exec(`ALTER TABLE tags ADD COLUMN budget_usd REAL;`)
+  if (!tagColNames.has('closed_at')) db.exec(`ALTER TABLE tags ADD COLUMN closed_at INTEGER;`)
 
   return { ftsEnabled }
 }
