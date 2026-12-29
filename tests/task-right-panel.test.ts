@@ -207,4 +207,138 @@ describe('right session panel', () => {
     expect(menuHtml).toContain('更换会话')
     expect(menuHtml).toContain('解绑')
   })
+
+  it('unifies pending decisions inside Main Chat without standalone 待决策 or 标签 dropdown tabs', () => {
+    setLanguagePreference('zh-CN')
+    const now = Date.now()
+    const triageItem = {
+      itemId: 'codex:sess-1',
+      tool: 'codex',
+      sessionId: 'sess-1',
+      rowId: 'row-1',
+      eventId: 'ev-1',
+      taskKey: 'task-1',
+      taskTitle: 'Demoso 全面更名为 draft66',
+      projectName: 'demoso',
+      tagId: 'tag-demoso',
+      tagName: 'demoso上线',
+      priority: 'P0',
+      category: 'ready_review',
+      status: 'answered',
+      hasSession: true,
+      canDirectReply: true,
+      startAt: now - 36 * 3600_000,
+      waitingSinceAt: now - 3600_000,
+      lastMessageTs: now - 3600_000,
+      reasons: ['P0'],
+      automation: null
+    }
+    const fakeWorkbench = {
+      snapshot: {
+        tasks: [],
+        tags: [{ id: 'tag-demoso', name: 'demoso上线', projectId: null }],
+        profiles: {},
+        events: []
+      },
+      open: vi.fn(),
+      openTriage: vi.fn(),
+      closeTag: vi.fn(),
+      addTag: vi.fn(),
+      save: vi.fn(),
+      panel: 'main',
+      opened: [],
+      triageExpanded: true,
+      setTriageExpanded: vi.fn(),
+      triageTagId: 'tag-demoso',
+      setTriageTagId: vi.fn(),
+      agenda: { windows: [], attention: [], pending: [] },
+      all: true,
+      entries: [],
+      index: { byRow: new Map(), byTag: new Map(), byProject: new Map(), tagProgress: new Map() },
+      count: 1,
+      window: undefined,
+      selected: undefined,
+      setWindowId: vi.fn(),
+      setEntryId: vi.fn(),
+      advanceAfterReceipt: vi.fn(),
+      affected: new Set(),
+      marks: new Map(),
+      byRow: new Map(),
+      toast: vi.fn()
+    }
+
+    const html = renderToStaticMarkup(createElement(TaskRightPanel.type, {
+      workbench: fakeWorkbench,
+      visible: true,
+      activeTabId: 'main',
+      rows: [],
+      openTaskTabs: [],
+      triageItems: [triageItem],
+      onRefreshTriage: vi.fn(),
+      onOpenNative: vi.fn(),
+      onBoardChanged: vi.fn(),
+      onToast: vi.fn(),
+      onSelectRowById: vi.fn(),
+      onOpenSettings: vi.fn()
+    }))
+
+    expect(html).toContain('主会话')
+    expect(html).not.toContain('aria-label="打开标签主会话"')
+    expect(html).not.toContain('新建标签主会话')
+    expect(html).toContain('data-triage-dock')
+    expect(html).toContain('data-triage-tag-filter="tag-demoso"')
+    expect(html).toContain('讨论')
+    expect(html).not.toContain('标签会话')
+  })
+
+  it('keeps user-selected second triage item across background queue refreshes when focusItemKey stays on item 1', async () => {
+    const { TriageInboxPanel } = await vi.importActual<{
+      TriageInboxPanel: (props: Record<string, unknown>) => ReactNode
+    }>('../src/renderer/src/components/TriageInboxPanel')
+    const now = Date.now()
+    const item1 = {
+      itemId: 'ev:1',
+      tool: 'event',
+      sessionId: 'ev:1',
+      rowId: 'row-1',
+      eventId: 'ev-1',
+      taskKey: 'task-1',
+      taskTitle: '第一条待决策任务',
+      projectName: 'demoso',
+      priority: 'P1',
+      category: 'error',
+      status: 'error',
+      hasSession: false,
+      canDirectReply: false,
+      waitingSinceAt: now - 3600_000,
+      lastMessageTs: now - 3600_000,
+      reasons: ['P1'],
+      automation: null
+    }
+    const item2 = {
+      ...item1,
+      itemId: 'ev:2',
+      sessionId: 'ev:2',
+      rowId: 'row-2',
+      eventId: 'ev-2',
+      taskKey: 'task-2',
+      taskTitle: '第二条待决策任务'
+    }
+    const onSelectItem = vi.fn()
+    const html = renderToStaticMarkup(createElement(TriageInboxPanel as React.ComponentType<Record<string, unknown>>, {
+      visible: true,
+      items: [item1, item2],
+      focusItemKey: 'ev-1',
+      onSelectItem,
+      onRefresh: vi.fn(),
+      onOpenTaskTab: vi.fn(),
+      onOpenNativeByRowId: vi.fn(),
+      onBoardChanged: vi.fn(),
+      onToast: vi.fn()
+    }))
+    expect(html).toContain('data-triage-queue-item="ev:1"')
+    expect(html).toContain('data-triage-queue-item="ev:2"')
+    // Title is already highlighted in the top queue strip, so the card omits a duplicate title line
+    expect(html).not.toContain('data-triage-card-title')
+  })
 })

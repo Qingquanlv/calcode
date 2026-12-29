@@ -77,6 +77,17 @@ export interface TaskChatPanelProps {
   visible: boolean
   tabHidden?: boolean
   triageItems?: TriageQueueItem[]
+  triageCollapsed?: boolean
+  onTriageCollapsedChange?: (collapsed: boolean) => void
+  triageFilterTagId?: string | null
+  triageFilterTagName?: string | null
+  onClearTriageTagFilter?: () => void
+  triageFocusItemKey?: string | null
+  onTriageSelectItem?: (item: TriageQueueItem) => void
+  triageReviewWindowLabel?: string | null
+  triageEtrByItemId?: ReadonlyMap<string, string>
+  onOpenTagChat?: (tagId: string) => void
+  onTriageResolved?: (item: TriageQueueItem, action: string, receipt: { ok: boolean }) => void
   attachedRows?: GanttRow[]
   attachedEvents?: AttachedCalendarEventRef[]
   draftInjection?: { text: string; nonce: number; ephemeral?: boolean } | null
@@ -122,6 +133,17 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   visible,
   tabHidden,
   triageItems = [],
+  triageCollapsed,
+  onTriageCollapsedChange,
+  triageFilterTagId,
+  triageFilterTagName,
+  onClearTriageTagFilter,
+  triageFocusItemKey,
+  onTriageSelectItem,
+  triageReviewWindowLabel,
+  triageEtrByItemId,
+  onOpenTagChat,
+  onTriageResolved,
   attachedRows = [],
   attachedEvents = [],
   draftInjection = null,
@@ -260,6 +282,24 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     composerRef.current?.appendDraft(prefillText)
     composerRef.current?.focusEnd()
   }, [])
+
+  const handleDiscussTriageItem = useCallback(
+    (item: TriageQueueItem) => {
+      const matchedRow =
+        rows.find((r) => r.rowId === item.rowId) ??
+        (item.eventId ? rows.find((r) => r.plannedBlocks.some((b) => b.eventId === item.eventId)) : undefined)
+      if (matchedRow && onToggleAttachRow) {
+        const alreadyAttached = attachedRows.some((r) => r.rowId === matchedRow.rowId)
+        if (!alreadyAttached) {
+          onToggleAttachRow(matchedRow)
+        }
+      } else {
+        composerRef.current?.appendDraft(t('关于「{0}」：', item.taskTitle))
+      }
+      composerRef.current?.focusEnd()
+    },
+    [attachedRows, onToggleAttachRow, rows]
+  )
 
   useEffect(() => {
     if (!draftInjection || !visible) return
@@ -1083,11 +1123,23 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         <TriageInboxPanel
           visible={visible}
           items={triageItems}
+          collapsed={triageCollapsed}
+          onCollapsedChange={onTriageCollapsedChange}
+          filterTagId={triageFilterTagId}
+          filterTagName={triageFilterTagName}
+          onClearTagFilter={onClearTriageTagFilter}
+          focusItemKey={triageFocusItemKey}
+          onSelectItem={onTriageSelectItem}
+          reviewWindowLabel={triageReviewWindowLabel}
+          etrByItemId={triageEtrByItemId}
+          onOpenTagChat={onOpenTagChat}
+          onDiscussItem={handleDiscussTriageItem}
           onRefresh={onRefreshTriage}
           onOpenTaskTab={onSelectRowById}
           onOpenCalendarDate={onOpenCalendarDate}
           onOpenNativeByRowId={onOpenNativeByRowId}
           onDeepDiveInMainChat={handleDeepDiveInMainChat}
+          onResolved={onTriageResolved}
           onBoardChanged={onBoardChanged}
           onToast={onToast}
         />
@@ -1137,7 +1189,9 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           onCancel={handleCancelComposer}
           threadId={threadId}
           threadTitle={threadTitle}
-          hasPendingDecision={hasPendingDecision ?? triageItems.length > 0}
+          hasPendingDecision={
+            hasPendingDecision ?? (triageItems.length > 0 && !triageCollapsed)
+          }
           tagChat={!!threadId}
           onOpenMemoryModal={onScopedContext ?? openMemoryModal}
           onPickImages={handlePickImages}

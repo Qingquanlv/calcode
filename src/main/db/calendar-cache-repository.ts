@@ -207,6 +207,7 @@ export interface CalendarAutomationRuntimePatch {
   closedAt?: number | null
   worktreeCleanedAt?: number | null
   autoCreateSession?: boolean
+  allowEarlyStart?: boolean
   lastError?: string | null
   triggeredAt?: number | null
 }
@@ -970,6 +971,7 @@ export class CalendarCacheRepository {
             closed_at = ?,
             worktree_cleaned_at = ?,
             auto_create_session = ?,
+            allow_early_start = ?,
             last_error = ?,
             triggered_at = ?,
             updated_at = ?
@@ -1004,6 +1006,13 @@ export class CalendarCacheRepository {
             ? 1
             : 0
           : existing.autoCreateSession
+            ? 1
+            : 0,
+        patch.allowEarlyStart !== undefined
+          ? patch.allowEarlyStart
+            ? 1
+            : 0
+          : existing.allowEarlyStart
             ? 1
             : 0,
         patch.lastError !== undefined ? patch.lastError : existing.lastError ?? null,

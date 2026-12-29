@@ -439,9 +439,9 @@ describe('Main Chat P0 & P1 Architecture Overhaul', () => {
     expect(toolXmlChunks).toEqual([])
   })
 
-  it('P1-7: converges MANUAL_CHAT_TOOLS to 19 orthogonal tools, supports one-click Undo on submit_automation_task, and adapts context budgets', async () => {
+  it('P1-7: converges MANUAL_CHAT_TOOLS to 21 orthogonal tools, supports one-click Undo on submit_automation_task, and adapts context budgets', async () => {
     const toolNames = MANUAL_CHAT_TOOLS.map((t) => t.function.name)
-    expect(toolNames).toHaveLength(19)
+    expect(toolNames).toHaveLength(21)
     expect(toolNames).not.toContain('list_work_tasks')
     expect(toolNames).not.toContain('create_or_update_task')
     expect(toolNames).not.toContain('find_available_slot')
@@ -449,6 +449,8 @@ describe('Main Chat P0 & P1 Architecture Overhaul', () => {
     expect(toolNames).toContain('get_repo_work_item')
     expect(toolNames).toContain('submit_automation_task')
     expect(toolNames).toContain('inspect_automation_status')
+    expect(toolNames).toContain('delegate_tag_goal')
+    expect(toolNames).toContain('advance_pending_subsessions')
 
     // Adaptive context budgets
     expect(resolveContextBudgetForModel({ isCli: true, model: 'claude-sonnet-4-6' })).toBe(

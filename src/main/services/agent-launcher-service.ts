@@ -779,6 +779,16 @@ function killWithSigkillFallback(child: ChildProcess): void {
  * Spawns a new agent session using official non-interactive CLI flags and resolves
  * as soon as the session ID is established, while letting the first turn finish in the background.
  */
+function isAgyHeartbeatLine(line: string): boolean {
+  if (!line.includes('"heartbeat"')) return false
+  try {
+    const parsed = JSON.parse(line) as { event?: unknown }
+    return parsed?.event === 'heartbeat'
+  } catch {
+    return false
+  }
+}
+
 export class AgentLauncherService {
   private readonly deps: AgentLauncherDeps
   private readonly agentRegistry: AgentProviderRegistry
@@ -931,6 +941,7 @@ export class AgentLauncherService {
 
     handle.onStdoutLine((line) => {
       if (idleTimer) armIdleTimer()
+      if (isAgyHeartbeatLine(line)) return
       stdoutTail = appendTail(stdoutTail, `${line}\n`, 32_768)
       if (!sessionIdSettled) {
         const parsed = parseSessionIdFromJsonLine(input.tool, line, this.agentRegistry)
@@ -1415,6 +1426,7 @@ export class AgentLauncherService {
 
       handle.onStdoutLine((line) => {
         if (settled) armIdleTimer()
+        if (isAgyHeartbeatLine(line)) return
         stdoutTail = appendTail(stdoutTail, `${line}\n`, 32_768)
         if (settled) return
         const parsed = receipt(line)

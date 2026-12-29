@@ -1012,7 +1012,7 @@ export function App() {
                 : 'px-2.5 text-xs font-medium whitespace-nowrap bg-transparent text-[#646A73] border-transparent hover:bg-[#EAECEF] hover:text-[#1F2329]'
             }`}
           >
-            {isAssistantOpen ? <><PanelRightClose className="w-4 h-4" />{workbench.panel==='review' ? t('收起清单') : t('收起会话')}</> : t('打开会话')}
+            {isAssistantOpen ? <><PanelRightClose className="w-4 h-4" />{t('收起会话')}</> : t('打开会话')}
             {!isAssistantOpen && workbench.count > 0 && (
               <span aria-hidden="true" className="min-w-[15px] h-[15px] px-1 rounded-full bg-[#245BDB] text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums shadow-xs">
                 {workbench.count > 9 ? '9+' : workbench.count}

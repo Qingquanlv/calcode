@@ -5,20 +5,23 @@ import {
   AlertTriangle,
   Calendar,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  Clock,
   CornerDownLeft,
   ExternalLink,
   GitBranch,
   GitPullRequest,
   HelpCircle,
-  List,
   Loader2,
+  MessageSquare,
   Pencil,
   RefreshCw,
   ShieldAlert,
+  X,
   Zap
 } from 'lucide-react'
 import type {
@@ -40,6 +43,17 @@ export interface TriageInboxPanelProps {
   embedded?: boolean
   visible: boolean
   items: TriageQueueItem[]
+  collapsed?: boolean
+  onCollapsedChange?: (collapsed: boolean) => void
+  filterTagId?: string | null
+  filterTagName?: string | null
+  onClearTagFilter?: () => void
+  focusItemKey?: string | null
+  onSelectItem?: (item: TriageQueueItem) => void
+  reviewWindowLabel?: string | null
+  etrByItemId?: ReadonlyMap<string, string>
+  onOpenTagChat?: (tagId: string) => void
+  onDiscussItem?: (item: TriageQueueItem) => void
   onRefresh: () => void
   onOpenTaskTab: (rowId: string) => void
   onOpenCalendarDate?: (startAt: number, eventId: string) => void
@@ -100,6 +114,20 @@ function formatWaitShort(waitingSinceAt: number): string {
   return m > 0 ? `${h}h${m}m` : `${h}h`
 }
 
+function formatCrossDayDate(ts: number | null | undefined): string | null {
+  if (!ts || !Number.isFinite(ts)) return null
+  const target = new Date(ts)
+  const now = new Date()
+  if (
+    target.getFullYear() === now.getFullYear() &&
+    target.getMonth() === now.getMonth() &&
+    target.getDate() === now.getDate()
+  ) {
+    return null
+  }
+  return `${target.getMonth() + 1}/${target.getDate()}`
+}
+
 function getCategoryMeta(item: TriageQueueItem): { label: string; color: string; dot: string } {
   const wait = formatWaitShort(item.waitingSinceAt)
   switch (item.category) {
@@ -137,16 +165,38 @@ export function TriageInboxPanel({
   embedded = false,
   visible,
   items,
+  collapsed: collapsedProp,
+  onCollapsedChange,
+  filterTagId,
+  filterTagName,
+  onClearTagFilter,
+  focusItemKey,
+  onSelectItem,
+  reviewWindowLabel,
+  etrByItemId,
+  onOpenTagChat,
+  onDiscussItem,
   onRefresh,
   onOpenTaskTab,
   onOpenCalendarDate,
   onOpenNativeByRowId,
+  onDeepDiveInMainChat,
   onResolved,
   onBoardChanged,
   onToast
 }: TriageInboxPanelProps) {
-  const [collapsed, setCollapsed] = useState(false)
-  const [showQueueList, setShowQueueList] = useState(false)
+  const [internalCollapsed, setInternalCollapsed] = useState(false)
+  const collapsed = collapsedProp ?? internalCollapsed
+  const setCollapsed = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) => {
+      const resolved = typeof next === 'function' ? next(collapsed) : next
+      if (collapsedProp === undefined) setInternalCollapsed(resolved)
+      onCollapsedChange?.(resolved)
+    },
+    [collapsed, collapsedProp, onCollapsedChange]
+  )
+  const [showQueueList, setShowQueueList] = useState(true)
+  const [expandAllQueue, setExpandAllQueue] = useState(false)
   const [blockersOnly, setBlockersOnly] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedOptionKey, setSelectedOptionKey] = useState<string>('A')
@@ -157,6 +207,8 @@ export function TriageInboxPanel({
   const [confirmCreatePrEventId, setConfirmCreatePrEventId] = useState<string | null>(null)
   const [optimisticHidden, setOptimisticHidden] = useState<Record<string, number>>({})
   const autoAnalyzedRef = useRef<Set<string>>(new Set())
+  const lastAppliedFocusKeyRef = useRef<string | null>(null)
+  const activeQueueRowRef = useRef<HTMLButtonElement | null>(null)
   const customInputRef = useRef<HTMLTextAreaElement | null>(null)
 
   // Clear optimistic-hidden entry once backend confirms newer message/stop state or bounce-back error
@@ -186,11 +238,33 @@ export function TriageInboxPanel({
   }, [items, optimisticHidden])
 
   const visibleItems = useMemo(() => {
-    if (!blockersOnly) return allAvailableItems
-    return allAvailableItems.filter(
+    let list = allAvailableItems
+    if (filterTagId) {
+      list = list.filter((item) => item.tagId === filterTagId)
+    }
+    if (!blockersOnly) return list
+    return list.filter(
       (item) => item.status !== 'answered' || Boolean(item.lastReplyError)
     )
-  }, [allAvailableItems, blockersOnly])
+  }, [allAvailableItems, blockersOnly, filterTagId])
+
+  useEffect(() => {
+    if (!focusItemKey) {
+      lastAppliedFocusKeyRef.current = null
+      return
+    }
+    if (lastAppliedFocusKeyRef.current === focusItemKey) return
+    const match = allAvailableItems.find(
+      (item) =>
+        item.itemId === focusItemKey ||
+        item.eventId === focusItemKey ||
+        item.rowId === focusItemKey
+    )
+    if (match) {
+      lastAppliedFocusKeyRef.current = focusItemKey
+      setSelectedId(match.itemId)
+    }
+  }, [focusItemKey, allAvailableItems])
 
   const blockerCount = useMemo(
     () =>
@@ -227,6 +301,7 @@ export function TriageInboxPanel({
     setCustomText('')
     setConfirmInterruptedId(null)
     setConfirmCreatePrEventId(null)
+    activeQueueRowRef.current?.scrollIntoView?.({ block: 'nearest' })
   }, [activeItem?.itemId, activeItem?.lastMessageTs])
 
   // When AI pre-analysis finishes for the focused item, keep default selection on recommended option
@@ -292,11 +367,19 @@ export function TriageInboxPanel({
     setSelectedId(item.itemId)
   }, [])
 
+  const selectQueueItem = useCallback(
+    (item: TriageQueueItem) => {
+      setSelectedId(item.itemId)
+      setCustomText('')
+      onSelectItem?.(item)
+    },
+    [onSelectItem]
+  )
+
   const stepSelection = (delta: number) => {
     if (visibleItems.length <= 1) return
     const nextIdx = (activeIndex + delta + visibleItems.length) % visibleItems.length
-    setSelectedId(visibleItems[nextIdx].itemId)
-    setCustomText('')
+    selectQueueItem(visibleItems[nextIdx])
   }
 
   const handleCyclePriority = async (item: TriageQueueItem) => {
@@ -852,199 +935,288 @@ export function TriageInboxPanel({
     }
   })()
 
+  const activeEtr = activeItem ? etrByItemId?.get(activeItem.itemId) ?? null : null
+  const canDiscuss = Boolean(onDiscussItem || onDeepDiveInMainChat)
+  const queueStripShown = !collapsed && showQueueList && visibleItems.length > 1
+  const scopeBadgeLabel = activeItem?.tagName
+    ? `#${activeItem.tagName}`
+    : activeItem?.projectName || null
+
   return (
-    <div className={embedded ? "w-full" : "px-3 pt-2 bg-[#FAFBFD] border-t border-[#EBEDF0] shrink-0"}>
+    <div
+      data-triage-dock=""
+      data-triage-collapsed={collapsed ? 'true' : 'false'}
+      className={embedded ? 'w-full' : 'px-3 pt-2 bg-[#FAFBFD] border-t border-[#DCE3F1] shrink-0'}
+    >
       <div className="rounded-xl border border-[#DCE2EC] bg-white shadow-[0_2px_10px_rgba(15,23,42,0.05)] overflow-hidden">
-        {/* Ultra-compact Header / 34px Collapsed Dock */}
-        {!embedded && <div
-          className={`min-h-[34px] px-3 py-1.5 bg-[#F7F9FC] flex items-center justify-between gap-2 ${
-            !collapsed ? 'border-b border-[#EEF0F4]' : ''
-          }`}
-        >
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={() => setCollapsed((v) => !v)}
-              title={collapsed ? t('展开待决策卡片') : t('收起待决策卡片')}
-              className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#1F2329] hover:text-[#245BDB] cursor-pointer shrink-0"
-            >
-              <Zap className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
-              <span>{t('待决策')}</span>
-            </button>
-
-            <span className="px-1.5 py-0 rounded-full text-[10.5px] font-semibold bg-[#245BDB] text-white tabular-nums shrink-0">
-              {activeItem
-                ? `${activeIndex + 1}/${visibleItems.length}`
-                : `0/${allAvailableItems.length}`}
-            </span>
-
-            {hasAnyBounceError && collapsed && (
-              <span className="w-2 h-2 rounded-full bg-[#DC2626] shrink-0" />
-            )}
-
-            {collapsed ? (
+        {/* Ultra-compact Header / 36px Collapsed Capsule Bar */}
+        {!embedded && (
+          <div
+            className={`min-h-[36px] px-3 py-1.5 flex items-center justify-between gap-2 transition-colors ${
+              collapsed
+                ? 'bg-[#EEF4FF] hover:bg-[#E4EEFF]'
+                : 'bg-[#F2F5FB] border-b border-[#E2E8F4]'
+            }`}
+          >
+            <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
               <button
                 type="button"
-                onClick={() => setCollapsed(false)}
-                className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer group text-[12px]"
+                onClick={() => setCollapsed((v) => !v)}
+                title={collapsed ? t('展开待决策卡片') : t('收起待决策卡片')}
+                className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#1F2329] hover:text-[#245BDB] cursor-pointer shrink-0"
               >
-                <span className="text-[#4E5969] group-hover:text-[#1F2329] truncate font-medium">
-                  {headerItem.taskTitle}
-                </span>
-                <span className="text-[#C2C6CE] shrink-0">·</span>
-                <span
-                  style={{ color: getCategoryMeta(headerItem).color }}
-                  className="text-[11px] shrink-0"
-                >
-                  {getCategoryMeta(headerItem).label}
-                </span>
+                <Zap className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
+                <span>{t('待决策')}</span>
               </button>
-            ) : (
-              <div className="inline-flex items-center gap-1 ml-1 text-[11px] shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setBlockersOnly(false)}
-                  className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
-                    !blockersOnly
-                      ? 'bg-[#EEF3FF] text-[#245BDB] font-medium'
-                      : 'text-[#646A73] hover:text-[#1F2329]'
-                  }`}
-                >
-                  {t('全部 ({0})', allAvailableItems.length)}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setBlockersOnly(true)}
-                  className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
-                    blockersOnly
-                      ? 'bg-[#EEF3FF] text-[#245BDB] font-medium'
-                      : 'text-[#646A73] hover:text-[#1F2329]'
-                  }`}
-                >
-                  {t('只看阻塞 ({0})', blockerCount)}
-                </button>
-              </div>
-            )}
-          </div>
 
-          <div className="flex items-center gap-0.5 shrink-0">
-            {!collapsed && visibleItems.length > 1 && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => stepSelection(-1)}
-                  title={t('上一条')}
-                  className="p-1 rounded hover:bg-[#E8ECF4] text-[#646A73] hover:text-[#1F2329] cursor-pointer"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => stepSelection(1)}
-                  title={t('下一条')}
-                  className="p-1 rounded hover:bg-[#E8ECF4] text-[#646A73] hover:text-[#1F2329] cursor-pointer"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
+              <span className="px-1.5 py-0 rounded-full text-[10.5px] font-semibold bg-[#245BDB] text-white tabular-nums shrink-0">
+                {activeItem
+                  ? `${activeIndex + 1}/${visibleItems.length}`
+                  : `0/${allAvailableItems.length}`}
+              </span>
 
-            {!collapsed && (
-              <>
+              {hasAnyBounceError && collapsed && (
+                <span className="w-2 h-2 rounded-full bg-[#DC2626] shrink-0" />
+              )}
+
+              {collapsed ? (
                 <button
                   type="button"
-                  onClick={() => setShowQueueList((v) => !v)}
-                  title={t('展开待决策列表')}
-                  className={`p-1 rounded cursor-pointer transition-colors ${
-                    showQueueList
-                      ? 'bg-[#DCE7FF] text-[#245BDB]'
-                      : 'hover:bg-[#E8ECF4] text-[#646A73] hover:text-[#1F2329]'
-                  }`}
+                  onClick={() => setCollapsed(false)}
+                  className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer group text-[12px]"
                 >
-                  <List className="w-3.5 h-3.5" />
+                  <span
+                    style={{ backgroundColor: getCategoryMeta(headerItem).dot }}
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                  />
+                  <span className="text-[#1F2329] group-hover:text-[#245BDB] truncate font-medium">
+                    {headerItem.taskTitle}
+                  </span>
+                  <span className="text-[#C2C6CE] shrink-0">·</span>
+                  <span
+                    style={{ color: getCategoryMeta(headerItem).color }}
+                    className="text-[11px] shrink-0"
+                  >
+                    {getCategoryMeta(headerItem).label}
+                  </span>
                 </button>
+              ) : (
+                <div className="inline-flex items-center gap-1 ml-0.5 text-[11px] flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBlockersOnly(false)
+                      if (filterTagId) onClearTagFilter?.()
+                    }}
+                    className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                      !blockersOnly && !filterTagId
+                        ? 'bg-[#245BDB] text-white font-medium'
+                        : 'bg-white border border-[#DCE3F1] text-[#646A73] hover:text-[#1F2329]'
+                    }`}
+                  >
+                    {t('全部 ({0})', allAvailableItems.length)}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBlockersOnly((v) => !v)}
+                    className={`px-1.5 py-0.5 rounded transition-colors cursor-pointer ${
+                      blockersOnly
+                        ? 'bg-[#245BDB] text-white font-medium'
+                        : 'bg-white border border-[#DCE3F1] text-[#646A73] hover:text-[#1F2329]'
+                    }`}
+                  >
+                    {t('只看阻塞 ({0})', blockerCount)}
+                  </button>
+                  {filterTagId && (
+                    <span
+                      data-triage-tag-filter={filterTagId}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 font-medium"
+                    >
+                      <span className="truncate max-w-[110px]">
+                        #{filterTagName || visibleItems[0]?.tagName || filterTagId}
+                      </span>
+                      <span className="tabular-nums">({visibleItems.length})</span>
+                      {onClearTagFilter && (
+                        <button
+                          type="button"
+                          aria-label={t('清除标签筛选')}
+                          onClick={onClearTagFilter}
+                          className="hover:text-amber-950 cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1 shrink-0">
+              {!collapsed && reviewWindowLabel && (
+                <span className="px-1.5 py-0.5 rounded bg-[#F0EBFF] text-[#6B3FD1] text-[10.5px] font-medium tabular-nums">
+                  {reviewWindowLabel}
+                </span>
+              )}
+
+              {!collapsed && visibleItems.length > 1 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => stepSelection(-1)}
+                    title={t('上一条')}
+                    className="p-0.5 rounded hover:bg-[#E4E9F4] text-[#646A73] hover:text-[#1F2329] cursor-pointer"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepSelection(1)}
+                    title={t('下一条')}
+                    className="p-0.5 rounded hover:bg-[#E4E9F4] text-[#646A73] hover:text-[#1F2329] cursor-pointer"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowQueueList((v) => !v)}
+                    title={showQueueList ? t('仅看单卡') : t('显示队列')}
+                    className="px-1.5 py-0.5 rounded text-[11px] text-[#646A73] hover:text-[#1F2329] hover:bg-[#E4E9F4] cursor-pointer transition-colors"
+                  >
+                    {showQueueList ? t('仅看单卡') : t('显示队列')}
+                  </button>
+                </>
+              )}
+
+              {!collapsed && (
                 <button
                   type="button"
                   onClick={onRefresh}
                   title={t('刷新待决策队列')}
-                  className="p-1 rounded hover:bg-[#E8ECF4] text-[#646A73] hover:text-[#1F2329] cursor-pointer"
+                  className="p-1 rounded hover:bg-[#E4E9F4] text-[#646A73] hover:text-[#1F2329] cursor-pointer"
                 >
                   <RefreshCw className="w-3 h-3" />
                 </button>
-              </>
-            )}
-
-            <button
-              type="button"
-              onClick={() => setCollapsed((v) => !v)}
-              title={collapsed ? t('展开待决策卡片') : t('收起待决策卡片')}
-              className="p-1 rounded hover:bg-[#E8ECF4] text-[#646A73] hover:text-[#1F2329] cursor-pointer"
-            >
-              {collapsed ? (
-                <ChevronUp className="w-3.5 h-3.5" />
-              ) : (
-                <ChevronDown className="w-3.5 h-3.5" />
               )}
-            </button>
-          </div>
-        </div>}
 
-        {/* Expanded Cursor-Style Option Card */}
+              <button
+                type="button"
+                onClick={() => setCollapsed((v) => !v)}
+                title={collapsed ? t('展开待决策卡片') : t('收起待决策卡片')}
+                className={`inline-flex items-center gap-0.5 rounded cursor-pointer transition-colors ${
+                  collapsed
+                    ? 'px-1.5 py-0.5 text-[11px] font-medium text-[#245BDB] hover:bg-[#DCE8FF]'
+                    : 'p-1 text-[#646A73] hover:text-[#1F2329] hover:bg-[#E4E9F4]'
+                }`}
+              >
+                {collapsed && <span>{t('展开决策卡')}</span>}
+                {collapsed ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Expanded Plan 2: Compact 1-Line Queue + Single Unified Action Card */}
         {!collapsed && (
-          <div className={embedded ? "" : "max-h-[52vh] overflow-y-auto divide-y divide-[#F0F1F4]"}>
-            {/* Optional Queue Quick-Jump List */}
-            {showQueueList && visibleItems.length > 0 && (
-              <div className="max-h-[132px] overflow-y-auto bg-[#FAFBFD] divide-y divide-[#F0F1F4]">
-                {visibleItems.map((item, idx) => {
-                  const isSelected = activeItem?.itemId === item.itemId
-                  const catMeta = getCategoryMeta(item)
-                  const tMeta = getToolLabel(item.tool)
-                  return (
-                    <div
-                      key={item.itemId}
-                      onClick={() => {
-                        setSelectedId(item.itemId)
-                        setShowQueueList(false)
-                      }}
-                      className={`px-3 py-1.5 flex items-center gap-2 cursor-pointer transition-colors ${
-                        isSelected ? 'bg-[#EEF3FF]' : 'hover:bg-white'
-                      }`}
-                    >
-                      <span className="w-3.5 text-[10.5px] font-semibold text-[#8F959E] tabular-nums shrink-0 text-center">
-                        {idx + 1}
-                      </span>
-                      <span
-                        style={{ backgroundColor: catMeta.dot }}
-                        className="w-1.5 h-1.5 rounded-full shrink-0"
-                      />
-                      <span className="flex-1 min-w-0 text-[12px] font-medium text-[#1F2329] truncate">
-                        {item.taskTitle}
-                      </span>
-                      {item.lastReplyError && (
-                        <span
-                          title={t('上次发送失败：{0}', item.lastReplyError)}
-                          className="w-1.5 h-1.5 rounded-full bg-[#DC2626] shrink-0"
-                        />
-                      )}
-                      <span className="text-[11px] text-[#8F959E] shrink-0">{tMeta.shortLabel}</span>
-                      <span
-                        style={{ color: catMeta.color }}
-                        className="text-[11px] font-medium shrink-0 tabular-nums"
+          <div className={embedded ? '' : 'max-h-[48vh] overflow-y-auto divide-y divide-[#EBEDF0]'}>
+            {/* Plan 2 Compact 1-Line Queue Strip (3.5-row peek + explicit expand-all toggle when > 3 items) */}
+            {showQueueList && visibleItems.length > 1 && (
+              <div data-triage-queue-strip="" className="bg-[#FAFBFD]">
+                <div
+                  className={`${
+                    expandAllQueue ? 'max-h-[240px]' : 'max-h-[116px]'
+                  } overflow-y-auto px-2 py-1.5 space-y-1`}
+                >
+                  {visibleItems.map((item) => {
+                    const isSelected = activeItem?.itemId === item.itemId
+                    const catMeta = getCategoryMeta(item)
+                    const crossDay = formatCrossDayDate(item.startAt ?? item.waitingSinceAt)
+                    const itemEtr = etrByItemId?.get(item.itemId)
+                    return (
+                      <button
+                        key={item.itemId}
+                        ref={isSelected ? activeQueueRowRef : undefined}
+                        type="button"
+                        data-triage-queue-item={item.itemId}
+                        aria-pressed={isSelected}
+                        onClick={() => selectQueueItem(item)}
+                        className={`w-full px-2 py-1 rounded-lg flex items-center gap-1.5 text-left text-[11.5px] border cursor-pointer transition-colors ${
+                          isSelected
+                            ? 'bg-[#EDF3FF] border-[#93B4FF] text-[#1F2329] font-semibold shadow-[inset_3px_0_0_#245BDB]'
+                            : 'bg-white border-transparent hover:border-[#E2E5EC] text-[#4E5969]'
+                        }`}
                       >
-                        {catMeta.label}
-                      </span>
-                    </div>
-                  )
-                })}
+                        <span
+                          style={{ backgroundColor: catMeta.dot }}
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                        />
+                        <span className="flex-1 min-w-0 truncate">{item.taskTitle}</span>
+                        {item.lastReplyError && (
+                          <span
+                            title={t('上次发送失败：{0}', item.lastReplyError)}
+                            className="w-1.5 h-1.5 rounded-full bg-[#DC2626] shrink-0"
+                          />
+                        )}
+                        {crossDay && (
+                          <span
+                            data-cross-day-date={crossDay}
+                            className="px-1 py-0 rounded bg-[#F2F3F5] text-[#646A73] text-[10px] tabular-nums shrink-0"
+                          >
+                            {crossDay}
+                          </span>
+                        )}
+                        <span className="text-[10.5px] text-[#8F959E] tabular-nums shrink-0">
+                          {itemEtr ?? formatWaitShort(item.waitingSinceAt)}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+                {visibleItems.length > 3 && (
+                  <button
+                    type="button"
+                    onClick={() => setExpandAllQueue((v) => !v)}
+                    className="w-full py-1 px-2.5 border-t border-[#EEF0F4] bg-[#F5F7FB] hover:bg-[#ECF1FA] text-[10.5px] text-[#4E5969] hover:text-[#245BDB] flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                  >
+                    {expandAllQueue ? (
+                      <>
+                        <ChevronUp className="w-3 h-3" />
+                        <span>{t('收起列表')}</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="w-3 h-3" />
+                        <span>{t('展开全部 {0} 项（可滚动查看剩余 {1} 项）', visibleItems.length, visibleItems.length - 3)}</span>
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
             )}
 
             {!activeItem ? (
-              <div className="px-3 py-4 text-center text-[12px] text-[#8F959E]">
-                {t('当前没有处于反问或报错阻塞中的任务，可切换「全部」查看待验收项。')}
+              <div className="px-3 py-4 text-center text-[12px] text-[#8F959E] space-y-1.5">
+                <div>
+                  {filterTagId
+                    ? t('当前标签下暂无待决策项，可清除筛选查看全部。')
+                    : t('当前没有处于反问或报错阻塞中的任务，可切换「全部」查看待验收项。')}
+                </div>
+                {filterTagId && onClearTagFilter && (
+                  <button
+                    type="button"
+                    onClick={onClearTagFilter}
+                    className="text-[#245BDB] hover:underline cursor-pointer text-[11.5px]"
+                  >
+                    {t('清除标签筛选')}
+                  </button>
+                )}
               </div>
             ) : (
-              <div className="p-3 space-y-2.5 select-text">
+              <div className="p-3 space-y-2 select-text">
                 {/* Bounce-back Error Alert */}
                 {activeItem.lastReplyError && (
                   <div className="px-2.5 py-1.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-[#B91C1C] text-[11.5px] flex items-start gap-1.5">
@@ -1056,34 +1228,49 @@ export function TriageInboxPanel({
                   </div>
                 )}
 
-                {/* Clean Task Title + Dot-Separated Meta + Signature 「↗ 打开子会话」 */}
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {activeCategoryMeta && (
+                {/* Clean Context Header: omit duplicated title & ETR when already highlighted in top queue strip */}
+                <div className="space-y-1">
+                  {!queueStripShown && (
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {activeCategoryMeta && (
+                          <span
+                            style={{ backgroundColor: activeCategoryMeta.dot }}
+                            className="w-2 h-2 rounded-full shrink-0"
+                          />
+                        )}
                         <span
-                          style={{ backgroundColor: activeCategoryMeta.dot }}
-                          className="w-2 h-2 rounded-full shrink-0"
-                        />
+                          data-triage-card-title=""
+                          className="text-[13px] font-semibold text-[#1F2329] leading-snug truncate"
+                        >
+                          {activeItem.taskTitle}
+                        </span>
+                      </div>
+                      {activeEtr && (
+                        <span
+                          data-triage-etr=""
+                          className="inline-flex items-center gap-1 text-[11px] text-[#6B3FD1] font-medium tabular-nums shrink-0"
+                        >
+                          <Clock className="w-3 h-3" />
+                          <span>{activeEtr}</span>
+                        </span>
                       )}
-                      <span className="text-[13px] font-semibold text-[#1F2329] leading-snug truncate">
-                        {activeItem.taskTitle}
-                      </span>
                     </div>
-                    <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 text-[11px] text-[#646A73] pl-3.5">
-                      <span>{activeItem.projectName || t('未关联项目')}</span>
-                      <span className="text-[#D0D3D8]">·</span>
-                      <span>{activeToolMeta?.shortLabel}</span>
-                      <span className="text-[#D0D3D8]">·</span>
-                      <span data-task-source={activeItem.sourceKind || 'manual'}>
-                        {sourceLabel(activeItem.sourceKind)}
-                      </span>
+                  )}
+
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-[#646A73]">
+                    <div className="flex items-center flex-wrap gap-x-1.5 gap-y-0.5 min-w-0">
+                      {activeCategoryMeta && (
+                        <span style={{ color: activeCategoryMeta.color }} className="font-medium shrink-0">
+                          {activeCategoryMeta.label}
+                        </span>
+                      )}
                       <span className="text-[#D0D3D8]">·</span>
                       <button
                         type="button"
                         onClick={() => void handleCyclePriority(activeItem)}
                         title={t('点击切换优先级 (P0 → P1 → P2)')}
-                        className={`font-semibold cursor-pointer hover:underline ${
+                        className={`font-semibold cursor-pointer hover:underline shrink-0 ${
                           activeItem.priority === 'P0'
                             ? 'text-[#B91C1C]'
                             : activeItem.priority === 'P1'
@@ -1093,49 +1280,79 @@ export function TriageInboxPanel({
                       >
                         {activeItem.priority}
                       </button>
-                      {activeCategoryMeta && (
+                      <span className="text-[#D0D3D8]">·</span>
+                      <span data-task-source={activeItem.sourceKind || 'manual'} className="shrink-0">
+                        {sourceLabel(activeItem.sourceKind)}
+                      </span>
+                      {scopeBadgeLabel && !filterTagId && (
                         <>
                           <span className="text-[#D0D3D8]">·</span>
-                          <span style={{ color: activeCategoryMeta.color }} className="font-medium">
-                            {activeCategoryMeta.label}
-                          </span>
+                          {activeItem.tagId && onOpenTagChat ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenTagChat(activeItem.tagId!)}
+                              title={t('打开标签主会话')}
+                              className="truncate max-w-[130px] text-[#4E5969] hover:text-[#245BDB] hover:underline cursor-pointer"
+                            >
+                              {scopeBadgeLabel}
+                            </button>
+                          ) : (
+                            <span className="truncate max-w-[130px] text-[#4E5969]">{scopeBadgeLabel}</span>
+                          )}
                         </>
                       )}
                       {activeItem.reasons
                         .filter((r) => r === t('已超排期') || r === t('临近截止'))
                         .map((r, i) => (
-                          <span key={`${r}-${i}`} className="inline-flex items-center gap-1.5">
+                          <span key={`${r}-${i}`} className="inline-flex items-center gap-1.5 shrink-0">
                             <span className="text-[#D0D3D8]">·</span>
                             <span className="text-[#D97706]">{r}</span>
                           </span>
                         ))}
                     </div>
-                  </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
-                    {isSessionItem && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenTaskTab(activeItem.rowId)}
-                        title={t('打开该任务完整子会话 Tab')}
-                        className="h-[26px] px-2 rounded-lg border border-[#DEE0E3] bg-white hover:border-[#C9DCFF] hover:bg-[#EEF3FF] text-[11.5px] font-medium text-[#1F2329] hover:text-[#245BDB] inline-flex items-center gap-1 cursor-pointer transition-colors"
-                      >
-                        <ExternalLink className="w-3 h-3" />
-                        <span>{t('打开子会话')}</span>
-                      </button>
-                    )}
-                    {!isSessionItem && auto && onOpenCalendarDate && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onOpenCalendarDate(activeItem.startAt ?? Date.now(), auto.eventId)
-                        }
-                        className="h-[26px] px-2 rounded-lg border border-[#DEE0E3] bg-white hover:bg-[#F5F6F7] text-[11.5px] font-medium text-[#4E5969] inline-flex items-center gap-1 cursor-pointer"
-                      >
-                        <Calendar className="w-3 h-3" />
-                        <span>{t('查看日历')}</span>
-                      </button>
-                    )}
+                    <div className="flex items-center gap-2 shrink-0">
+                      {canDiscuss && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (onDiscussItem) {
+                              onDiscussItem(activeItem)
+                            } else if (onDeepDiveInMainChat) {
+                              onDeepDiveInMainChat(t('关于「{0}」：', activeItem.taskTitle))
+                            }
+                          }}
+                          title={t('带入下方讨论')}
+                          className="inline-flex items-center gap-1 text-[#245BDB] hover:underline font-medium cursor-pointer"
+                        >
+                          <MessageSquare className="w-3 h-3" />
+                          <span>{t('讨论')}</span>
+                        </button>
+                      )}
+                      {isSessionItem && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenTaskTab(activeItem.rowId)}
+                          title={t('打开该任务完整子会话 Tab')}
+                          className="inline-flex items-center gap-1 text-[#4E5969] hover:text-[#245BDB] hover:underline cursor-pointer"
+                        >
+                          <ExternalLink className="w-3 h-3" />
+                          <span>{t('打开子会话')}</span>
+                        </button>
+                      )}
+                      {!isSessionItem && auto && onOpenCalendarDate && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onOpenCalendarDate(activeItem.startAt ?? Date.now(), auto.eventId)
+                          }
+                          className="inline-flex items-center gap-1 text-[#4E5969] hover:text-[#245BDB] hover:underline cursor-pointer"
+                        >
+                          <Calendar className="w-3 h-3" />
+                          <span>{t('查看日历')}</span>
+                        </button>
+                      )}
+                    </div>
                   </div>
                 </div>
 
@@ -1186,11 +1403,15 @@ export function TriageInboxPanel({
                   </div>
                 )}
 
-                {/* AGY / Cursor-Style Decision Question Prompt (Question first, then Options) */}
+                {/* AGY / Cursor-Style Completion Summary or Decision Question */}
                 {decisionQuestion && (
                   <div data-triage-question="" className="space-y-1">
                     <div className="flex items-start gap-1.5">
-                      <HelpCircle className="w-3.5 h-3.5 text-[#245BDB] shrink-0 mt-[3px]" />
+                      {isReadyProfile && !(auto && auto.pendingCommentCount > 0) ? (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[#15803D] shrink-0 mt-[3px]" />
+                      ) : (
+                        <HelpCircle className="w-3.5 h-3.5 text-[#245BDB] shrink-0 mt-[3px]" />
+                      )}
                       <div className="text-[12.5px] font-medium text-[#1F2329] leading-relaxed whitespace-pre-wrap break-words max-h-[84px] overflow-y-auto min-w-0 flex-1">
                         {decisionQuestion}
                       </div>

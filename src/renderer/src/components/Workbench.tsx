@@ -40,18 +40,46 @@ export function useWorkbench(
   const [windowId, setWindowId] = useState('')
   const [entryId, setEntryId] = useState('')
   const [opened, setOpened] = useState<string[]>([])
+  const [triageExpanded, setTriageExpanded] = useState(true)
+  const [triageTagId, setTriageTagId] = useState<string | null>(null)
   const open = useCallback(
     (next: Panel, id?: string, key?: string) => {
-      if (next.startsWith('tag:')) setOpened((prev) => (prev.includes(next) ? prev : [...prev, next]))
-      if (next === 'review' && id) {
-        setWindowId(id)
-        setEntryId(key ?? '')
+      if (next.startsWith('tag:')) {
+        setOpened((prev) => (prev.includes(next) ? prev : [...prev, next]))
+        setPanel(next)
+        show()
+        return
+      }
+      if (next === 'review') {
+        if (id) setWindowId(id)
+        if (key !== undefined) setEntryId(key)
+        setTriageTagId(null)
+        setTriageExpanded(true)
+        setPanel('main')
+        show()
+        return
       }
       setPanel(next)
       show()
     },
     [show]
   )
+  const openTriage = useCallback(
+    (options?: { tagId?: string | null; itemKey?: string | null; windowId?: string | null }) => {
+      if (options?.windowId) setWindowId(options.windowId)
+      if (options?.itemKey !== undefined) setEntryId(options.itemKey ?? '')
+      setTriageTagId(options?.tagId ?? null)
+      setTriageExpanded(true)
+      setPanel('main')
+      show()
+    },
+    [show]
+  )
+  const closeTag = useCallback((tagId: string) => {
+    const key = `tag:${tagId}`
+    setOpened((prev) => prev.filter((item) => item !== key))
+    setPanel((prev) => (prev === key ? 'main' : prev))
+  }, [])
   const addTag = useCallback(
     async (name: string, projectId: string | null) => {
       const tag = await window.api.upsertTag({ name, projectId })
@@ -95,10 +123,10 @@ export function useWorkbench(
     () =>
       new Set(
         snapshot.tasks
-          .filter((task) => panel === 'review' && selected && task.dependsOnEventIds?.includes(selected.key))
+          .filter((task) => panel === 'main' && triageExpanded && selected && task.dependsOnEventIds?.includes(selected.key))
           .map((task) => task.eventId)
       ),
-    [snapshot, selected, panel]
+    [snapshot, selected, panel, triageExpanded]
   )
   const marks = useMemo(
     () =>
@@ -135,10 +163,16 @@ export function useWorkbench(
     () => ({
       snapshot,
       open,
+      openTriage,
+      closeTag,
       addTag,
       save,
       panel,
       opened,
+      triageExpanded,
+      setTriageExpanded,
+      triageTagId,
+      setTriageTagId,
       agenda,
       all,
       entries,
@@ -154,7 +188,28 @@ export function useWorkbench(
       byRow: index.byRow,
       toast
     }),
-    [snapshot, open, addTag, save, panel, opened, agenda, all, entries, index, slot, selected, advanceAfterReceipt, affected, marks, toast]
+    [
+      snapshot,
+      open,
+      openTriage,
+      closeTag,
+      addTag,
+      save,
+      panel,
+      opened,
+      triageExpanded,
+      triageTagId,
+      agenda,
+      all,
+      entries,
+      index,
+      slot,
+      selected,
+      advanceAfterReceipt,
+      affected,
+      marks,
+      toast
+    ]
   )
 }
 

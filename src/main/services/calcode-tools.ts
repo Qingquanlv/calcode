@@ -17,6 +17,11 @@ import {
   formatCalendarToolLabel
 } from './tools/calendar-tools'
 import {
+  CHIEF_OF_STAFF_TOOL_DEFINITIONS,
+  executeChiefOfStaffTool,
+  formatChiefOfStaffToolLabel
+} from './tools/chief-of-staff-tools'
+import {
   MEMORY_AND_SKILL_TOOL_DEFINITIONS,
   executeMemoryAndSkillTool,
   formatMemoryAndSkillToolLabel
@@ -38,7 +43,8 @@ export const MANUAL_CHAT_TOOLS: OpenAiToolDefinition[] = [
   ...MEMORY_AND_SKILL_TOOL_DEFINITIONS,
   ...BOARD_AND_SESSION_TOOL_DEFINITIONS,
   ...CALENDAR_TOOL_DEFINITIONS,
-  ...AUTOMATION_CONTROL_TOOL_DEFINITIONS
+  ...AUTOMATION_CONTROL_TOOL_DEFINITIONS,
+  ...CHIEF_OF_STAFF_TOOL_DEFINITIONS
 ]
 
 export function formatToolDisplayLabel(name: string, args: Record<string, unknown>): string {
@@ -67,6 +73,9 @@ export function formatToolDisplayLabel(name: string, args: Record<string, unknow
     case 'control_automation_task':
     case 'publish_automation_task':
       return formatAutomationControlToolLabel(name, args)
+    case 'delegate_tag_goal':
+    case 'advance_pending_subsessions':
+      return formatChiefOfStaffToolLabel(name, args)
     default:
       return t('调用 {0}', name)
   }
@@ -152,6 +161,9 @@ export async function executeCalCodeTool(
       case 'control_automation_task':
       case 'publish_automation_task':
         return await executeAutomationControlTool(name, args, ctx)
+      case 'delegate_tag_goal':
+      case 'advance_pending_subsessions':
+        return await executeChiefOfStaffTool(name, args, ctx)
       default:
         return { ok: false, result: { error: `未知工具: ${name}` } }
     }

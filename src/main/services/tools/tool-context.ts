@@ -27,6 +27,7 @@ import type { resolveProjectRemoteSource } from '../project-git-service'
 import { redactSecrets } from '../secret-redaction'
 import type { SettingsStore } from '../settings-store'
 import type { TaskDeliveryVerifier } from '../task-delivery-verifier'
+import type { TriageQueueService } from '../triage-queue-service'
 import type { WorkTaskService } from '../work-task-service'
 
 export interface ToolExecutionContext {
@@ -39,6 +40,7 @@ export interface ToolExecutionContext {
   calendarSessionScheduler?: CalendarSessionScheduler
   taskDeliveryVerifier?: TaskDeliveryVerifier
   outboxService?: AutomationOutboxService
+  triageQueueService?: TriageQueueService
   defaultWindowStart: number
   defaultWindowEnd: number
   nowMs: number
