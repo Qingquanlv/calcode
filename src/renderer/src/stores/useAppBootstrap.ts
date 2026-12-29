@@ -88,6 +88,7 @@ export function mountAppBootstrap(options: AppBootstrapOptions = {}): () => void
     refreshAutomationActionCount()
     useAutomationStore.getState().bumpAutomationRevision()
     useCalendarStore.getState().bumpCalendarRefresh()
+    useBoardStore.getState().invalidateBoard()
   })
   if (unsubAutomation) unsubscribers.push(unsubAutomation)
 

@@ -11,6 +11,37 @@ afterEach(() => {
   vi.unstubAllEnvs()
 })
 
+it('detects committed external calendar edits once, ignoring its own writes and rollbacks', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'calcode-change-'))
+  const file = join(dir, 'tasks.sqlite')
+  const desktop = new AppCacheDb(file)
+  const writer = new AppCacheDb(file)
+  try {
+    const changed = desktop.trackExternalChanges()
+    const event = { title: 'Nightly check', startAt: 1000, endAt: 2000 }
+    expect(changed()).toBe(false)
+    desktop.createLocalCalendarEvent(event)
+    expect(changed()).toBe(false)
+    expect(() => writer.runInTransaction(() => {
+      writer.createLocalCalendarEvent(event)
+      expect(changed()).toBe(false)
+      throw new Error('cancel')
+    })).toThrow('cancel')
+    expect(changed()).toBe(false)
+    const saved = writer.createLocalCalendarEvent({ ...event, title: 'External task' })
+    expect(changed()).toBe(true)
+    expect(changed()).toBe(false)
+    expect(desktop.getEffectiveCalendarEvent(saved.eventId)?.title).toBe('External task')
+    writer.deleteLocalCalendarEvent({ eventId: saved.eventId })
+    expect(changed()).toBe(true)
+    expect(desktop.getEffectiveCalendarEvent(saved.eventId)).toBeUndefined()
+  } finally {
+    writer.close()
+    desktop.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 it('reuses unchanged calendar reads but invalidates on local and external commits and time zone changes', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   vi.stubEnv('TZ', 'Asia/Shanghai')

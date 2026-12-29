@@ -1,6 +1,6 @@
 import type { Workbench } from './Workbench'
 import { ganttWindow, layoutGanttGroups, type GanttWindow } from '../utils/gantt-window'
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { t } from '../../../shared/i18n'
 import {
   AtSign,
@@ -19,7 +19,7 @@ import {
   Tag
 } from 'lucide-react'
 import { isTaskPriority, resolveTaskSourceKind, type GanttRow } from '../../../shared/types'
-import { deriveTagRollupStatus, type TagRollupStatus } from '../../../shared/workbench'
+import { deriveTagRollupStatus, type TagRollupStatus, type WorkTask } from '../../../shared/workbench'
 import { type ExternalOpenMode } from './ExternalOpenSplitButton'
 import { ProviderBrandIcon, toolToBrandPreset } from './ProviderBrandIcon'
 import { TaskStatusBadge } from './TaskMetaBadges'
@@ -363,6 +363,21 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
   )
 }
 
+function dispatchLabel(task: WorkTask) {
+  if (task.runState === 'stopping') return t('停止中')
+  if (!task.autoCreateSession || task.closedAt) return null
+  switch (task.status) {
+    case 'pending': return t('待启动')
+    case 'queued': return t('排队中')
+    case 'preparing': return t('准备工作目录')
+    case 'running': return t('启动中')
+    case 'interrupted': return t('启动中断')
+    case 'missed': return t('已错过')
+    case 'failed': return t('启动失败')
+    default: return null
+  }
+}
+
 export function ProjectGroupTable({
   workbench,
   groups,
@@ -388,6 +403,11 @@ export function ProjectGroupTable({
   onJumpToCalendar
 }: ProjectGroupTableProps) {
   const tableId = useId()
+  const snapshot = workbench?.snapshot
+  const tasks = useMemo(() => new Map(snapshot?.tasks?.map(task => [task.eventId, task])), [snapshot?.tasks])
+  const managed = useMemo(() => new Set(
+    snapshot?.tags?.filter(tag => tag.handoffMode === 'managed').map(tag => tag.id)
+  ), [snapshot?.tags])
   const visible = rowWindow ?? ganttWindow(layoutGanttGroups(groups, collapsedProjects))
   const rowClick = useTaskRowClick({
     autoAttachOnClick,
@@ -692,6 +712,9 @@ export function ProjectGroupTable({
                 const toolMeta = row.tool ? TOOL_META[row.tool] : null
                 const isSelected = selectedRowId === row.rowId || (workbench?.panel==='review' && workbench.selected?.item?.rowId===row.rowId)
                 const affected = workbench && row.plannedBlocks.some(b=>workbench.affected.has(b.eventId))
+                const task = row.plannedBlocks.length === 1 ? tasks.get(row.plannedBlocks[0].eventId) : undefined
+                const dispatch = task && !row.sessionId && !row.completion && dispatchLabel(task)
+                const managedTask = task?.handoffGate && task.tagId && managed.has(task.tagId)
                 const isLinked = row.tool !== null && row.sessionId !== null
                 const project = rowProjectName(row)
                 const isTagGroup = group.groupKind === 'tag' || group.groupKey.startsWith('task:')
@@ -766,7 +789,9 @@ export function ProjectGroupTable({
                             …{row.sessionId.slice(-5)}
                           </span>
                         )}
-                        {workbench && ['ready_review','answered'].includes(workbench.byRow.get(row.rowId)?.category ?? '')
+                        {dispatch
+                          ? <span className="shrink-0 text-[10px] text-amber-700" title={task?.queueReason}>{dispatch}</span>
+                          : workbench && ['ready_review','answered'].includes(workbench.byRow.get(row.rowId)?.category ?? '')
                           ? <span className="text-[10px] text-emerald-700">{t('待验收')}</span>
                           : <TaskStatusBadge
                           status={row.status}
@@ -809,7 +834,7 @@ export function ProjectGroupTable({
                             {priority}
                           </span>
                           <span data-task-source={source} title={t('任务来源：{0}', TASK_SOURCE_META[source].label)} className="shrink-0">
-                            {TASK_SOURCE_META[source].shortLabel}
+                            {managedTask ? t('托管串联') : TASK_SOURCE_META[source].shortLabel}
                           </span>
                           {toolMeta && (
                             <span title={toolMeta.label} className="inline-flex min-w-0 items-center gap-1">

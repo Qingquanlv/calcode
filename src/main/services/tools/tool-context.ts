@@ -11,6 +11,7 @@ import type {
   SessionRuntimeState,
   TagRecord,
   TaskChatActiveSkill,
+  TaskChatMessage,
   ToolType
 } from '../../../shared/types'
 import { LAUNCHER_TOOLS } from '../../../shared/agents'
@@ -36,6 +37,7 @@ export interface ToolExecutionContext {
   cache: AppCacheDb
   settingsStore: SettingsStore
   memoryStore?: MemoryStore
+  userMessage?: Pick<TaskChatMessage, 'id' | 'threadId' | 'content'>
   workTaskService?: WorkTaskService
   calendarSessionScheduler?: CalendarSessionScheduler
   taskDeliveryVerifier?: TaskDeliveryVerifier
@@ -61,7 +63,9 @@ export interface ToolExecutionContext {
   loadedSkill: TaskChatActiveSkill | null
   onSkillLoaded?: (skill: TaskChatActiveSkill) => void
   onAutomationSaved?: () => void
+  onTagPlanChanged?: (tagId: string) => void
   createdCalendarEventIds?: string[]
+  delegationResults?: Array<{ request: unknown; result: unknown }>
   onboardingExample?: number
 }
 

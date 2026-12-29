@@ -210,6 +210,8 @@ export type SubtaskPrState = 'open' | 'merged' | 'closed'
 export type SubtaskPrCiStatus = 'pending' | 'passing' | 'failing'
 
 export interface CalendarEventAutomation {
+  /** Captured at creation by a trusted plan. Editable event notes never grant permission. */
+  handoffGate?: 'auto' | 'human' | null
   eventId: string
   projectId: string | null
   projectName: string | null

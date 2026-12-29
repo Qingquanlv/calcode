@@ -1,3 +1,4 @@
+import { useChiefOfStaffNudges } from './hooks/useChiefOfStaff'
 import { QuotaBar } from './components/QuotaBar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ALL_REVIEWS, AttentionChips, useWorkbench } from './components/Workbench'
@@ -23,6 +24,7 @@ import { BindSessionModal, type BindModalMode } from './components/BindSessionMo
 import { CalendarPullConfirmModal } from './components/CalendarPullConfirmModal'
 import { CalendarView } from './components/CalendarView'
 import { getAppModalState } from './utils/dialog-focus'
+import { watchDesktopClock } from './utils/desktop-clock'
 import { calendarPeriodForGantt, computeCalendarRange, type CalendarPeriod } from './utils/calendar-range'
 import { customTimeWindow, shiftTimeRange, type TimeRange } from './utils/time-range'
 import { DashboardView } from './components/DashboardView'
@@ -431,13 +433,8 @@ export function App() {
   }, [])
 
   const minuteNowMs = Math.floor(nowMs / 60_000) * 60_000
-
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setNowMs(Date.now())
-    }, 30_000)
-    return () => clearInterval(timer)
-  }, [])
+  useChiefOfStaffNudges(minuteNowMs, showToast)
+  useEffect(() => watchDesktopClock(setNowMs), [])
 
   const boardTagOptions = useMemo(
     () => collectBoardTagOptions(rows, t('无标签'), t('未命名标签')),

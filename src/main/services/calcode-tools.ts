@@ -47,6 +47,17 @@ export const MANUAL_CHAT_TOOLS: OpenAiToolDefinition[] = [
   ...CHIEF_OF_STAFF_TOOL_DEFINITIONS
 ]
 
+// Keep preview permissions fail-closed when new tools are added.
+const TAG_PREVIEW_TOOLS = new Set([
+  'load_skill', 'memory_search', 'memory_get', 'list_calendar_events', 'inspect_automation_status',
+  'list_tasks', 'get_session_turns', 'search_sessions', 'search_chat_history', 'get_dashboard_metrics',
+  'list_repo_work_items', 'get_repo_work_item', 'propose_tag_plan'
+])
+
+export function isTagPreviewTool(name: string): boolean {
+  return TAG_PREVIEW_TOOLS.has(name)
+}
+
 export function formatToolDisplayLabel(name: string, args: Record<string, unknown>): string {
   switch (name) {
     case 'propose_tag_plan': return t('拆解任务')
@@ -98,11 +109,10 @@ export async function executeCalCodeTool(
       // The timeline indexes events with a project label. This is a local label only, never a directory.
       args = { projectName: t('个人计划'), title: t('梳理本周计划'), startAt, endAt: startAt + 30 * 60_000 }
     }
-    // Explicit but malformed times must never fall back to now or the old event time.
+    // Enforce the same scope even if a model returns a tool that was not advertised.
     if (ctx.tagId && (ctx.previewOnly || ctx.loadedSkill === 'breakdown')) {
       ctx.previewOnly = true
-      if (['create_calendar_event','update_calendar_event','delete_calendar_event','submit_automation_task',
-        'control_automation_task','publish_automation_task','memory_write'].includes(name)) {
+      if (!isTagPreviewTool(name)) {
         throw new Error(t('拆解阶段仅允许生成草案，请使用 propose_tag_plan'))
       }
     }

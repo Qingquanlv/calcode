@@ -183,12 +183,19 @@ describe('human review capacity', () => {
       { ...item('blocker', 'questioning', 'a'), rowId: 'old-row', lastMessageTs: 2 },
       item('blocker', 'error', 'a'), item('review', 'ready_review', 'b')
     ]
-    const agenda = buildReviewAgenda(data, reviews, now, {
+    const chats = {
       main: 'question', 'tag:a': 'plan', 'tag:b': 'error', 'tag:removed': 'plan', 'ephemeral:temp': 'error'
-    })
-    expect(agenda.windows[0].used).toBe(55)
+    } as const
+    const agenda = buildReviewAgenda(data, reviews, now, chats)
+    expect(agenda.windows[0]).toMatchObject({ used: 45, capacity: 60, bufferMinutes: 12 })
     expect(agenda.windows[0].entries[0]).toMatchObject({ key: 'blocker', minutes: 5 })
-    expect(agenda.windows[0].entries.at(-1)?.key).toBe('running')
+    expect(agenda.windows[0].entries.at(-1)?.key).toBe('review')
+    const longer = buildReviewAgenda({
+      ...data, events: [{ ...data.events[0], endAt: time(130) }]
+    }, reviews, now, chats)
+    expect(longer.windows[0]).toMatchObject({ used: 55, capacity: 70, bufferMinutes: 14 })
+    expect(longer.windows[0].entries.at(-1)?.key).toBe('running')
+    expect(longer.attention.map(e => e.key)).toEqual(agenda.attention.map(e => e.key))
     expect(agenda.attention.map(e => e.key)).toEqual(['blocker', 'chat:main', 'chat:tag:a', 'chat:tag:b', 'review'])
     const index = indexAttention(agenda.attention, [
       { rowId: 'new-row', tagId: 'a', status: 'questioning', plannedBlocks: [{ eventId: 'blocker' }] } as GanttRow,

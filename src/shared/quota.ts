@@ -5,7 +5,7 @@ export function currentQuota(item: QuotaItem, now: number): QuotaItem {
   if (item.observedAt === null) return item
   const old = now - item.observedAt >= 900_000
   if (item.prepaidBalance) {
-    if (item.status === 'stale') return item
+    if (item.status === 'stale' || item.status === 'error') return item
     if (old) return { ...item, status: 'stale', unavailableReason: 'outdated' }
     return { ...item, status: 'ok', unavailableReason: null }
   }

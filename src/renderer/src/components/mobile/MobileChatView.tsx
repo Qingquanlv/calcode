@@ -28,7 +28,8 @@ import type {
   TaskChatImageAttachment,
   TriageQueueItem
 } from '../../../../shared/types'
-import { deriveTagRollupStatus, type Breakdown } from '../../../../shared/workbench'
+import { useTagPlan } from '../../hooks/useTagPlan'
+import { deriveTagRollupStatus } from '../../../../shared/workbench'
 import { ProviderBrandIcon, toolToBrandPreset } from '../ProviderBrandIcon'
 import { MobileMast } from './MobileMast'
 import { clock, dayLabel, localDay, taskStyles, toolLabel } from './mobile-tasks'
@@ -159,8 +160,6 @@ export function MobileChatView({
   }, [baseline, storageKey, seen])
   const [searchQuery, setSearchQuery] = useState('')
   const [titleExpanded, setTitleExpanded] = useState(false)
-  const [tagPlan, setTagPlan] = useState<Breakdown | null>(null)
-  const [selectedStepIndices, setSelectedStepIndices] = useState<number[]>([])
   const [tagClosePreview, setTagClosePreview] = useState<TagClosePreview | null>(null)
   const [tagActionBusy, setTagActionBusy] = useState(false)
   const draftsRef = useRef(new Map<string, string>())
@@ -172,39 +171,10 @@ export function MobileChatView({
     [tags, activeTagId]
   )
 
-  useEffect(() => {
-    setTagClosePreview(null)
-    if (!activeTag) {
-      setTagPlan(null)
-      setSelectedStepIndices([])
-      return
-    }
-    let alive = true
-    void window.api
-      ?.getTagPlan?.(activeTag.id)
-      .then((value) => {
-        if (!alive) return
-        setTagPlan(value ?? null)
-        setSelectedStepIndices(value ? value.steps.map((_, idx) => idx) : [])
-      })
-      .catch(() => {
-        if (alive) setTagPlan(null)
-      })
-    return () => {
-      alive = false
-    }
-  }, [activeTag?.id])
-
-  const refreshActiveTagPlan = () => {
-    if (!activeTag) return
-    void window.api
-      ?.getTagPlan?.(activeTag.id)
-      .then((value) => {
-        setTagPlan(value ?? null)
-        setSelectedStepIndices(value ? value.steps.map((_, idx) => idx) : [])
-      })
-      .catch(() => undefined)
-  }
+  const {
+    plan: tagPlan, selectedStepIndices, revisionChanged, refreshPlan: refreshActiveTagPlan, clearPlan, togglePlanStep
+  } = useTagPlan(activeTag?.orchestrationState === 'closed' ? undefined : activeTag?.id, true, onToast)
+  useEffect(() => setTagClosePreview(null), [activeTag?.id])
 
   const handleConfirmTagPlan = async (action: 'discard' | 'schedule' | 'launch') => {
     if (!activeTag || !tagPlan || tagActionBusy || isReadOnly) return
@@ -217,15 +187,14 @@ export function MobileChatView({
         selectedStepIndices: action === 'discard' ? undefined : selectedStepIndices,
         idempotencyKey: `mobile-confirm:${activeTag.id}:${tagPlan.id}:${action}:${selectedStepIndices.join(',')}`
       })
-      setTagPlan(null)
-      setSelectedStepIndices([])
+      clearPlan(tagPlan.id)
       if (ids.length) {
         onCalendarMutated()
         onToast(t('已排入 {0} 项任务', ids.length), 'success')
       }
     } catch (err) {
       onToast(err instanceof Error ? err.message : String(err), 'error')
-      refreshActiveTagPlan()
+      await refreshActiveTagPlan()
     } finally {
       setTagActionBusy(false)
     }
@@ -260,6 +229,7 @@ export function MobileChatView({
         onToast(res?.error || t('关闭目标失败'), 'error')
         return
       }
+      clearPlan()
       setTagClosePreview(null)
       onBoardChanged()
       onCalendarMutated()
@@ -437,7 +407,7 @@ export function MobileChatView({
               {activeTag.goal && (
                 <p style={{ color: 'var(--m-text-secondary)' }}>{t('目标：{0}', activeTag.goal)}</p>
               )}
-              {tagClosePreview && (
+              {tagClosePreview?.tagId === activeTag.id && (
                 <div
                   className="rounded-xl p-2.5 space-y-1.5"
                   style={{ backgroundColor: 'var(--m-surface)', border: '1px solid var(--m-border)' }}
@@ -492,6 +462,7 @@ export function MobileChatView({
                     {t('拆解草案 · {0} 项', tagPlan.steps.length)}
                   </strong>
                   <div className="space-y-1.5">
+                    {revisionChanged && <p role="status">{t('草案已更新，请重新核对并选择步骤')}</p>}
                     {tagPlan.steps.map((step, idx) => {
                       const checked = selectedStepIndices.includes(idx)
                       const preset = toolToBrandPreset(step.agentTool ?? null)
@@ -505,13 +476,7 @@ export function MobileChatView({
                             type="checkbox"
                             checked={checked}
                             disabled={isReadOnly || tagActionBusy}
-                            onChange={() =>
-                              setSelectedStepIndices((prev) =>
-                                prev.includes(idx)
-                                  ? prev.filter((item) => item !== idx)
-                                  : [...prev, idx].sort((a, b) => a - b)
-                              )
-                            }
+                            onChange={() => togglePlanStep(idx)}
                             className="mt-0.5 accent-[#245BDB]"
                           />
                           <div className="min-w-0 flex-1 space-y-0.5">
@@ -521,8 +486,8 @@ export function MobileChatView({
                               </span>
                               {preset && <ProviderBrandIcon presetId={preset} className="size-3.5 shrink-0" />}
                             </div>
-                            <div className="text-[11px]" style={{ color: step.gate === 'human' ? 'var(--m-warn)' : 'var(--m-primary)' }}>
-                              {step.gate === 'human' ? t('关键节点·需人工确认') : t('托管串联·主会话自动放行')}
+                            <div className="text-[11px]" style={{ color: step.gate !== 'auto' ? 'var(--m-warn)' : 'var(--m-primary)' }}>
+                              {step.gate !== 'auto' ? t('关键节点·需人工确认') : t('托管串联·主会话自动放行')}
                             </div>
                           </div>
                         </label>
@@ -542,14 +507,14 @@ export function MobileChatView({
                       </button>
                       <button
                         type="button"
-                        disabled={tagActionBusy}
+                        disabled={tagActionBusy || !selectedStepIndices.length}
                         onClick={() => void handleConfirmTagPlan('schedule')}
                         className="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer"
                         style={{ backgroundColor: 'var(--m-primary-container)', color: 'var(--m-on-primary-container)' }}
                       >
                         {t('仅排入日历')}
                       </button>
-                      {tagPlan.steps.some((s) => s.agentTool) && (
+                      {selectedStepIndices.some(i => tagPlan.steps[i].agentTool) && (
                         <button
                           type="button"
                           disabled={tagActionBusy}

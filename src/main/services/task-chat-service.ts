@@ -1,4 +1,4 @@
-import { tagContext, scopedProfile } from './workbench'
+import { tagContext, scopedProfile, settledChatState, workChatStates } from './workbench'
 import { proposePlanTool } from './tag-plan'
 import { executeReadOnlySideChat } from './side-chat-service'
 import { callChatCompletion, extractChoiceText } from './openai-client'
@@ -39,6 +39,7 @@ import type { AppCacheDb, ChatSessionRecord, ChatTranscriptEntry } from '../db/a
 import {
   formatLocalIso,
   MANUAL_CHAT_TOOLS,
+  isTagPreviewTool,
   type ToolExecutionContext
 } from './calcode-tools'
 import {
@@ -100,7 +101,11 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set<TaskChatImageMimeType>([
 ])
 // The schema is sent on every tool round, even when the model calls no tools.
 const MANUAL_TOOL_TOKENS = estimateTextTokens(JSON.stringify(MANUAL_CHAT_TOOLS))
-const TAG_TOOLS = [...MANUAL_CHAT_TOOLS, proposePlanTool]
+const TAG_TOOLS = [
+  ...MANUAL_CHAT_TOOLS.filter(tool => !['delegate_tag_goal', 'advance_pending_subsessions'].includes(tool.function.name)),
+  proposePlanTool
+]
+const TAG_PREVIEW_TOOLS = TAG_TOOLS.filter(tool => isTagPreviewTool(tool.function.name))
 const TAG_TOOL_TOKENS = estimateTextTokens(JSON.stringify(TAG_TOOLS))
 
 export interface TaskChatServiceDeps {
@@ -134,7 +139,7 @@ export interface TaskChatServiceDeps {
   resolveRemoteSource?: typeof resolveProjectRemoteSource
   onProgress?: (event: TaskChatProgressEvent) => void
   onState?: (thread: string, state: TaskChatState) => void
-  onChatUpdated?: () => void
+  onChatUpdated?: (threadId?: string) => void
   onAutomationSaved?: () => void
   onReplyCompleted?: (payload: { content: string; isQuestioning: boolean }) => void
   fetchFn?: typeof fetch
@@ -183,7 +188,7 @@ function buildStaticSystemPrompt(input: {
   const sections: string[] = [
     '你是 CalCode 的全局幕僚长（Chief of Staff），不仅负责汇总分析，更负责主动把目标拆解落地并推进子智能体执行。简单问候直接回答。',
     CORE_MULTI_AGENT_DOMAIN_RULES,
-    '推进执行原则：当用户给出明确目标或新需求（例如「在 X 项目里新增一个目标：…直接建标签拆分步骤并启动推进」）且希望立即推进时，直接调用 delegate_tag_goal 一步完成（无需先调用 load_skill("工作拆分") 或多次搜索历史会话）：创建目标标签（Tag）、按托管串联（默认 managed）拆分 2–4 个带前置依赖（after）的步骤（低风险中间步骤 gate=auto 自动放行，最终收口步骤 gate=human 留给人工验收），并设 autoLaunch=true 立刻拉起入口任务开工；仅当目标明显模糊或高风险时设 autoLaunch=false 先出草案。',
+    '推进执行原则：delegate_tag_goal 和 advance_pending_subsessions 仅限全局主会话。标签拆解只能通过 propose_tag_plan 提交草案并等待用户确认。在全局主会话，当用户给出明确目标或新需求（例如「在 X 项目里新增一个目标：…直接建标签拆分步骤并启动推进」）且希望立即推进时，直接调用 delegate_tag_goal 一步完成（无需先调用 load_skill("工作拆分") 或多次搜索历史会话）：创建目标标签（Tag）、按托管串联（默认 managed）拆分 2–4 个带前置依赖（after）的步骤（低风险中间步骤 gate=auto 自动放行，最终收口步骤 gate=human 留给人工验收），并设 autoLaunch=true 将入口任务立即入队。返回的 mode=launched 只表示计划已提交调度器，按步骤的 dispatchState 报告排队或等待依赖。只有核实新会话已创建，才能报告已启动。仅当目标明显模糊或高风险时设 autoLaunch=false 先出草案。',
     '子会话推进原则：当用户要求推进阻塞任务或代答简单反问时，调用 advance_pending_subsessions（先 list 核对，再对低风险明确问题 reply 直接代答推进；高风险决策留给用户确认）。',
     t('默认使用中文回复。用户明确指定回复语言时，以用户要求为准。'),
     buildAvailableSkillsCatalogPrompt(),
@@ -436,7 +441,10 @@ function hydrateTranscriptToMessages(entries: ReadonlyArray<ChatTranscriptEntry>
       result.push({
         role: 'tool',
         tool_call_id: e.toolCallId ?? '',
-        content: e.content ?? '',
+        // A previous turn's memory search may now contain expired or withdrawn data.
+        // Preserve the tool-call pairing and fetch fresh data if it is needed again.
+        content: e.toolName === 'memory_get' || e.toolName === 'memory_search'
+          ? '{"requiresFreshRead":true}' : e.content ?? '',
         _toolName: e.toolName ?? undefined
       })
     }
@@ -458,18 +466,8 @@ export class TaskChatService {
   /** Serial execution queue so background operations never interrupt an active user turn. */
   private turnQueue: Promise<void> = Promise.resolve()
 
-  // Only committed replies and outstanding drafts survive a host restart.
-  // Never persist a transient "running" flag or emit one update per streamed token.
-  private settledState(key: string): TaskChatState {
-    if (key.startsWith('tag:') && this.deps.cache.getSetting(`plan:${key.slice(4)}`)) return 'plan'
-    const state = this.deps.cache.getSetting(`chat:reply:${key}`)
-    return state === 'question' || state === 'answered' || state === 'stopped' || state === 'error'
-      ? state : 'idle'
-  }
-
   getChatStates(): Record<string, TaskChatState> {
-    const keys = [MAIN_SESSION_KEY, ...this.deps.cache.listTags().map(tag => `tag:${tag.id}`)]
-    return Object.fromEntries(keys.map(key => [key, this.chatStates.get(key) ?? this.settledState(key)]))
+    return workChatStates(this.deps.cache, this.deps.cache.listTags(), this.chatStates)
   }
 
   private setState(key: string, state: TaskChatState) {
@@ -486,7 +484,7 @@ export class TaskChatService {
   private restoreState(key: string) {
     if (key.startsWith('ephemeral:')) return
     try {
-      this.setState(key, this.settledState(key))
+      this.setState(key, settledChatState(this.deps.cache, key))
     } catch {
       // A status read after commit must not turn a successful write into a retry.
       this.setState(key, 'idle')
@@ -937,7 +935,7 @@ export class TaskChatService {
       {
         role: 'system',
         content: buildStaticSystemPrompt({
-          frozenMemorySnapshot: session.frozenMemorySnapshot
+          frozenMemorySnapshot: this.memoryStore.filterFrozenSnapshot(session.frozenMemorySnapshot, this.now())
         })
       }
     ]
@@ -1194,6 +1192,7 @@ export class TaskChatService {
       cache: this.deps.cache,
       settingsStore: this.deps.settingsStore,
       memoryStore: this.memoryStore,
+      userMessage,
       workTaskService: this.deps.workTaskService ?? this.deps.getWorkTaskService?.(),
       calendarSessionScheduler: this.deps.calendarSessionScheduler ?? this.deps.getCalendarSessionScheduler?.(),
       taskDeliveryVerifier: this.deps.taskDeliveryVerifier ?? this.deps.getTaskDeliveryVerifier?.(),
@@ -1216,6 +1215,10 @@ export class TaskChatService {
       createdCalendarEventIds: [],
       onboardingExample: input.onboardingExample,
       onAutomationSaved: this.deps.onAutomationSaved,
+      onTagPlanChanged: id => {
+        this.planResolved(id)
+        this.deps.onChatUpdated?.(`tag:${id}`)
+      },
       onSkillLoaded: skill => {
         emitProgress({ kind: 'skill_selected', skill })
       }
@@ -1331,7 +1334,7 @@ export class TaskChatService {
         ? resolvedImages.map(({ image, path }) => ({ path, name: image.name }))
         : undefined
 
-    const liveMemoryDelta = this.memoryStore.buildLiveMemoryDelta(session.frozenMemorySnapshot)
+    const liveMemoryDelta = this.memoryStore.buildLiveMemoryDelta(session.frozenMemorySnapshot, nowMs)
     // A short answer to this chat's question must not be interpreted as an option
     // on a different task's decision card in the shared review window.
     const answeringChat = !input.decisionRef && /^(?:选(?:择)?\s*)?[ABCＡＢＣ][。.!！]?$/iu.test(cleanText)
@@ -1367,7 +1370,7 @@ export class TaskChatService {
     const messages: OpenAiChatMessage[] = [{ role: 'user', content: userTurnContent }]
     const tools = input.onboardingExample !== undefined
       ? MANUAL_CHAT_TOOLS.filter(tool => ['list_calendar_events', 'create_calendar_event'].includes(tool.function.name))
-      : tagId ? TAG_TOOLS : MANUAL_CHAT_TOOLS
+      : ctx.previewOnly ? TAG_PREVIEW_TOOLS : tagId ? TAG_TOOLS : MANUAL_CHAT_TOOLS
     const toolTokens = tagId ? TAG_TOOL_TOKENS : MANUAL_TOOL_TOKENS
     let attemptedCompaction = false
 

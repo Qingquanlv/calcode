@@ -645,7 +645,11 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     triageQueueService?.notifyBoardUpdated()
     return res
   })
-  handle('getWorkbench', () => workSnapshot(cache))
+  handle('getWorkbench', () => ({
+    ...workSnapshot(cache),
+    dailyBudgetReviews: calendarSessionScheduler?.dailyBudgetReviews?.() ?? []
+  }))
+  handle('approveDailyBudgetOnce', input => calendarSessionScheduler?.approveDailyBudgetOnce(input) ?? false)
   handle('saveWorkProfile', (scope,patch) => saveProfile(cache,scope,patch))
   handle('getTagPlan', tagId => getPlan(cache,tagId))
   handle('confirmTagPlan', async input => {
@@ -672,6 +676,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       return { ok: false, cleanedWorktrees: 0, preservedDirtyWorktrees: 0, error: t('任务生命周期服务未初始化') }
     }
     const res = await workTaskService.closeTagGoal(input)
+    if (res.ok) deps.taskChatService.planResolved(input.tagId)
     triageQueueService?.notifyBoardUpdated()
     return res
   })
@@ -712,7 +717,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   })
   handle('createScheduledTask', input => {
     if (!workTaskService) throw new Error(t('任务生命周期服务未初始化'))
-    const res = workTaskService.createScheduledTask(input)
+    const res = workTaskService.createScheduledTask(input, null)
     deps.onBoardChanged?.()
     triageQueueService?.notifyBoardUpdated()
     return res

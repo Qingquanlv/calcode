@@ -72,6 +72,7 @@ const api: Required<ElectronAPI> = {
   upsertTag: request('upsertTag'),
   deleteTag: request('deleteTag'),
   getWorkbench: request('getWorkbench'),
+  approveDailyBudgetOnce: request('approveDailyBudgetOnce'),
   saveWorkProfile: request('saveWorkProfile'),
   getTagPlan: request('getTagPlan'),
   confirmTagPlan: request('confirmTagPlan'),

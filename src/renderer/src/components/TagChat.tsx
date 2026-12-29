@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { CheckCircle2, ListTree, Settings2, Tag } from 'lucide-react'
 import type { GanttRow, TagClosePreview, TagRecord } from '../../../shared/types'
-import type { Breakdown, WorkProfile } from '../../../shared/workbench'
+import { CHAT_SKILLS, displaySlash } from '../../../shared/chat-commands'
+import { useTagPlan } from '../hooks/useTagPlan'
+import type { WorkProfile } from '../../../shared/workbench'
 import { t } from '../../../shared/i18n'
 import { ProviderBrandIcon, toolToBrandPreset } from './ProviderBrandIcon'
 import { TaskChatPanel, type TaskChatPanelProps } from './TaskChatPanel'
@@ -21,43 +23,56 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
   const own = work.snapshot.profiles[threadId]
   const projectKey = tag.projectId ? (`project:${tag.projectId}` as const) : null
   const project = projectKey && work.snapshot.profiles[projectKey]
+  const closed = tag.orchestrationState === 'closed' || tag.closedAt != null
   const [editing, setEditing] = useState(false)
-  const [plan, setPlan] = useState<Breakdown | null>(null)
-  const [selectedStepIndices, setSelectedStepIndices] = useState<number[]>([])
-  const [closePreview, setClosePreview] = useState<TagClosePreview | null>(null)
+  const { plan, selectedStepIndices, revisionChanged, refreshPlan, clearPlan, togglePlanStep } = useTagPlan(
+    closed ? undefined : tag.id, Boolean(props.visible), work.toast
+  )
+  const [checkingTag, setCheckingTag] = useState<string | null>(null)
+  const [check, setCheck] = useState<{ revision: string; result: TagClosePreview } | null>(null)
+  // Inspect worktrees again after a handoff or a return from the decision panel,
+  // without launching Git for unrelated updates to other goals.
+  const revision = checkingTag === tag.id && !closed && !props.tabHidden
+    ? JSON.stringify((work.snapshot.tasks ?? []).filter(task => task.tagId === tag.id)
+        .map(task => [task.eventId, task.status, task.runState, task.closedAt]))
+    : null
+  const closePreview = check && check.revision === revision && check.result.tagId === tag.id ? check.result : null
+  useEffect(() => {
+    setCheck(null)
+    if (!revision) return
+    let cancelled = false
+    void window.api.previewCloseTagGoal(tag.id).then(result => {
+      if (!cancelled) setCheck({ revision, result })
+    }).catch(err => {
+      if (cancelled) return
+      setCheckingTag(null)
+      work.toast(String(err), 'error')
+    })
+    return () => { cancelled = true }
+  }, [revision, tag.id, work.toast])
   const [busy, setBusy] = useState(false)
+  const reviews = work.snapshot.dailyBudgetReviews?.filter(review => review.tagId === tag.id)
+  const approveDaily = async (key: string) => {
+    if (busy) return
+    setBusy(true)
+    try {
+      const ok = await window.api.approveDailyBudgetOnce({ tagId: tag.id, key })
+      props.onCalendarMutated?.()
+      if (ok) work.toast(t('已单次放行，任务将按依赖顺序自动派发'), 'success')
+      else work.toast(t('任务已变更或正在启动，请刷新后查看'), 'error')
+    } catch (err) {
+      work.toast(String(err), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
   const [attachments, setAttachments] = useState<GanttRow[]>([])
   const [injection, setInjection] = useState<{ text: string; nonce: number } | null>(null)
-  const load = useRef(0)
-  const refreshPlan = useCallback(() => {
-    const current = ++load.current
-    void window.api
-      .getTagPlan(tag.id)
-      .then((value) => {
-        if (current === load.current) {
-          setPlan(value)
-          setSelectedStepIndices(value ? value.steps.map((_, idx) => idx) : [])
-        }
-      })
-      .catch((err) => work.toast(String(err), 'error'))
-  }, [tag.id, work.toast])
-  useEffect(() => {
-    if (props.visible) refreshPlan()
-    return () => {
-      load.current++
-    }
-  }, [refreshPlan, props.visible])
+  useEffect(() => setCheckingTag(null), [tag.id, closed])
   const saveModel = useCallback(
     (model: WorkProfile['model']) => work.save(threadId, { model }),
     [work.save, threadId]
   )
-  const togglePlanStep = (index: number) => {
-    setSelectedStepIndices((prev) =>
-      prev.includes(index)
-        ? prev.filter((item) => item !== index)
-        : [...prev, index].sort((a, b) => a - b)
-    )
-  }
   const confirm = async (action: 'schedule' | 'discard' | 'launch') => {
     if (!plan || busy) return
     setBusy(true)
@@ -69,37 +84,20 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
         selectedStepIndices: action === 'discard' ? undefined : selectedStepIndices,
         idempotencyKey: `confirm:${tag.id}:${plan.id}:${action}:${selectedStepIndices.join(',')}`
       })
-      setPlan(null)
-      setSelectedStepIndices([])
+      clearPlan(plan.id)
       if (ids.length) {
         props.onCalendarMutated?.()
         work.toast(t('已排入 {0} 项任务', ids.length), 'success')
       }
     } catch (err) {
       work.toast(String(err), 'error')
-      refreshPlan()
-    } finally {
-      setBusy(false)
-    }
-  }
-  const handlePreviewClose = async () => {
-    if (busy) return
-    if (closePreview) {
-      setClosePreview(null)
-      return
-    }
-    setBusy(true)
-    try {
-      const preview = await window.api.previewCloseTagGoal?.(tag.id)
-      if (preview) setClosePreview(preview)
-    } catch (err) {
-      work.toast(String(err), 'error')
+      await refreshPlan()
     } finally {
       setBusy(false)
     }
   }
   const handleConfirmClose = async () => {
-    if (busy) return
+    if (busy || !closePreview || closePreview.unfinishedTaskIds.length) return
     setBusy(true)
     try {
       const res = await window.api.closeTagGoal?.({
@@ -110,7 +108,8 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
         work.toast(res?.error || t('关闭目标失败'), 'error')
         return
       }
-      setClosePreview(null)
+      clearPlan()
+      setCheckingTag(null)
       props.onBoardChanged?.()
       props.onCalendarMutated?.()
       work.toast(t('标签目标已收口'), 'success')
@@ -133,7 +132,8 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
           <button
             className={`${link} shrink-0`}
             title={t('拆解任务')}
-            onClick={() => setInjection({ text: `/拆解 ${own?.context || tag.name}`, nonce: Date.now() })}
+            disabled={closed}
+            onClick={() => setInjection({ text: `${displaySlash(CHAT_SKILLS.breakdown)} ${own?.context || tag.name}`, nonce: Date.now() })}
           >
             <ListTree size={14} className="inline mr-1" />
             <span className="@max-[320px]:sr-only">{t('拆解任务')}</span>
@@ -142,17 +142,35 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
             <Settings2 size={14} className="inline mr-1" />
             <span className="@max-[320px]:sr-only">{t('目标与模型')}</span>
           </button>
-          <button
+          {closed ? (
+            <span className="shrink-0 text-emerald-700">
+              <CheckCircle2 size={14} className="inline mr-1" />{t('已收口')}
+            </span>
+          ) : <button
             type="button"
             disabled={busy}
             className={`${link} shrink-0`}
             title={t('检查并收口目标')}
-            onClick={() => void handlePreviewClose()}
+            aria-expanded={checkingTag === tag.id}
+            onClick={() => setCheckingTag(current => current === tag.id ? null : tag.id)}
           >
             <CheckCircle2 size={14} className="inline mr-1" />
             <span className="@max-[320px]:sr-only">{t('收口')}</span>
-          </button>
+          </button>}
         </div>
+        {reviews?.map(review => (
+          <section key={review.key} className="mx-3 mb-2 rounded-lg border border-amber-200 bg-amber-50 p-2.5 space-y-1 text-amber-900">
+            <strong>{review.reason}</strong>
+            <ol className="list-decimal pl-5 break-words">
+              {review.titles.map((title, index) => <li key={index}>{title}</li>)}
+            </ol>
+            <p>{t('仅限今天本次应用运行期间的首次派发，保留任务依赖和标签预算，不更改全局限额。')}</p>
+            <button type="button" className={link} disabled={busy} onClick={() => void approveDaily(review.key)}>
+              {t('仅放行这 {0} 项一次', review.titles.length)}
+            </button>
+          </section>
+        ))}
+        {revision && !closePreview && <p role="status" className="mx-3 mb-2">{t('正在检查目标和工作目录…')}</p>}
         {closePreview && (
           <div className="mx-3 mb-2 rounded-lg border border-[#D8E1F0] bg-[#FAFBFD] p-2.5 space-y-1.5 text-[11.5px]">
             <div className="font-semibold text-[#1F2329]">
@@ -169,7 +187,7 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
               </p>
             )}
             <div className="flex items-center gap-3 pt-1">
-              <button type="button" className={link} onClick={() => setClosePreview(null)}>
+              <button type="button" className={link} onClick={() => setCheckingTag(null)}>
                 {t('取消')}
               </button>
               <button
@@ -269,9 +287,10 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
         {plan && (
           <div className="p-3 bg-[#F6F8FC] space-y-2">
             <strong>{t('拆解草案 · {0} 项', plan.steps.length)}</strong>
+            {revisionChanged && <p role="status">{t('草案已更新，请重新核对并选择步骤')}</p>}
             {plan.steps.map((step, i) => {
               const preset = toolToBrandPreset(step.agentTool ?? null)
-              const isHumanGate = step.gate === 'human'
+              const isHumanGate = step.gate !== 'auto'
               const checked = selectedStepIndices.includes(i)
               return (
                 <div className={`bg-white rounded-md border p-2 ${checked ? 'border-[#E3E7EF]' : 'border-[#E5E7EB] opacity-60'}`} key={i}>
@@ -280,6 +299,7 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
                       <input
                         type="checkbox"
                         checked={checked}
+                        disabled={busy}
                         onChange={() => togglePlanStep(i)}
                         className="rounded border-[#C9CDD4] accent-[#245BDB]"
                       />
@@ -310,10 +330,10 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
               <button disabled={busy} className={link} onClick={() => void confirm('discard')}>
                 {t('丢弃草案')}
               </button>
-              <button disabled={busy} className={link} onClick={() => void confirm('schedule')}>
+              <button disabled={busy || !selectedStepIndices.length} className={link} onClick={() => void confirm('schedule')}>
                 {t('仅排入日历')}
               </button>
-              {plan.steps.some((s) => s.agentTool) && (
+              {selectedStepIndices.some(i => plan.steps[i].agentTool) && (
                 <button
                   disabled={busy}
                   className="cursor-pointer bg-primary rounded-md text-white px-2 py-1"

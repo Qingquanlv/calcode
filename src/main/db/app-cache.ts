@@ -70,6 +70,7 @@ export type { ChatHistorySearchHit, ChatSessionRecord, ChatTranscriptEntry, Task
 export class AppCacheDb {
   private readonly db: DatabaseSync
   private readonly calendarIdListeners = new Set<(from: string, saved: CalendarEventItem) => void>()
+  private readonly afterCommitCallbacks: Array<() => void> = []
   private readonly pendingIdChanges: Array<{ from: string; saved: CalendarEventItem }> = []
   private readonly sessionLinkRepo: SessionLinkRepository
   private readonly projectTagRepo: ProjectTagRepository
@@ -131,6 +132,12 @@ export class AppCacheDb {
     this.tagPlanRepo = new TagPlanRepository(this.db, runInTransaction)
   }
 
+  /** Keep observers outside the outermost transaction, including nested task creations. */
+  afterCommit(callback: () => void): void {
+    if (this.db.isTransaction) this.afterCommitCallbacks.push(callback)
+    else callback()
+  }
+
   /** Synchronous operations join the caller's transaction. Errors roll back the outer change. */
   runInTransaction<T>(fn: () => T): T {
     if (this.db.isTransaction) return fn()
@@ -140,10 +147,12 @@ export class AppCacheDb {
       result = fn()
       this.db.exec('COMMIT;')
     } catch (err) {
+      this.afterCommitCallbacks.length = 0
       this.pendingIdChanges.length = 0
       if (this.db.isTransaction) this.db.exec('ROLLBACK;')
       throw err
     }
+    const committed = this.afterCommitCallbacks.splice(0)
     // Nested calendar saves must not change an in-flight chat's IDs on rollback.
     if (this.pendingIdChanges.length) {
       for (const { from, saved } of this.pendingIdChanges.splice(0)) {
@@ -156,6 +165,9 @@ export class AppCacheDb {
           }
         }
       }
+    }
+    for (const callback of committed) {
+      try { callback() } catch { console.warn('Post-commit notification failed') }
     }
     return result
   }
@@ -460,9 +472,10 @@ export class AppCacheDb {
   }
   upsertCalendarAutomation(
     eventId: string,
-    input: CalendarEventAutomationInput
+    input: CalendarEventAutomationInput,
+    gate?: CalendarEventAutomation['handoffGate']
   ): CalendarEventAutomation {
-    return this.calendarCacheRepo.upsertCalendarAutomation(eventId, input)
+    return this.calendarCacheRepo.upsertCalendarAutomation(eventId, input, gate)
   }
   recoverInterruptedAutomations(opts?: {
     keepEventIds?: ReadonlySet<string>
@@ -545,6 +558,19 @@ export class AppCacheDb {
     ).get()!
     // All-day drafts are decoded at local midnight.
     return `${row.writes}/${row.external}/${Intl.DateTimeFormat().resolvedOptions().timeZone}`
+  }
+
+  // Compare on the same connection. Unlike total_changes(), this doesn't turn
+  // the desktop's own session-cache writes into a board refresh loop.
+  trackExternalChanges(): () => boolean {
+    const version = this.db.prepare('PRAGMA data_version')
+    let previous = version.get()!.data_version
+    return () => {
+      const current = version.get()!.data_version
+      if (current === previous) return false
+      previous = current
+      return true
+    }
   }
 
   getLocalCalendarCache(): LocalCalendarCache {

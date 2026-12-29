@@ -258,7 +258,7 @@ export interface ElectronAPI {
   resolveMemoryConflict(input: {
     entryId: string
     resolution: 'keep_new' | 'keep_old'
-  }): Promise<{ ok: boolean }>
+  }): Promise<{ ok: boolean; error?: string }>
   deleteMemoryEntryMeta(entryId: string): Promise<{ ok: boolean }>
   getChiefOfStaffBriefing(input: {
     kind: DeterministicBriefing['kind']
@@ -327,6 +327,7 @@ export interface ElectronAPI {
   upsertTag(input: UpsertTagInput): Promise<TagRecord>
   deleteTag(input: DeleteTagInput): Promise<DeleteTagResult>
   getWorkbench(): Promise<import('./workbench').WorkSnapshot>
+  approveDailyBudgetOnce(input: Pick<import('./workbench').DailyBudgetReview, 'tagId' | 'key'>): Promise<boolean>
   saveWorkProfile(scope: import('./workbench').WorkScope, patch: import('./workbench').WorkProfile): Promise<import('./workbench').WorkProfile>
   getTagPlan(tagId: string): Promise<import('./workbench').Breakdown | null>
   confirmTagPlan(input: {
@@ -479,7 +480,7 @@ export interface ElectronAPI {
   onVoiceInputEvent?(cb: (event: VoiceInputEvent) => void): () => void
   onTriageUpdated?(cb: () => void): () => void
   onAutomationUpdated?(cb: () => void): () => void
-  onTaskChatUpdated?(cb: () => void): () => void
+  onTaskChatUpdated?(cb: (threadId?: string) => void): () => void
   onCalendarAutomationUpdated?(cb: (automation: CalendarEventAutomation) => void): () => void
   onSessionUpdated(cb: (state: SessionRuntimeState) => void): () => void
   onBoardUpdated?(cb: (snapshot: BoardUpdate) => void): () => void

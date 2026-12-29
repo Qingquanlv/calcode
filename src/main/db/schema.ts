@@ -514,6 +514,20 @@ export function initSchema(
   addAutoCol('closed_at', 'INTEGER')
   addAutoCol('worktree_cleaned_at', 'INTEGER')
   addAutoCol('allow_early_start', 'INTEGER NOT NULL DEFAULT 0')
+  if (!autoColNames.has('handoff_gate')) {
+    addAutoCol('handoff_gate', "TEXT CHECK (handoff_gate IN ('auto', 'human'))")
+    // Only the original plan description's first line is a legacy marker. Never parse editable event notes.
+    db.exec(`
+      UPDATE calendar_event_automation SET handoff_gate =
+        CASE rtrim(substr(description, 1, instr(description || char(10), char(10)) - 1), char(13))
+          WHEN '[托管串联·主会话自动放行]' THEN 'auto'
+          WHEN '[Managed chaining · Auto-advance]' THEN 'auto'
+          WHEN '[关键节点·需人工确认]' THEN 'human'
+          WHEN '[Key gate · Human review]' THEN 'human'
+        END
+      WHERE tag_id IS NOT NULL AND description IS NOT NULL AND source_kind = 'manual'
+    `)
+  }
   addAutoCol('depends_on_event_ids_json', `TEXT NOT NULL DEFAULT '[]'`)
 
   // One-time migration from legacy work_tasks -> flat calendar_event_automation + lightweight tags

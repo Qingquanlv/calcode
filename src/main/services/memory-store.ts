@@ -109,6 +109,52 @@ function lineKey(line: string, daily: boolean): string {
   return daily ? item.replace(/^\[\d{2}:\d{2}\]\s+/, '') : item
 }
 
+const snapshotHeaders = {
+  user: '### 用户画像与偏好 (USER.md)',
+  memory: '### 长期项目与决策记忆 (MEMORY.md)',
+  daily: '### 近两日记忆摘要 (daily)'
+}
+
+// Only generated file headers delimit documents. Markdown headings inside a
+// multi-line fact belong to that fact even after the session has been frozen.
+function snapshotSections(snapshot: string): string[] {
+  const sections: string[] = []
+  for (const block of snapshot.split('\n\n')) {
+    if (!sections.length || Object.values(snapshotHeaders).some(header => block.startsWith(header + '\n'))) {
+      sections.push(block)
+    } else {
+      sections[sections.length - 1] += '\n\n' + block
+    }
+  }
+  return sections
+}
+
+function trackedText(entry: Pick<MemoryEntryMeta, 'title' | 'content'>): string {
+  return `${entry.title}: ${entry.content}`.replace(/\r\n/g, '\n').trim()
+}
+
+/** Match whole entries at line boundaries, never a loose substring in a user's notes. */
+function withoutEntries(raw: string, entries: string[]): string {
+  if (!entries.length) return raw
+  const lines = raw.split('\n')
+  const blocks = entries.map(value => value.split('\n')).sort((a, b) => b.length - a.length)
+  const remaining: string[] = []
+  for (let i = 0; i < lines.length;) {
+    const firstLine = lineKey(lines[i], false)
+    const block = blocks.find(parts => lineKey(parts[0], false) === firstLine &&
+      parts.every((part, offset) => !offset || lines[i + offset]?.trim() === part.trim()))
+    if (block) i += block.length
+    else remaining.push(lines[i++])
+  }
+  return remaining.join('\n')
+}
+
+function appendTrackedEntry(existing: string, clean: string): string {
+  if (withoutEntries(existing, [clean]) !== existing) return existing
+  const separator = existing && !existing.endsWith('\n') ? '\n' : ''
+  return existing + separator + '- ' + clean + '\n'
+}
+
 function appendEntries(existing: string, input: string, date: string | null, nowMs: number): string {
   const seen = new Set(existing.split('\n').map(line => lineKey(line, !!date)))
   const added = input.split('\n').filter(line => {
@@ -176,9 +222,11 @@ export class MemoryStore {
     }
   }
 
-  private readForModel(path: string): string | null {
+  private readForModel(path: string, nowMs: number): string | null {
     const raw = this.readRawFile(path)
-    return raw ? redactSecrets(raw) : raw
+    if (!raw) return raw
+    const bucket = path === 'USER.md' ? 'user' : path === 'MEMORY.md' ? 'memory' : null
+    return redactSecrets(bucket ? this.filterInactive(bucket, raw, nowMs) : raw)
   }
 
   getMemoryMd(): string {
@@ -221,49 +269,49 @@ export class MemoryStore {
     return this.cache !== null
   }
 
-  private filterExpiredLines(target: 'user' | 'memory', rawText: string, nowMs: number): string {
-    if (!this.cache) return rawText
-    const inactiveContents = new Set(
-      this.cache
-        .listMemoryEntriesMeta({ bucket: target })
-        .filter((e) => e.status !== 'active' || (e.expiresAt !== null && e.expiresAt <= nowMs))
-        .map((e) => `${e.title}: ${e.content}`.trim())
-    )
-    if (inactiveContents.size === 0) return rawText
-    return rawText
-      .split('\n')
-      .filter((line) => {
-        const cleaned = line.trim().replace(/^[-*+]\s+/, '')
-        return !inactiveContents.has(cleaned)
-      })
-      .join('\n')
-      .trim()
+  private filterInactive(bucket: 'user' | 'memory', raw: string, nowMs: number): string {
+    if (!this.cache || !raw) return raw
+    const active = new Set<string>()
+    const inactive = new Set<string>()
+    for (const entry of this.cache.listMemoryEntriesMeta({ bucket })) {
+      const live = entry.status === 'active' && (entry.expiresAt === null || entry.expiresAt > nowMs)
+      if (live) active.add(trackedText(entry))
+      else inactive.add(trackedText(entry))
+    }
+    return withoutEntries(raw, [...inactive].filter(value => !active.has(value)))
   }
 
-  /** Capture once per session. Full documents remain available through memory_get. */
+  /** An entry may expire or be withdrawn after this chat captured its snapshot. */
+  filterFrozenSnapshot(snapshot: string | null, nowMs: number): string | null {
+    if (!snapshot || !this.cache) return snapshot
+    return snapshotSections(snapshot).map(section => {
+      if (section.startsWith(snapshotHeaders.user + '\n')) return this.filterInactive('user', section, nowMs)
+      if (section.startsWith(snapshotHeaders.memory + '\n')) return this.filterInactive('memory', section, nowMs)
+      return section
+    }).join('\n\n')
+  }
+
   buildFrozenSnapshot(nowMs = Date.now()): string {
     const sections: string[] = []
-    const add = (path: string, label: string, limit: number, bucket?: 'user' | 'memory') => {
-      const raw = this.readForModel(path)?.trim()
-      if (!raw) return
-      const text = bucket ? this.filterExpiredLines(bucket, raw, nowMs) : raw
+    const add = (path: string, header: string, limit: number) => {
+      const text = this.readForModel(path, nowMs)?.trim()
       if (!text) return
       const excerpt = text.length > limit ? text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '') + '…' : text
-      sections.push(`### ${label} (${path})\n${excerpt}`)
+      sections.push(`${header}\n${excerpt}`)
     }
-    add('USER.md', '用户画像与偏好', USER_MD_MAX_CHARS, 'user')
-    add('MEMORY.md', '长期项目与决策记忆', MEMORY_MD_MAX_CHARS, 'memory')
+    add('USER.md', snapshotHeaders.user, USER_MD_MAX_CHARS)
+    add('MEMORY.md', snapshotHeaders.memory, MEMORY_MD_MAX_CHARS)
 
     const today = computeLogicalDayBucket(nowMs)
     const daily: string[] = []
     for (const date of [getPreviousDateYmd(today), today]) {
       const limit = date === today ? DAILY_SNAPSHOT_TAIL_CHARS : Math.floor(DAILY_SNAPSHOT_TAIL_CHARS / 2)
-      const text = this.readForModel(`daily/${date}.md`)?.trim()
+      const text = this.readForModel(`daily/${date}.md`, nowMs)?.trim()
       if (!text) continue
       const excerpt = text.length > limit ? '…\n' + text.slice(-limit).replace(/^[\uDC00-\uDFFF]/, '') : text
       daily.push(`#### ${date}\n${excerpt}`)
     }
-    if (daily.length) sections.push(`### 近两日记忆摘要 (daily)\n${daily.join('\n\n')}`)
+    if (daily.length) sections.push(`${snapshotHeaders.daily}\n${daily.join('\n\n')}`)
     return sections.join('\n\n')
   }
 
@@ -272,36 +320,12 @@ export class MemoryStore {
    * after `frozenSnapshot` was captured, so edits take effect immediately without mutating
    * the byte-stable system prompt prefix.
    */
-  buildLiveMemoryDelta(frozenSnapshot: string | null): string | null {
-    const base = frozenSnapshot ?? ''
-    const sectionHeaders = [
-      '### 用户画像与偏好 (USER.md)',
-      '### 长期项目与决策记忆 (MEMORY.md)',
-      '### 近两日记忆摘要 (daily)'
-    ]
-    const extractFrozenSection = (header: string): string | null => {
-      const start = base.startsWith(`${header}\n`)
-        ? 0
-        : (() => {
-            const idx = base.indexOf(`\n\n${header}\n`)
-            return idx >= 0 ? idx + 2 : -1
-          })()
-      if (start < 0) return null
-      const bodyStart = start + header.length + 1
-      let end = base.length
-      for (const other of sectionHeaders) {
-        if (other === header) continue
-        const nextIdx = base.indexOf(`\n\n${other}\n`, bodyStart)
-        if (nextIdx >= 0 && nextIdx < end) end = nextIdx
-      }
-      return base.slice(start, end)
-    }
-
+  buildLiveMemoryDelta(frozenSnapshot: string | null, nowMs = Date.now()): string | null {
+    const sections = snapshotSections(frozenSnapshot ?? '')
     const updates: string[] = []
-    const check = (path: string, label: string, limit: number) => {
-      const header = `### ${label} (${path})`
-      const prevSection = extractFrozenSection(header)
-      const text = this.readForModel(path)?.trim()
+    const check = (path: string, header: string, limit: number) => {
+      const prevSection = sections.find(section => section.startsWith(header + '\n')) ?? null
+      const text = this.readForModel(path, nowMs)?.trim()
       if (!text) {
         if (prevSection !== null) {
           updates.push(`${header}\n(已清空，请忽略系统提示快照中此文件的旧内容)`)
@@ -315,8 +339,8 @@ export class MemoryStore {
         updates.push(block)
       }
     }
-    check('USER.md', '用户画像与偏好', USER_MD_MAX_CHARS)
-    check('MEMORY.md', '长期项目与决策记忆', MEMORY_MD_MAX_CHARS)
+    check('USER.md', snapshotHeaders.user, USER_MD_MAX_CHARS)
+    check('MEMORY.md', snapshotHeaders.memory, MEMORY_MD_MAX_CHARS)
     if (updates.length === 0) return null
     return [
       '<memory_live_updates>',
@@ -327,12 +351,12 @@ export class MemoryStore {
   }
 
   /** Reads an allowed memory file with secret redaction. */
-  readMemoryFile(relPath: string): MemoryReadResult {
+  readMemoryFile(relPath: string, nowMs = Date.now()): MemoryReadResult {
     const file = relPath.trim()
     const fail = (error: string): MemoryReadResult => ({ ok: false, file, totalLines: 0, content: '', error })
     if (!isAllowedPath(file)) return fail(t('仅允许读取 MEMORY.md、USER.md 或 daily/YYYY-MM-DD.md'))
 
-    const raw = this.readForModel(file)
+    const raw = this.readForModel(file, nowMs)
     if (raw === null) return fail(t('无法读取记忆，请检查文件权限或是否为链接'))
     if (!raw) return { ok: true, file, totalLines: 0, content: '(文件为空或尚未创建)' }
 
@@ -355,6 +379,8 @@ export class MemoryStore {
     mode?: 'append' | 'replace'
     dateStr?: string
     nowMs?: number
+    /** Keep multi-line tracked facts intact instead of deduplicating individual lines. */
+    trackedEntry?: boolean
     bypassValidation?: boolean
   }): MemoryWriteResult {
     const { target, mode = 'append', nowMs = Date.now() } = input
@@ -378,7 +404,9 @@ export class MemoryStore {
     }
 
     const next = mode === 'append'
-      ? appendEntries(existing, clean, date, nowMs)
+      ? input.trackedEntry && !date
+        ? appendTrackedEntry(existing, clean)
+        : appendEntries(existing, clean, date, nowMs)
       : input.bypassValidation ? input.content : clean
     if (next === existing) return { ...result, ok: true, warning: t('条目已存在，未重复写入') }
     if (maxChars !== null && next.length > maxChars) {
@@ -398,7 +426,7 @@ export class MemoryStore {
    * Searches across MEMORY.md, USER.md, and recent daily/*.md files.
    * Supports multi-keyword Chinese & English matching with line-level snippets.
    */
-  searchMemory(query: string, maxResults = 12): MemorySearchHit[] {
+  searchMemory(query: string, maxResults = 12, nowMs = Date.now()): MemorySearchHit[] {
     const clean = query.trim()
     const limit = Math.max(1, Math.min(30, Math.floor(maxResults) || 12))
     const files: string[] = ['MEMORY.md', 'USER.md', ...this.listDailyDates(30).map((d) => `daily/${d}.md`)]
@@ -407,7 +435,7 @@ export class MemoryStore {
       // Return top preview of non-empty files
       const previews: MemorySearchHit[] = []
       for (const file of files) {
-        const raw = this.readForModel(file)?.trim()
+        const raw = this.readForModel(file, nowMs)?.trim()
         if (!raw) continue
         const lines = raw.split('\n')
         previews.push({
@@ -424,7 +452,7 @@ export class MemoryStore {
     const terms = [...new Set(clean.toLowerCase().split(/\s+/))].slice(0, 6)
     const matches: Array<{ score: number; hit: MemorySearchHit }> = []
     for (const file of files) {
-      const raw = this.readForModel(file)
+      const raw = this.readForModel(file, nowMs)
       if (!raw) continue
       const boost = file === 'MEMORY.md' ? 2 : file === 'USER.md' ? 1.5 : 1
       const lines = raw.split('\n')
@@ -486,10 +514,11 @@ export class MemoryStore {
     userQuote?: string | null
     expiresAt?: number | null
     nowMs?: number
-  }): { ok: boolean; staged: boolean; conflict: boolean; entry: MemoryEntryMeta; error?: string } {
+  }): { ok: boolean; staged: boolean; conflict: boolean; entry: MemoryEntryMeta; changed?: boolean; error?: string } {
     const nowMs = input.nowMs ?? Date.now()
-    const cleanTitle = input.title.trim()
-    const cleanContent = input.content.trim()
+    const cleanTitle = input.title.trim().replace(/[\r\n]+/g, ' ')
+    const cleanContent = input.content.trim().replace(/\r\n/g, '\n')
+    if (!cleanTitle || !cleanContent) throw new Error(t('记忆内容不能为空'))
     const validationErr = validateMemoryContent(`${cleanTitle}\n${cleanContent}`)
     if (validationErr) {
       throw new Error(validationErr)
@@ -501,7 +530,10 @@ export class MemoryStore {
 
     if (!requiresStaging && (input.target === 'user' || input.target === 'memory') && this.cache) {
       const existing = this.cache.findActiveMemoryByTitle(input.target, cleanTitle, nowMs)
-      if (existing && existing.content.trim() !== cleanContent) {
+      if (existing && existing.content.trim() === cleanContent) {
+        return { ok: true, staged: false, conflict: false, entry: existing, changed: false }
+      }
+      if (existing) {
         const conflictEntry: MemoryEntryMeta = {
           id: `mem-${randomUUID().slice(0, 12)}`,
           bucket: 'candidate',
@@ -540,86 +572,95 @@ export class MemoryStore {
       updatedAt: nowMs
     }
 
-    const saved = this.cache ? this.cache.insertMemoryEntryMeta(entry) : entry
-    if (!requiresStaging) {
-      this.writeMemory({
-        target: input.target,
-        content: `${cleanTitle}: ${cleanContent}`,
-        mode: 'append',
-        nowMs
-      })
+    if (requiresStaging && !this.cache) {
+      return { ok: false, entry, staged: false, conflict: false, error: t('未初始化记忆元数据存储') }
     }
-    return { ok: true, staged: requiresStaging, conflict: false, entry: saved }
+    const persist = () => {
+      const saved = this.cache ? this.cache.insertMemoryEntryMeta(entry) : entry
+      const changed = !requiresStaging && this.writeTrackedEntry(saved, input.target, nowMs)
+      return { ok: true, staged: requiresStaging, conflict: false, entry: saved, changed }
+    }
+    try {
+      return this.cache ? this.cache.runInTransaction(persist) : persist()
+    } catch (err) {
+      return { ok: false, staged: false, conflict: false, entry, error: err instanceof Error ? err.message : String(err) }
+    }
   }
 
-  approveCandidateMemory(
-    entryId: string,
-    nowMs = Date.now()
-  ): { ok: boolean; entry?: MemoryEntryMeta; error?: string } {
-    if (!this.cache) return { ok: false, error: t('未初始化记忆元数据存储') }
-    const existing = this.cache.getMemoryEntryMeta(entryId)
-    if (!existing) return { ok: false, error: t('未找到对应的候选记忆') }
-    const targetBucket: 'user' | 'memory' =
-      existing.targetBucket === 'user' || existing.bucket === 'user' ? 'user' : 'memory'
-    const updated = this.cache.updateMemoryEntryMeta(entryId, {
-      bucket: targetBucket,
-      provenance: 'user_confirmed',
-      status: 'active',
-      conflictWithId: null,
-      updatedAt: nowMs
+  /** Last operation inside the metadata transaction. Roll back on any rejected file write. */
+  private writeTrackedEntry(
+    entry: MemoryEntryMeta, target: MemoryTarget, nowMs: number, replaces?: MemoryEntryMeta
+  ): boolean {
+    let content = trackedText(entry)
+    if (replaces) {
+      const raw = this.readRawFile(target === 'user' ? 'USER.md' : 'MEMORY.md')
+      if (raw === null) throw new Error(t('无法读取原文件，请检查文件权限或是否为链接'))
+      const cleaned = withoutEntries(raw, [trackedText(replaces)]).trimEnd()
+      content = (cleaned ? cleaned + '\n' : '') + '- ' + content
+    }
+    const result = this.writeMemory({
+      target, content, mode: replaces ? 'replace' : 'append', nowMs, trackedEntry: true
     })
-    if (!updated) return { ok: false, error: t('更新记忆状态失败') }
-    this.writeMemory({
-      target: targetBucket,
-      content: `${updated.title}: ${updated.content}`,
-      mode: 'append',
-      nowMs
-    })
-    return { ok: true, entry: updated }
+    if (!result.ok) throw new Error(result.error ?? t('更新记忆状态失败'))
+    return result.changed
+  }
+
+  approveCandidateMemory(entryId: string, nowMs = Date.now()) {
+    return this.activateCandidate(entryId, nowMs, 'approve')
   }
 
   resolveMemoryConflict(
     entryId: string,
     resolution: 'keep_new' | 'keep_old',
     nowMs = Date.now()
-  ): { ok: boolean } {
-    if (!this.cache) return { ok: false }
-    const entry = this.cache.getMemoryEntryMeta(entryId)
-    if (!entry) return { ok: false }
-    if (resolution === 'keep_old') {
-      this.cache.updateMemoryEntryMeta(entryId, { status: 'deleted', updatedAt: nowMs })
-      return { ok: true }
+  ): { ok: boolean; error?: string } {
+    if (resolution !== 'keep_old' && resolution !== 'keep_new') return { ok: false }
+    return this.activateCandidate(entryId, nowMs, resolution)
+  }
+
+  private activateCandidate(
+    entryId: string, nowMs: number, action: 'approve' | 'keep_new' | 'keep_old'
+  ): { ok: boolean; entry?: MemoryEntryMeta; error?: string } {
+    const cache = this.cache
+    if (!cache) return { ok: false, error: t('未初始化记忆元数据存储') }
+    try {
+      return cache.runInTransaction(() => {
+        const candidate = cache.getMemoryEntryMeta(entryId)
+        const target = candidate?.targetBucket
+        const requiredStatus = action === 'approve' ? 'pending_review' : 'conflict'
+        if (!candidate || candidate.bucket !== 'candidate' || candidate.status !== requiredStatus ||
+            (target !== 'user' && target !== 'memory')) {
+          return { ok: false, error: t('未找到对应的候选记忆') }
+        }
+        if (action === 'keep_old') {
+          cache.updateMemoryEntryMeta(entryId, { status: 'deleted', updatedAt: nowMs })
+          return { ok: true }
+        }
+        if (candidate.expiresAt !== null && candidate.expiresAt <= nowMs) {
+          cache.updateMemoryEntryMeta(entryId, { status: 'expired', updatedAt: nowMs })
+          return { ok: false, error: t('候选记忆已过期') }
+        }
+        const active = cache.findActiveMemoryByTitle(target, candidate.title, nowMs)
+        if (active && active.content.trim() === candidate.content.trim()) {
+          cache.updateMemoryEntryMeta(entryId, { status: 'deleted', updatedAt: nowMs })
+          return { ok: true, entry: active }
+        }
+        // A new value could have been approved while the review dialog was open.
+        if (active && (action !== 'keep_new' || candidate.conflictWithId !== active.id)) {
+          cache.updateMemoryEntryMeta(entryId, { status: 'conflict', conflictWithId: active.id, updatedAt: nowMs })
+          return { ok: false, error: t('存在同名记忆，请确认保留哪个版本') }
+        }
+        if (active) cache.updateMemoryEntryMeta(active.id, { status: 'expired', updatedAt: nowMs })
+        const updated = cache.updateMemoryEntryMeta(entryId, {
+          bucket: target, provenance: 'user_confirmed', status: 'active', conflictWithId: null, updatedAt: nowMs
+        })
+        if (!updated) throw new Error(t('更新记忆状态失败'))
+        this.writeTrackedEntry(updated, target, nowMs, active ?? undefined)
+        return { ok: true, entry: updated }
+      })
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
     }
-    const targetBucket: 'user' | 'memory' =
-      entry.targetBucket === 'user' || entry.bucket === 'user' ? 'user' : 'memory'
-    const oldEntry = entry.conflictWithId ? this.cache.getMemoryEntryMeta(entry.conflictWithId) : null
-    if (entry.conflictWithId) {
-      this.cache.updateMemoryEntryMeta(entry.conflictWithId, { status: 'expired', updatedAt: nowMs })
-    }
-    this.cache.updateMemoryEntryMeta(entryId, {
-      bucket: targetBucket,
-      provenance: 'user_confirmed',
-      status: 'active',
-      conflictWithId: null,
-      updatedAt: nowMs
-    })
-    const existingDoc = targetBucket === 'user' ? this.getUserMd() : this.getMemoryMd()
-    const oldLineKey = oldEntry ? `${oldEntry.title}: ${oldEntry.content}`.trim() : null
-    const cleanedDoc = oldLineKey
-      ? existingDoc
-          .split('\n')
-          .filter((line) => line.trim().replace(/^[-*+]\s+/, '') !== oldLineKey)
-          .join('\n')
-          .trim()
-      : existingDoc.trim()
-    const nextDoc = cleanedDoc ? `${cleanedDoc}\n- ${entry.title}: ${entry.content}` : `- ${entry.title}: ${entry.content}`
-    this.writeMemory({
-      target: targetBucket,
-      content: nextDoc,
-      mode: 'replace',
-      nowMs
-    })
-    return { ok: true }
   }
 
   listActiveTrackedMemories(nowMs = Date.now()): MemoryEntryMeta[] {

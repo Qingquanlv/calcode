@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { CalendarSessionScheduler } from '../src/main/services/calendar-session-scheduler'
-import { evaluateTagAndDailyBudget } from '../src/main/services/tag-budget-guard'
+import { createDispatchBudgetReader, evaluateTagAndDailyBudget } from '../src/main/services/tag-budget-guard'
 import { proposePlanRevision } from '../src/main/services/tag-plan'
 import {
   probeApprovalCapability,
@@ -62,6 +62,33 @@ describe('Tasks 8-9: Tag/daily budget guard, controlled replan & executor single
       dailyBudgetUsd: 15
     })
     expect(standalone).toMatchObject({ level: 'ok', shouldBlockDispatch: false })
+  })
+
+  it('accounts once per session, across a tag lifetime and within the local calendar day', async () => {
+    const today = new Date(NOW).setHours(0, 0, 0, 0)
+    const sample = (timestamp: number, costUsd: number) => ({
+      timestamp, costUsd, inputTokens: 10, cachedTokens: 0, outputTokens: 0
+    })
+    const load = vi.fn(async (tool: 'codex', sessionId: string) => ({
+      tool, sessionId, title: 'Example', status: 'answered' as const, startedAt: today - 1, endedAt: NOW,
+      lastMessageTs: NOW, turns: [], tokenSamples: [sample(today - 1, 4), sample(today, 2)]
+    }))
+    for (const title of ['A', 'B']) {
+      const ev = db.createLocalCalendarEvent({ title, startAt: at(-5), endAt: NOW })
+      db.upsertCalendarAutomation(ev.eventId, {
+        tagId, agentTool: 'codex', autoCreateSession: true, createWorktree: false, projectId: null
+      })
+      db.updateCalendarAutomationRuntime(ev.eventId, {
+        status: 'created', runState: 'completed', createdSessionId: 'shared', closedAt: NOW
+      })
+    }
+    const read = createDispatchBudgetReader(db, (tool, id) => tool === 'codex' ? load(tool, id) : Promise.resolve(null))
+    const [tag, standalone] = await Promise.all([read(tagId, NOW), read(null, NOW)])
+    expect(load).toHaveBeenCalledTimes(1)
+    expect(tag).toMatchObject({ tagSpentUsd: 6, dailySpentUsd: 2 })
+    expect(standalone).toMatchObject({ tagSpentUsd: 0, dailySpentUsd: 2 })
+    const missing = createDispatchBudgetReader(db, async () => null)
+    expect((await missing(tagId, NOW)).tagSpentUsd).toBeNull()
   })
 
   it('creates only a draft Revision+1 on replan without writing any calendar events', () => {
