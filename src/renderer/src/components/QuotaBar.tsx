@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AlertTriangle, RefreshCw, X } from 'lucide-react'
+import { AlertTriangle, ChevronDown, ChevronRight, RefreshCw, SlidersHorizontal, X } from 'lucide-react'
 import { TOOL_LABELS, type ToolType } from '../../../shared/agents'
 import { getLocale, t } from '../../../shared/i18n'
 import { currentQuota } from '../../../shared/quota'
@@ -13,6 +13,17 @@ import type {
 } from '../../../shared/types'
 import { useSettingsStore } from '../stores/settings-store'
 import { ProviderBrandIcon, toolToBrandPreset } from './ProviderBrandIcon'
+
+type QuotaBarDensity = 'detailed' | 'compact'
+const DENSITY_STORAGE_KEY = 'calcode:quota-bar-density'
+
+function loadDensity(): QuotaBarDensity {
+  try {
+    return window.localStorage.getItem(DENSITY_STORAGE_KEY) === 'compact' ? 'compact' : 'detailed'
+  } catch {
+    return 'detailed'
+  }
+}
 
 function reason(code: QuotaReason) {
   return {
@@ -57,7 +68,7 @@ function formatBalance(entry: QuotaBalanceEntry): string {
 function pctToneClass(pct: number): string {
   if (pct >= 100) return 'text-red-700 font-medium'
   if (pct >= 80) return 'text-amber-700 font-medium'
-  return 'text-slate-800'
+  return 'text-slate-900 font-medium'
 }
 
 function barFillClass(pct: number): string {
@@ -66,13 +77,14 @@ function barFillClass(pct: number): string {
   return 'bg-slate-400'
 }
 
-function MiniProgressBar({ pct }: { pct: number }) {
+function MiniProgressBar({ pct, label }: { pct: number; label?: string }) {
   const clamped = Math.min(100, Math.max(0, pct))
   return (
-    <span className="inline-flex h-1.5 w-8 shrink-0 overflow-hidden rounded-full bg-slate-200/90" aria-hidden="true">
+    <span className="relative inline-flex h-1.5 w-10 shrink-0 overflow-hidden rounded-full bg-slate-200/90">
+      <progress className="sr-only" value={clamped} max={100} aria-label={label ?? t('使用量')} />
       <span
         className={`h-full rounded-full transition-[width] duration-300 ${barFillClass(pct)}`}
-        style={{ width: `${clamped > 0 ? Math.max(8, clamped) : 0}%` }}
+        style={{ width: `${clamped > 0 ? Math.max(10, clamped) : 0}%` }}
       />
     </span>
   )
@@ -188,7 +200,7 @@ interface BarRow {
   rank: number
 }
 
-function mergeAntigravityRows(rawRows: { item: QuotaItem; name: string; preset?: string }[]): BarRow[] {
+function mergeProviderRows(rawRows: { item: QuotaItem; name: string; preset?: string }[]): BarRow[] {
   const clientIdx = rawRows.findIndex(r => r.item.id === 'agent:antigravity')
   const cliIdx = rawRows.findIndex(r => r.item.id === 'agent:agy')
   const merged = [...rawRows]
@@ -235,7 +247,7 @@ function mergeAntigravityRows(rawRows: { item: QuotaItem; name: string; preset?:
     merged.splice(dshIdx, 1)
   }
 
-  // Match Orca's visual hierarchy: live quota/balance items on the left, local-token chips next, unavailable icons right.
+  // Match Orca's visual hierarchy: live quota/balance items first, local-token items next, unavailable items last.
   const rankOf = (item: QuotaItem): number => {
     if (item.usedPct !== null || (item.groups && item.groups.length > 0)) return 0
     if (item.prepaidBalance) return 1
@@ -247,6 +259,25 @@ function mergeAntigravityRows(rawRows: { item: QuotaItem; name: string; preset?:
     .map((row, idx) => ({ ...row, rank: rankOf(row.item), originalIndex: idx }))
     .sort((a, b) => a.rank - b.rank || a.originalIndex - b.originalIndex)
     .map(({ originalIndex: _, ...rest }) => rest)
+}
+
+function primaryQuotaSummary(item: QuotaItem): { pct: number; resetAt: number | null; groupLabel?: string } | null {
+  if (item.groups && item.groups.length > 0) {
+    const primary = item.groups[0]
+    const w =
+      primary.windowWeek && (!primary.window5h || primary.windowWeek.usedPct >= primary.window5h.usedPct)
+        ? primary.windowWeek
+        : primary.window5h
+    if (w) return { pct: w.usedPct, resetAt: w.resetAt, groupLabel: primary.label }
+  }
+  const summaryWindow =
+    item.window5h && (!item.windowWeek || item.window5h.usedPct >= item.windowWeek.usedPct)
+      ? item.window5h
+      : item.windowWeek
+  if (summaryWindow) {
+    return { pct: summaryWindow.usedPct, resetAt: summaryWindow.resetAt }
+  }
+  return null
 }
 
 function GroupPill({ group }: { group: QuotaGroup }) {
@@ -271,19 +302,37 @@ function GroupPill({ group }: { group: QuotaGroup }) {
 export function QuotaBar() {
   const { snapshot, busy, failed, now, refresh } = useQuota()
   const providers = useSettingsStore(s => s.settings?.llmProviders)
-  const [open, setOpen] = useState<string>()
+  const openSettings = useSettingsStore(s => s.openSettings)
+  const [open, setOpen] = useState(false)
+  const [expandedRowId, setExpandedRowId] = useState<string | null>(null)
+  const [density, setDensity] = useState<QuotaBarDensity>(loadDensity)
   const trigger = useRef<HTMLButtonElement | null>(null)
   const footer = useRef<HTMLElement>(null)
   const close = useRef<HTMLButtonElement>(null)
+
+  const updateDensity = (next: QuotaBarDensity) => {
+    setDensity(next)
+    try {
+      window.localStorage.setItem(DENSITY_STORAGE_KEY, next)
+    } catch {
+      // ignore storage failure
+    }
+  }
+
   const dismiss = () => {
-    setOpen(undefined)
+    setOpen(false)
+    setExpandedRowId(null)
     trigger.current?.focus()
   }
+
   useEffect(() => {
     if (!open) return
     close.current?.focus()
     const outside = (event: PointerEvent) => {
-      if (!footer.current?.contains(event.target as Node)) setOpen(undefined)
+      if (!footer.current?.contains(event.target as Node)) {
+        setOpen(false)
+        setExpandedRowId(null)
+      }
     }
     document.addEventListener('pointerdown', outside)
     return () => document.removeEventListener('pointerdown', outside)
@@ -301,10 +350,17 @@ export function QuotaBar() {
       preset: (agent ? toolToBrandPreset(agent) : provider?.presetId) ?? undefined
     }
   })
-  const rows = rawRows ? mergeAntigravityRows(rawRows) : undefined
-  const selected = rows?.find(row => row.item.id === open)
+  const rows = rawRows ? mergeProviderRows(rawRows) : undefined
   const hasActiveQuota = rows?.some(({ item }) => item.usedPct !== null || (item.groups && item.groups.length > 0))
   const error = failed || rows?.some(({ item }) => item.status === 'error' || item.status === 'stale')
+
+  const openUnifiedPopover = (buttonEl: HTMLButtonElement | null) => {
+    trigger.current = buttonEl
+    setOpen(prev => {
+      if (prev) setExpandedRowId(null)
+      return !prev
+    })
+  }
 
   return (
     <footer
@@ -313,7 +369,13 @@ export function QuotaBar() {
       onKeyDown={e => { if (open && e.key === 'Escape') { e.stopPropagation(); dismiss() } }}
     >
       {hasActiveQuota && (
-        <span className="shrink-0 text-[11px] text-slate-400 select-none">{t('已用')}</span>
+        <button
+          type="button"
+          className="shrink-0 rounded px-1 py-0.5 text-[11px] text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700"
+          onClick={e => openUnifiedPopover(e.currentTarget)}
+        >
+          {t('已用')}
+        </button>
       )}
       <div
         onWheel={event => {
@@ -333,7 +395,7 @@ export function QuotaBar() {
           const hasBalance = !isGrouped && !hasWindows && Boolean(item.prepaidBalance)
           const hasLocalOnly = !isGrouped && !hasWindows && !hasBalance && local?.tokens7d != null
           const isCompactWarning = !isGrouped && !hasWindows && !hasBalance && !hasLocalOnly
-
+          const summary = primaryQuotaSummary(item)
           const summaryWindow =
             item.window5h && (!item.windowWeek || item.window5h.usedPct >= item.windowWeek.usedPct)
               ? item.window5h
@@ -351,78 +413,105 @@ export function QuotaBar() {
               type="button"
               title={tooltipText}
               aria-label={name}
-              aria-expanded={open === item.id}
-              className={`flex h-6 shrink-0 items-center gap-1.5 rounded px-1.5 transition-colors hover:bg-slate-200/70 aria-expanded:bg-blue-50 focus-visible:outline-offset-[-2px] ${
+              aria-expanded={open}
+              className={`flex h-6 shrink-0 items-center gap-1.5 rounded px-1.5 transition-colors hover:bg-slate-200/70 aria-expanded:bg-slate-200/60 focus-visible:outline-offset-[-2px] ${
                 isCompactWarning ? 'px-1' : ''
               }`}
               onFocus={e => e.currentTarget.scrollIntoView?.({ inline: 'nearest', block: 'nearest' })}
-              onClick={e => { trigger.current = e.currentTarget; setOpen(open === item.id ? undefined : item.id) }}
+              onClick={e => openUnifiedPopover(e.currentTarget)}
             >
               <ProviderBrandIcon presetId={preset ?? 'custom'} />
 
-              {isGrouped && (
-                <span className="inline-flex items-center gap-2">
-                  {item.groups!.map((group, idx) => (
-                    <span
-                      key={group.id}
-                      className={idx > 0 ? 'border-l border-slate-200 pl-2' : undefined}
-                    >
-                      <GroupPill group={group} />
-                    </span>
-                  ))}
-                </span>
-              )}
-
-              {hasWindows && summaryWindow && (
+              {density === 'compact' ? (
                 <>
-                  <MiniProgressBar pct={summaryWindow.usedPct} />
-                  {bothWindows ? (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className={pctToneClass(item.window5h!.usedPct)}>
-                        {formatPct(item.window5h!.usedPct)} <span className="font-normal text-slate-500">5h</span>
-                      </span>
-                      <span className="text-slate-300">·</span>
-                      <span className={pctToneClass(item.windowWeek!.usedPct)}>
-                        {formatPct(item.windowWeek!.usedPct)} <span className="font-normal text-slate-500">{t('周')}</span>
-                      </span>
-                      {summaryWindow.resetAt != null && (
-                        <span className="hidden xl:inline text-slate-500">{remaining(summaryWindow.resetAt - now)}</span>
-                      )}
-                    </span>
-                  ) : (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className={pctToneClass(summaryWindow.usedPct)}>
-                        {formatPct(summaryWindow.usedPct)}
-                        {summaryWindow.usedPct >= 100 && ` ${t('已用尽')}`}
-                      </span>
-                      {summaryWindow.resetAt != null && (
-                        <span className="text-slate-500">{remaining(summaryWindow.resetAt - now)}</span>
-                      )}
+                  {summary && (
+                    <span className={pctToneClass(summary.pct)}>{formatPct(summary.pct)}</span>
+                  )}
+                  {!summary && hasBalance && (
+                    <span className={item.prepaidBalance!.available && (primaryBalance?.total ?? 0) > 0 ? 'font-medium text-slate-800' : 'font-medium text-red-700'}>
+                      {primaryBalance ? formatBalance(primaryBalance) : t('余额不足')}
                     </span>
                   )}
+                  {!summary && hasLocalOnly && (
+                    <span className="text-[11px] text-slate-500">{compact.format(local!.tokens7d!)}</span>
+                  )}
+                  {!summary && isCompactWarning && (
+                    <AlertTriangle
+                      className={`size-3 ${
+                        item.status === 'error' || item.unavailableReason === 'missing_key'
+                          ? 'text-amber-600'
+                          : 'text-slate-400'
+                      }`}
+                    />
+                  )}
                 </>
-              )}
+              ) : (
+                <>
+                  {isGrouped && (
+                    <span className="inline-flex items-center gap-2">
+                      {item.groups!.map((group, idx) => (
+                        <span
+                          key={group.id}
+                          className={idx > 0 ? 'border-l border-slate-200 pl-2' : undefined}
+                        >
+                          <GroupPill group={group} />
+                        </span>
+                      ))}
+                    </span>
+                  )}
 
-              {hasBalance && (
-                <span className={item.prepaidBalance!.available && (primaryBalance?.total ?? 0) > 0 ? 'font-medium text-slate-800' : 'font-medium text-red-700'}>
-                  {primaryBalance ? formatBalance(primaryBalance) : t('余额不足')}
-                </span>
-              )}
+                  {hasWindows && summaryWindow && (
+                    <>
+                      <MiniProgressBar pct={summaryWindow.usedPct} label={name} />
+                      {bothWindows ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className={pctToneClass(item.window5h!.usedPct)}>
+                            {formatPct(item.window5h!.usedPct)} <span className="font-normal text-slate-500">5h</span>
+                          </span>
+                          <span className="text-slate-300">·</span>
+                          <span className={pctToneClass(item.windowWeek!.usedPct)}>
+                            {formatPct(item.windowWeek!.usedPct)} <span className="font-normal text-slate-500">{t('周')}</span>
+                          </span>
+                          {summaryWindow.resetAt != null && (
+                            <span className="hidden xl:inline text-slate-500">{remaining(summaryWindow.resetAt - now)}</span>
+                          )}
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5">
+                          <span className={pctToneClass(summaryWindow.usedPct)}>
+                            {formatPct(summaryWindow.usedPct)}
+                            {summaryWindow.usedPct >= 100 && ` ${t('已用尽')}`}
+                          </span>
+                          {summaryWindow.resetAt != null && (
+                            <span className="text-slate-500">{remaining(summaryWindow.resetAt - now)}</span>
+                          )}
+                        </span>
+                      )}
+                    </>
+                  )}
 
-              {hasLocalOnly && (
-                <span className="text-[11px] text-slate-500">
-                  {compact.format(local!.tokens7d!)}
-                </span>
-              )}
+                  {hasBalance && (
+                    <span className={item.prepaidBalance!.available && (primaryBalance?.total ?? 0) > 0 ? 'font-medium text-slate-800' : 'font-medium text-red-700'}>
+                      {primaryBalance ? formatBalance(primaryBalance) : t('余额不足')}
+                    </span>
+                  )}
 
-              {isCompactWarning && (
-                <AlertTriangle
-                  className={`size-3 ${
-                    item.status === 'error' || item.unavailableReason === 'missing_key'
-                      ? 'text-amber-600'
-                      : 'text-slate-400'
-                  }`}
-                />
+                  {hasLocalOnly && (
+                    <span className="text-[11px] text-slate-500">
+                      {compact.format(local!.tokens7d!)}
+                    </span>
+                  )}
+
+                  {isCompactWarning && (
+                    <AlertTriangle
+                      className={`size-3 ${
+                        item.status === 'error' || item.unavailableReason === 'missing_key'
+                          ? 'text-amber-600'
+                          : 'text-slate-400'
+                      }`}
+                    />
+                  )}
+                </>
               )}
 
               {item.status === 'stale' && (
@@ -448,28 +537,189 @@ export function QuotaBar() {
         {busy ? '' : error ? t('配额刷新异常') : snapshot && t('配额已更新')}
       </span>
 
-      {selected && snapshot && (
+      {open && snapshot && rows && (
         <section
           role="dialog"
-          aria-label={selected.name}
-          className="absolute bottom-full right-3 z-50 mb-1.5 w-80 max-w-[95vw] max-h-[80vh] overflow-auto rounded-lg border border-slate-200 bg-white p-3.5 shadow-lg space-y-2.5"
+          aria-label={t('使用量')}
+          className="absolute bottom-full left-3 z-50 mb-2 flex w-[372px] max-w-[calc(100vw-24px)] max-h-[75vh] flex-col overflow-hidden rounded-2xl border border-slate-200/90 bg-white shadow-xl"
         >
-          <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
-            <div className="flex min-w-0 items-center gap-1.5">
-              <ProviderBrandIcon presetId={selected.preset ?? 'custom'} />
-              <strong className="truncate text-sm text-slate-900">{selected.name}</strong>
+          {/* Unified Header (Orca style) */}
+          <div className="space-y-2.5 border-b border-slate-100 px-4 pt-3.5 pb-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <strong className="text-sm font-semibold text-slate-900">{t('使用量')}</strong>
+                <span className="text-xs text-slate-300">·</span>
+                <span className="text-xs text-slate-400">{t('所有智能体')}</span>
+                <button
+                  type="button"
+                  disabled={busy}
+                  title={t('刷新配额')}
+                  aria-label={t('刷新配额')}
+                  onClick={() => void refresh(true)}
+                  className="ml-0.5 rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
+                >
+                  <RefreshCw className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
+                </button>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  title={t('管理智能体与 API…')}
+                  aria-label={t('管理智能体与 API…')}
+                  onClick={() => {
+                    setOpen(false)
+                    setExpandedRowId(null)
+                    openSettings('agents')
+                  }}
+                  className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                </button>
+                <button
+                  ref={close}
+                  type="button"
+                  className="rounded p-1 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-700"
+                  aria-label={t('关闭')}
+                  onClick={dismiss}
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
             </div>
-            <button
-              ref={close}
-              type="button"
-              className="rounded p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-              aria-label={t('关闭')}
-              onClick={dismiss}
+
+            {/* Segmented Bar Density Switcher: 详细 | 精简 */}
+            <div
+              role="group"
+              aria-label={t('使用量')}
+              className="grid grid-cols-2 rounded-xl border border-slate-200/80 bg-slate-100/75 p-0.5 text-xs"
             >
-              <X className="size-4" />
-            </button>
+              <button
+                type="button"
+                aria-pressed={density === 'detailed'}
+                onClick={() => updateDensity('detailed')}
+                className={`rounded-lg py-1 font-medium transition-all ${
+                  density === 'detailed'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                {t('详细')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={density === 'compact'}
+                onClick={() => updateDensity('compact')}
+                className={`rounded-lg py-1 font-medium transition-all ${
+                  density === 'compact'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-500 hover:text-slate-800'
+                }`}
+              >
+                {t('精简')}
+              </button>
+            </div>
           </div>
-          <Details item={selected.item} now={now} checkedAt={snapshot.checkedAt} />
+
+          {/* Unified Provider List */}
+          <div className="divide-y divide-slate-100 overflow-y-auto">
+            {rows.length === 0 && (
+              <div className="px-4 py-6 text-center text-xs text-slate-400">
+                {t('未启用智能体或 API')}
+              </div>
+            )}
+            {rows.map(({ item, name, preset }) => {
+              const isExpanded = expandedRowId === item.id
+              const summary = primaryQuotaSummary(item)
+              const primaryBalance = item.prepaidBalance?.entries[0] ?? null
+              const local = item.localUsage
+
+              return (
+                <div key={item.id} className="bg-white">
+                  <button
+                    type="button"
+                    aria-expanded={isExpanded}
+                    onClick={() => setExpandedRowId(prev => (prev === item.id ? null : item.id))}
+                    className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-slate-50/90"
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-slate-100/90">
+                        <ProviderBrandIcon presetId={preset ?? 'custom'} />
+                      </span>
+                      <span className="truncate text-[13px] font-medium text-slate-900">{name}</span>
+                    </div>
+
+                    <div className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
+                      {summary ? (
+                        <>
+                          {summary.resetAt != null && (
+                            <span className="text-[11px] text-slate-400">
+                              {remaining(summary.resetAt - now)}
+                            </span>
+                          )}
+                          {summary.groupLabel && (
+                            <span className="text-[11px] text-slate-400">{summary.groupLabel}</span>
+                          )}
+                          <MiniProgressBar pct={summary.pct} label={name} />
+                          <span className={`w-10 text-right ${pctToneClass(summary.pct)}`}>
+                            {formatPct(summary.pct)}
+                          </span>
+                        </>
+                      ) : item.prepaidBalance ? (
+                        <>
+                          <span className="text-[11px] text-slate-400">{t('账户余额')}</span>
+                          <span className={item.prepaidBalance.available && (primaryBalance?.total ?? 0) > 0 ? 'font-semibold text-slate-900' : 'font-semibold text-red-700'}>
+                            {primaryBalance ? formatBalance(primaryBalance) : t('余额不足')}
+                          </span>
+                        </>
+                      ) : local?.tokens7d != null ? (
+                        <>
+                          <span className="text-[11px] text-slate-400">{t('近 7 天本机')}</span>
+                          <span className="font-medium text-slate-700">
+                            {compact.format(local.tokens7d)}
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-[11px] text-slate-400">
+                          {item.unavailableReason ? reason(item.unavailableReason) : t('暂无记录')}
+                        </span>
+                      )}
+
+                      {isExpanded ? (
+                        <ChevronDown className="size-3.5 text-slate-400" />
+                      ) : (
+                        <ChevronRight className="size-3.5 text-slate-300" />
+                      )}
+                    </div>
+                  </button>
+
+                  {isExpanded && (
+                    <div className="border-t border-slate-100 bg-slate-50/70 px-4 py-3">
+                      <Details item={item} now={now} checkedAt={snapshot.checkedAt} />
+                    </div>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+
+          {/* Unified Footer Actions */}
+          <div className="border-t border-slate-100 bg-white">
+            <button
+              type="button"
+              onClick={() => {
+                setOpen(false)
+                setExpandedRowId(null)
+                openSettings('agents')
+              }}
+              className="flex w-full items-center justify-between px-4 py-2.5 text-xs font-medium text-slate-700 transition-colors hover:bg-slate-50"
+            >
+              <span>{t('管理智能体与 API…')}</span>
+              <ChevronRight className="size-3.5 text-slate-400" />
+            </button>
+            <div className="flex items-center justify-between border-t border-slate-100/80 px-4 py-1.5 text-[11px] text-slate-400">
+              <span>{t('检查时间：{0}', new Date(snapshot.checkedAt).toLocaleTimeString(getLocale()))}</span>
+            </div>
+          </div>
         </section>
       )}
     </footer>
@@ -490,9 +740,9 @@ function Details({ item, now, checkedAt }: { item: QuotaItem; now: number; check
       )}
 
       {hasGroups && (
-        <div className="space-y-3">
+        <div className="space-y-2.5">
           {item.groups!.map(group => (
-            <div key={group.id} className="space-y-1.5 rounded-md border border-slate-100 bg-slate-50/70 p-2">
+            <div key={group.id} className="space-y-1.5 rounded-lg border border-slate-200/70 bg-white p-2.5">
               <div className="font-medium text-slate-800">{group.label}</div>
               {group.window5h && <DetailMeter label="5h" value={group.window5h} now={now} />}
               {group.windowWeek && <DetailMeter label={t('周')} value={group.windowWeek} now={now} />}
@@ -502,14 +752,14 @@ function Details({ item, now, checkedAt }: { item: QuotaItem; now: number; check
       )}
 
       {hasWindows && (
-        <div className="space-y-2">
+        <div className="space-y-2 rounded-lg border border-slate-200/70 bg-white p-2.5">
           {item.window5h && <DetailMeter label="5h" value={item.window5h} now={now} />}
           {item.windowWeek && <DetailMeter label={t('周')} value={item.windowWeek} now={now} />}
         </div>
       )}
 
       {hasBalance && item.prepaidBalance && (
-        <div className="space-y-1.5 rounded-md border border-slate-100 bg-slate-50/70 p-2.5">
+        <div className="space-y-1.5 rounded-lg border border-slate-200/70 bg-white p-2.5">
           <div className="flex items-center justify-between">
             <span className="font-medium text-slate-700">{t('账户余额')}</span>
             <span className={item.prepaidBalance.available ? 'text-emerald-700' : 'text-red-700'}>
@@ -517,7 +767,7 @@ function Details({ item, now, checkedAt }: { item: QuotaItem; now: number; check
             </span>
           </div>
           {item.prepaidBalance.entries.map(entry => (
-            <div key={entry.currency} className="space-y-0.5 pt-1 border-t border-slate-200/70 first:border-t-0 first:pt-0">
+            <div key={entry.currency} className="space-y-0.5 border-t border-slate-100 pt-1 first:border-t-0 first:pt-0">
               <div className="text-sm font-semibold text-slate-900">{formatBalance(entry)}</div>
               <div className="flex items-center justify-between text-[11px] text-slate-500">
                 <span>{t('充值余额')}</span>
@@ -539,7 +789,7 @@ function Details({ item, now, checkedAt }: { item: QuotaItem; now: number; check
       )}
 
       {local && (
-        <div className="space-y-1 border-t border-slate-100 pt-2">
+        <div className="space-y-1 rounded-lg border border-slate-200/70 bg-white p-2.5">
           <div className="flex items-center justify-between">
             <span className="text-slate-500">{t('本机近 5 小时用量')}</span>
             <span className="font-medium text-slate-800">
@@ -557,12 +807,16 @@ function Details({ item, now, checkedAt }: { item: QuotaItem; now: number; check
         </div>
       )}
 
-      <div className="space-y-0.5 border-t border-slate-100 pt-2 text-[11px] text-slate-400">
-        {item.observedAt != null && (
-          <p>{t('本机最近记录：{0}', new Date(item.observedAt).toLocaleString(getLocale()))}</p>
-        )}
-        <p>{t('检查时间：{0}', new Date(checkedAt).toLocaleString(getLocale()))}</p>
-      </div>
+      {item.observedAt != null && (
+        <p className="text-[11px] text-slate-400">
+          {t('本机最近记录：{0}', new Date(item.observedAt).toLocaleString(getLocale()))}
+        </p>
+      )}
+      {!item.observedAt && (
+        <p className="text-[11px] text-slate-400">
+          {t('检查时间：{0}', new Date(checkedAt).toLocaleString(getLocale()))}
+        </p>
+      )}
     </div>
   )
 }
