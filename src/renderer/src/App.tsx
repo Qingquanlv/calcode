@@ -1179,7 +1179,6 @@ export function App() {
           <TaskRightPanel
             workbench={workbench}
             onDeepDive={handleSendDraftToMainChat}
-            onOpenWorkCalendar={() => handleSidebarSelect('calendar')}
             chatGuide={guide.chat}
             visible={isAssistantOpen}
             activeSection={activeSection}

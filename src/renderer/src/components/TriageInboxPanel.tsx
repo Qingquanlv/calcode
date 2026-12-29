@@ -40,7 +40,6 @@ import {
 import { STATUS_META, TOOL_META } from '../utils/ui-tokens'
 
 export interface TriageInboxPanelProps {
-  embedded?: boolean
   visible: boolean
   items: TriageQueueItem[]
   collapsed?: boolean
@@ -162,7 +161,6 @@ function getCategoryMeta(item: TriageQueueItem): { label: string; color: string;
  *   and records a compact 1-line audit receipt in Main Chat history.
  */
 export function TriageInboxPanel({
-  embedded = false,
   visible,
   items,
   collapsed: collapsedProp,
@@ -946,18 +944,17 @@ export function TriageInboxPanel({
     <div
       data-triage-dock=""
       data-triage-collapsed={collapsed ? 'true' : 'false'}
-      className={embedded ? 'w-full' : 'px-3 pt-2 bg-[#FAFBFD] border-t border-[#DCE3F1] shrink-0'}
+      className="px-3 pt-2 bg-[#FAFBFD] border-t border-[#DCE3F1] shrink-0"
     >
       <div className="rounded-xl border border-[#DCE2EC] bg-white shadow-[0_2px_10px_rgba(15,23,42,0.05)] overflow-hidden">
         {/* Ultra-compact Header / 36px Collapsed Capsule Bar */}
-        {!embedded && (
-          <div
-            className={`min-h-[36px] px-3 py-1.5 flex items-center justify-between gap-2 transition-colors ${
-              collapsed
-                ? 'bg-[#EEF4FF] hover:bg-[#E4EEFF]'
-                : 'bg-[#F2F5FB] border-b border-[#E2E8F4]'
-            }`}
-          >
+        <div
+          className={`min-h-[36px] px-3 py-1.5 flex items-center justify-between gap-2 transition-colors ${
+            collapsed
+              ? 'bg-[#EEF4FF] hover:bg-[#E4EEFF]'
+              : 'bg-[#F2F5FB] border-b border-[#E2E8F4]'
+          }`}
+        >
             <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
               <button
                 type="button"
@@ -1118,11 +1115,10 @@ export function TriageInboxPanel({
               </button>
             </div>
           </div>
-        )}
 
         {/* Expanded Plan 2: Compact 1-Line Queue + Single Unified Action Card */}
         {!collapsed && (
-          <div className={embedded ? '' : 'max-h-[48vh] overflow-y-auto divide-y divide-[#EBEDF0]'}>
+          <div className="max-h-[48vh] overflow-y-auto divide-y divide-[#EBEDF0]">
             {/* Plan 2 Compact 1-Line Queue Strip (3.5-row peek + explicit expand-all toggle when > 3 items) */}
             {showQueueList && visibleItems.length > 1 && (
               <div data-triage-queue-strip="" className="bg-[#FAFBFD]">

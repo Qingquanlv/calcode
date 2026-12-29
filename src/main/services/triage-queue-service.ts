@@ -342,8 +342,8 @@ export function computeTriageScore(params: {
  */
 export const MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION = 2
 
-const HIGH_RISK_AUTO_REPLY_PATTERN =
-  /\b(git\s+push|force\s+push|--force|rm\s+-rf|drop\s+table|delete\s+branch|merge\s+pr|deploy\s+prod|publish|billing|api\s*key|secret|token)\b|强推|强制推送|删除分支|合并\s*PR|发布生产|线上发布|扣费|密钥|删除文件/i
+export const HIGH_RISK_AUTO_REPLY_PATTERN =
+  /\b(git\s+push|force\s+push|--force|rm\s+-rf|drop\s+table|delete\s+branch|merge\s+pr|deploy\s+prod|publish(?:\s+npm)?|billing|api\s*key|secret|token)\b|强推|强制推送|删除分支|合并\s*PR|发布生产|线上发布|扣费|密钥|清空数据库|删除文件/i
 
 export function evaluateLowRiskAutoReply(
   item: Pick<

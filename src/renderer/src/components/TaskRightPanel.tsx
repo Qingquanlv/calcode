@@ -24,7 +24,6 @@ import type { ChatGuide } from './WorkspaceTips'
 export interface TaskRightPanelProps {
   workbench?: Workbench
   onDeepDive?: (text:string)=>void
-  onOpenWorkCalendar?: ()=>void
   chatGuide?: ChatGuide | null
   visible: boolean
   activeSection: AppSection

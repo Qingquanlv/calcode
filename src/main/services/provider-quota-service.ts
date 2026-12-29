@@ -121,18 +121,13 @@ export class ProviderQuotaService {
 
   constructor(private settings: Pick<SettingsStore, 'getQuotaSources'>,
     private adapters: Record<ToolType, AgentAdapter>, private root?: string,
-    options?: number | ProviderQuotaServiceOptions) {
+    options?: ProviderQuotaServiceOptions) {
     this.reader = new CodexQuotaReader(root)
-    if (typeof options === 'number') {
-      this.timeoutMs = options
-      this.cliTimeoutMs = options
-    } else {
-      this.timeoutMs = options?.timeoutMs ?? 3000
-      this.cliTimeoutMs = options?.cliTimeoutMs ?? this.timeoutMs
-      this.readAntigravityQuota = options?.readAntigravityQuota
-      this.readApiQuota = options?.readApiQuota
-      this.getProviderMeta = options?.getProviderMeta
-    }
+    this.timeoutMs = options?.timeoutMs ?? 3000
+    this.cliTimeoutMs = options?.cliTimeoutMs ?? this.timeoutMs
+    this.readAntigravityQuota = options?.readAntigravityQuota
+    this.readApiQuota = options?.readApiQuota
+    this.getProviderMeta = options?.getProviderMeta
   }
 
   snapshot(force = false): Promise<QuotaSnapshot> {
@@ -172,6 +167,13 @@ export class ProviderQuotaService {
     const reader = this.reader
     const previousItems = this.cached?.items
     const items = tools.map(tool => empty('agent', tool, tool === 'codex' ? 'no_sample' : 'unsupported'))
+    const applyFallback = (item: QuotaItem, error: unknown, requirePriorData: boolean) => {
+      const prior = previousItems?.find(row => row.id === item.id)
+      const hasPriorData = Boolean(prior && (prior.usedPct !== null || prior.groups?.length || prior.prepaidBalance))
+      if (requirePriorData && !hasPriorData) return
+      const fallback = failed(hasPriorData && prior ? currentQuota(prior, Date.now()) : item, error)
+      Object.assign(item, fallback, { localUsage: item.localUsage })
+    }
     const codexQuotaJob = enabledAgents.codex ? async () => {
       if (parentSignal.aborted) return
       const item = items[tools.indexOf('codex')]
@@ -180,10 +182,7 @@ export class ProviderQuotaService {
         if (event) Object.assign(item, event.quota, { observedAt: event.observedAt,
           unavailableReason: event.quota ? null : 'invalid_data' })
       } catch (error) {
-        if (parentSignal.aborted) return
-        const prior = previousItems?.find(row => row.id === item.id)
-        const fallback = failed(prior ? currentQuota(prior, Date.now()) : item, error)
-        Object.assign(item, fallback, { localUsage: item.localUsage })
+        if (!parentSignal.aborted) applyFallback(item, error, false)
       }
     } : null
     const agyTargets = tools
@@ -198,25 +197,13 @@ export class ProviderQuotaService {
         for (const index of agyTargets) {
           const item = items[index]
           if (result.kind === 'ok') {
-            Object.assign(item, result.quota, {
-              observedAt: result.observedAt,
-              status: 'ok',
-              unavailableReason: null
-            })
-          } else if (result.kind === 'reason') {
+            Object.assign(item, result.quota, { observedAt: result.observedAt, status: 'ok', unavailableReason: null })
+          } else {
             item.unavailableReason = result.reason
           }
         }
       } catch (error) {
-        if (parentSignal.aborted) return
-        for (const index of agyTargets) {
-          const item = items[index]
-          const prior = previousItems?.find(row => row.id === item.id)
-          if (prior && (prior.usedPct !== null || (prior.groups && prior.groups.length > 0))) {
-            const fallback = failed(currentQuota(prior, Date.now()), error)
-            Object.assign(item, fallback, { localUsage: item.localUsage })
-          }
-        }
+        if (!parentSignal.aborted) for (const index of agyTargets) applyFallback(items[index], error, true)
       }
     } : null
     const apiItems = providers.map(p => {
@@ -231,35 +218,15 @@ export class ProviderQuotaService {
       try {
         const result = await bounded(signal => readApi(p.id, signal, Date.now()), parentSignal, this.timeoutMs)
         if (!result) return
-        if (result.kind === 'balance') {
-          Object.assign(item, {
-            prepaidBalance: result.prepaidBalance,
-            observedAt: result.observedAt,
-            status: 'ok',
-            unavailableReason: null
-          })
-        } else if (result.kind === 'windows') {
-          Object.assign(item, {
-            window5h: result.window5h,
-            windowWeek: result.windowWeek,
-            usedPct: result.usedPct,
-            resetAt: result.resetAt,
-            observedAt: result.observedAt,
-            status: 'ok',
-            unavailableReason: null
-          })
-        } else if (result.kind === 'reason') {
+        if (result.kind === 'reason') {
           item.unavailableReason = result.reason
           item.status = result.reason === 'not_signed_in' ? 'unavailable' : 'error'
+        } else {
+          const { kind: _, ...data } = result
+          Object.assign(item, data, { status: 'ok', unavailableReason: null })
         }
       } catch (error) {
-        if (parentSignal.aborted) return
-        const prior = previousItems?.find(row => row.id === item.id)
-        if (prior && (prior.prepaidBalance || prior.usedPct !== null)) {
-          Object.assign(item, failed(currentQuota(prior, Date.now()), error))
-        } else {
-          Object.assign(item, failed(item, error))
-        }
+        if (!parentSignal.aborted) applyFallback(item, error, false)
       }
     }) : []
     // Run local session scans sequentially (1 at a time) so synchronous FS/SQLite adapters never starve each other's timer.

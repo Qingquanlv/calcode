@@ -11,6 +11,7 @@ import {
 import type { OpenAiToolDefinition } from '../openai-client'
 import { proposePlanRevision } from '../tag-plan'
 import { saveProfile } from '../workbench'
+import { HIGH_RISK_AUTO_REPLY_PATTERN } from '../triage-queue-service'
 import { WorkTaskService } from '../work-task-service'
 import {
   CHAT_AGENT_PARAMETER,
@@ -25,8 +26,6 @@ import {
 
 const MAX_DELEGATED_STEPS = 10
 const MAX_DELEGATED_DAG_DEPTH = 6
-const DANGEROUS_AUTO_REPLY_RE =
-  /\b(git\s+push|force\s+push|--force|rm\s+-rf|drop\s+table|delete\s+branch|merge\s+pr|deploy\s+prod|publish\s+npm)\b|强推|强制推送|删除分支|合并\s*PR|发布生产|线上发布|扣费|清空数据库/i
 
 export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
   {
@@ -496,7 +495,7 @@ async function executeAdvancePendingSubsessions(
       result: { error: t('该任务不支持后台直发回复，请在待决策卡片或原客户端中操作') }
     }
   }
-  if (!confirmedByUser && DANGEROUS_AUTO_REPLY_RE.test(replyText)) {
+  if (!confirmedByUser && HIGH_RISK_AUTO_REPLY_PATTERN.test(replyText)) {
     return {
       ok: false,
       result: { error: t('回复内容涉及高风险操作，需用户明确确认后再发送') }
