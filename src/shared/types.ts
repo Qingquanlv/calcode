@@ -114,6 +114,22 @@ export type QuotaWindow = { usedPct: number; resetAt: number | null }
 export type QuotaReason = 'unsupported' | 'not_signed_in' | 'missing_key' | 'no_sample'
   | 'missing_window' | 'invalid_data' | 'permission_denied' | 'timeout'
   | 'read_failed' | 'expired' | 'outdated'
+export interface QuotaGroup {
+  id: string
+  label: string
+  window5h: QuotaWindow | null
+  windowWeek: QuotaWindow | null
+}
+export interface QuotaBalanceEntry {
+  currency: string
+  total: number
+  granted: number
+  toppedUp: number
+}
+export interface QuotaPrepaidBalance {
+  available: boolean
+  entries: QuotaBalanceEntry[]
+}
 export interface QuotaItem {
   id: string
   kind: 'agent' | 'api'
@@ -125,6 +141,8 @@ export interface QuotaItem {
   unavailableReason: QuotaReason | null
   observedAt: number | null
   localUsage: { tokens5h: number | null; tokens7d: number | null; partial: boolean } | null
+  groups?: QuotaGroup[] | null
+  prepaidBalance?: QuotaPrepaidBalance | null
 }
 export type QuotaSnapshot = { checkedAt: number; items: QuotaItem[] }
 

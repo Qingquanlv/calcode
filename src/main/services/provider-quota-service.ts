@@ -1,9 +1,18 @@
 import { TOOL_ORDER, type ToolType } from '../../shared/agents'
 import { currentQuota } from '../../shared/quota'
 import type { QuotaItem, QuotaReason, QuotaSnapshot } from '../../shared/types'
+import type { AntigravityQuotaReadResult } from '../adapters/antigravity-quota'
 import { CodexQuotaReader } from '../adapters/codex-quota'
 import type { AgentAdapter } from '../adapters/types'
+import type { ApiQuotaResult } from './api-quota-reader'
 import type { SettingsStore } from './settings-store'
+
+export interface ProviderQuotaServiceOptions {
+  timeoutMs?: number
+  cliTimeoutMs?: number
+  readAntigravityQuota?: (signal: AbortSignal, nowMs: number) => Promise<AntigravityQuotaReadResult>
+  readApiQuota?: (providerId: string, signal: AbortSignal, nowMs: number) => Promise<ApiQuotaResult>
+}
 
 const bucket = 300_000
 type Sources = ReturnType<SettingsStore['getQuotaSources']>
@@ -103,9 +112,24 @@ export class ProviderQuotaService {
   private samples = new Map<ToolType, Samples>()
   private reader: CodexQuotaReader
 
+  private timeoutMs: number
+  private cliTimeoutMs: number
+  private readAntigravityQuota?: ProviderQuotaServiceOptions['readAntigravityQuota']
+  private readApiQuota?: ProviderQuotaServiceOptions['readApiQuota']
+
   constructor(private settings: Pick<SettingsStore, 'getQuotaSources'>,
-    private adapters: Record<ToolType, AgentAdapter>, private root?: string, private timeoutMs = 3000) {
+    private adapters: Record<ToolType, AgentAdapter>, private root?: string,
+    options?: number | ProviderQuotaServiceOptions) {
     this.reader = new CodexQuotaReader(root)
+    if (typeof options === 'number') {
+      this.timeoutMs = options
+      this.cliTimeoutMs = options
+    } else {
+      this.timeoutMs = options?.timeoutMs ?? 3000
+      this.cliTimeoutMs = options?.cliTimeoutMs ?? this.timeoutMs
+      this.readAntigravityQuota = options?.readAntigravityQuota
+      this.readApiQuota = options?.readApiQuota
+    }
   }
 
   snapshot(force = false): Promise<QuotaSnapshot> {
@@ -159,6 +183,78 @@ export class ProviderQuotaService {
         Object.assign(item, fallback, { localUsage: item.localUsage })
       }
     } : null
+    const agyTargets = tools
+      .map((tool, index) => (tool === 'antigravity' || tool === 'agy' ? index : -1))
+      .filter(index => index >= 0)
+    const antigravityQuotaJob = agyTargets.length > 0 && this.readAntigravityQuota ? async () => {
+      if (parentSignal.aborted) return
+      const readAgy = this.readAntigravityQuota!
+      try {
+        const result = await bounded(signal => readAgy(signal, Date.now()), parentSignal, this.cliTimeoutMs)
+        if (!result) return
+        for (const index of agyTargets) {
+          const item = items[index]
+          if (result.kind === 'ok') {
+            Object.assign(item, result.quota, {
+              observedAt: result.observedAt,
+              status: 'ok',
+              unavailableReason: null
+            })
+          } else if (result.kind === 'reason') {
+            item.unavailableReason = result.reason
+          }
+        }
+      } catch (error) {
+        if (parentSignal.aborted) return
+        for (const index of agyTargets) {
+          const item = items[index]
+          const prior = previousItems?.find(row => row.id === item.id)
+          if (prior && (prior.usedPct !== null || (prior.groups && prior.groups.length > 0))) {
+            const fallback = failed(currentQuota(prior, Date.now()), error)
+            Object.assign(item, fallback, { localUsage: item.localUsage })
+          }
+        }
+      }
+    } : null
+    const apiItems = providers.map(p => empty('api', p.id, p.missingKey ? 'missing_key' : 'unsupported'))
+    const apiQuotaJobs = this.readApiQuota ? providers.map((p, index) => async () => {
+      if (parentSignal.aborted || p.missingKey) return
+      const item = apiItems[index]
+      const readApi = this.readApiQuota!
+      try {
+        const result = await bounded(signal => readApi(p.id, signal, Date.now()), parentSignal, this.timeoutMs)
+        if (!result) return
+        if (result.kind === 'balance') {
+          Object.assign(item, {
+            prepaidBalance: result.prepaidBalance,
+            observedAt: result.observedAt,
+            status: 'ok',
+            unavailableReason: null
+          })
+        } else if (result.kind === 'windows') {
+          Object.assign(item, {
+            window5h: result.window5h,
+            windowWeek: result.windowWeek,
+            usedPct: result.usedPct,
+            resetAt: result.resetAt,
+            observedAt: result.observedAt,
+            status: 'ok',
+            unavailableReason: null
+          })
+        } else if (result.kind === 'reason') {
+          item.unavailableReason = result.reason
+          item.status = result.reason === 'not_signed_in' ? 'unavailable' : 'error'
+        }
+      } catch (error) {
+        if (parentSignal.aborted) return
+        const prior = previousItems?.find(row => row.id === item.id)
+        if (prior && (prior.prepaidBalance || prior.usedPct !== null)) {
+          Object.assign(item, failed(currentQuota(prior, Date.now()), error))
+        } else {
+          Object.assign(item, failed(item, error))
+        }
+      }
+    }) : []
     // Run local session scans sequentially (1 at a time) so synchronous FS/SQLite adapters never starve each other's timer.
     const localUsageJobs = tools.map((tool, index) => async () => {
       if (parentSignal.aborted) return
@@ -171,11 +267,13 @@ export class ProviderQuotaService {
         if (parentSignal.aborted) return
         const previous = previousItems?.find(row => row.id === item.id)?.localUsage
         item.localUsage = { tokens5h: null, tokens7d: null, ...previous, partial: true }
-        if (tool !== 'codex') Object.assign(item, failed(item, error))
+        if (tool !== 'codex' && item.usedPct === null && !item.groups?.length) Object.assign(item, failed(item, error))
       }
     })
     await Promise.all([
       codexQuotaJob ? codexQuotaJob() : Promise.resolve(),
+      antigravityQuotaJob ? antigravityQuotaJob() : Promise.resolve(),
+      ...apiQuotaJobs.map(job => job()),
       (async () => {
         let lastJobYield = Date.now()
         for (const job of localUsageJobs) {
@@ -188,7 +286,7 @@ export class ProviderQuotaService {
         }
       })()
     ])
-    for (const p of providers) items.push(empty('api', p.id, p.missingKey ? 'missing_key' : 'unsupported'))
+    for (const apiItem of apiItems) items.push(apiItem)
     const checkedAt = Date.now()
     return { checkedAt, items: items.map(item => currentQuota(item, checkedAt)) }
   }

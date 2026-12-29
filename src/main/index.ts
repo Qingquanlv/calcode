@@ -25,6 +25,8 @@ import { IPC_EVENTS, type IpcEventArgs } from '../shared/ipc'
 import type { CalendarEventAutomation, ToolType } from '../shared/types'
 import { registerIpcHandlers } from './ipc'
 import { AgentLauncherService, type FirstTurnOutcome } from './services/agent-launcher-service'
+import { readAntigravityQuota } from './adapters/antigravity-quota'
+import { readApiProviderQuota } from './services/api-quota-reader'
 import { ProviderQuotaService } from './services/provider-quota-service'
 import { AnalyticsService } from './services/analytics-service'
 import { AutomationOutboxService } from './services/automation-outbox-service'
@@ -812,7 +814,23 @@ app.whenReady().then(async () => {
     taskChatService,
     sessionChatService,
     calendarSessionScheduler,
-    quotaService: new ProviderQuotaService(settingsStore, adapters, undefined, 10_000),
+    quotaService: new ProviderQuotaService(settingsStore, adapters, undefined, {
+      timeoutMs: 10_000,
+      cliTimeoutMs: 25_000,
+      readAntigravityQuota: (signal, nowMs) =>
+        readAntigravityQuota({
+          command: settingsStore.getAgentSettings().agentCommands.agy,
+          signal,
+          nowMs
+        }),
+      readApiQuota: async (providerId, signal, nowMs) => {
+        const presetId = settingsStore.getQuotaProviderPreset(providerId)
+        if (!presetId) return null
+        const apiKey = settingsStore.getLlmProviderApiKey(providerId)
+        if (!apiKey) return { kind: 'reason', reason: 'missing_key' }
+        return readApiProviderQuota({ presetId, apiKey, signal, nowMs })
+      }
+    }),
     analyticsService,
     githubAutomationService,
     workTaskService,
