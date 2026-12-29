@@ -1,6 +1,8 @@
+import { QuotaBar } from './components/QuotaBar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ALL_REVIEWS, AttentionChips, useWorkbench } from './components/Workbench'
-import { CalendarDays, AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
+import calcodeIcon from './assets/calcode.svg'
+import { AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../shared/i18n'
 import type {
   AppSettings,
@@ -981,7 +983,7 @@ export function App() {
         className="h-[52px] shrink-0 bg-[#F5F7FA] border-b border-[#E1E4EA] flex items-center justify-between pl-[max(18px,env(titlebar-area-x,0px))] pr-3 drag-region select-none"
       >
         <div className="flex items-center gap-2">
-          <CalendarDays size={23} className="bg-[#245BDB] rounded-md p-1 text-white" />
+          <img src={calcodeIcon} alt="" width={26} height={26} />
           <span className="text-[14px] font-bold tracking-tight">CalCode</span>
           <nav className="no-drag ml-2 inline-flex rounded-lg p-0.5 bg-[#E8EBF1] text-xs">
             {(['calendar', 'tasks'] as const).map(id =>
@@ -1215,6 +1217,7 @@ export function App() {
         </div>
       </div>
 
+      <QuotaBar />
       {guide.element}
       <CalendarPullConfirmModal
         isOpen={isCalendarPullConfirmOpen && !guide.deferPull}
@@ -1242,7 +1245,7 @@ export function App() {
 
       {/* Floating Toast Notification */}
       {toast && (
-        <div role={toast.type === 'error' ? 'alert' : 'status'} className="fixed bottom-5 right-5 z-[100] max-w-md bg-[#1F2329] text-white px-3.5 py-2.5 rounded-lg shadow-xl flex items-center gap-2.5 text-xs">
+        <div role={toast.type === 'error' ? 'alert' : 'status'} className="fixed bottom-12 right-5 z-[100] max-w-md bg-[#1F2329] text-white px-3.5 py-2.5 rounded-lg shadow-xl flex items-center gap-2.5 text-xs">
           {toast.type === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
           ) : toast.type === 'error' ? (

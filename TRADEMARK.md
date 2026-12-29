@@ -4,7 +4,7 @@
 
 ## CalCode marks
 
-The MIT License in [LICENSE](LICENSE) grants rights to the CalCode source code only. It does not grant any trademark, service mark, or trade name rights in the **CalCode** name or application icon (`build/icon.png`).
+The MIT License in [LICENSE](LICENSE) grants rights to the CalCode source code only. It does not grant any trademark, service mark, or trade name rights in the **CalCode** name or [application icon](build/icon.png).
 
 - You may accurately refer to CalCode when describing compatibility, forks, or contributions.
 - Please do not distribute modified builds or competing products in a way that suggests official endorsement by or affiliation with the CalCode maintainers.
@@ -22,7 +22,7 @@ CalCode integrates with third-party coding agents, model providers, and code hos
 
 ## CalCode 标识
 
-[LICENSE](LICENSE) 中的 MIT 许可证仅授权使用 CalCode 源代码，不授予 **CalCode** 名称或应用图标（`build/icon.png`）的任何商标权或商号权。
+[LICENSE](LICENSE) 中的 MIT 许可证仅授权使用 CalCode 源代码，不授予 **CalCode** 名称或[应用图标](build/icon.png)的任何商标权或商号权。
 
 - 在说明兼容性、Fork 来源或社区贡献时，可以如实提及 CalCode 名称。
 - 分发修改版本或衍生产品时，请勿以可能被误解为 CalCode 官方发布或官方背书的方式使用 CalCode 名称和图标。

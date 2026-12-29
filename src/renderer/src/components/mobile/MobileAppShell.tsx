@@ -9,7 +9,6 @@ import {
 } from 'react'
 import {
   AlertCircle,
-  CalendarDays,
   CheckCircle2,
   Home,
   Info,
@@ -23,6 +22,7 @@ import {
   WifiOff,
   X
 } from 'lucide-react'
+import calcodeIcon from '../../assets/calcode.svg'
 import { applySessionUpdate } from '../../utils/session-update'
 import { dispatchSessionChatFollowup } from '../SessionDetailDrawer'
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
@@ -748,9 +748,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         {heading || (
           <div className="bar">
             <button type="button" className="brand" onClick={() => setActiveTab('profile')}>
-              <span className="logo">
-                <CalendarDays size={17} />
-              </span>
+              <img src={calcodeIcon} alt="" width={26} height={26} />
               CalCode
             </button>
             {warnHttp ? (

@@ -26,10 +26,8 @@ const PUBLIC_DOCS = [
 ] as const
 
 const README_ASSETS = [
-  '.github/assets/workspace-tasks-after.png',
-  '.github/assets/gantt-folded-after.png',
-  '.github/assets/calendar-range-en.png',
-  '.github/assets/calendar-range-zh-CN.png'
+  'build/icon.png',
+  '.github/assets/gantt-folded-after.png'
 ] as const
 
 describe('open-source documentation hygiene', () => {
@@ -57,8 +55,6 @@ describe('open-source documentation hygiene', () => {
 
     const readmeEn = readFileSync(resolve(root, 'README.md'), 'utf8')
     const readmeZh = readFileSync(resolve(root, 'README.zh-CN.md'), 'utf8')
-    expect(readmeEn).toContain('.github/assets/workspace-tasks-after.png')
-    expect(readmeZh).toContain('.github/assets/workspace-tasks-after.png')
     expect(readmeEn).toContain('[Changelog](CHANGELOG.md)')
     expect(readmeEn).toContain('[Roadmap](ROADMAP.md)')
     expect(readmeEn).toContain('https://github.com/Qingquanlv/calcode/releases')
@@ -77,8 +73,8 @@ describe('open-source documentation hygiene', () => {
 
   it.each(READMES)('embeds the matching %s demo before the first README section', (locale, file) => {
     const ids = {
-      en: '36aeac77-fd25-4c17-b67f-a7ecf4159f71',
-      'zh-CN': '33778ec5-f170-40aa-a3dc-cf70dea3e119'
+      en: 'bf7fe727-40e1-4eec-a17f-98a5f17c75c4',
+      'zh-CN': 'ecb2a773-f44c-4001-a6af-caed1142b70b'
     }
     const intro = readFileSync(resolve(root, file), 'utf8').split(/^## /m, 1)[0]
     // GitHub recognizes an attachment URL in its own paragraph as a native video player.
@@ -89,7 +85,8 @@ describe('open-source documentation hygiene', () => {
 
   it.each(READMES)('documents the current tour and separate scheduling controls in %s', (locale, file) => {
     const readme = readFileSync(resolve(root, file), 'utf8')
-    for (const screen of ['link', 'review']) {
+    expect(readme).toContain('<img src="build/icon.png"')
+    for (const screen of ['link', 'review', 'workspace', 'calendar-range']) {
       expect(readme).toContain(`](.github/assets/${screen}-${locale}.png)`)
     }
     const previous = getLanguagePreference()

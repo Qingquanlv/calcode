@@ -25,6 +25,7 @@ import { IPC_EVENTS, type IpcEventArgs } from '../shared/ipc'
 import type { CalendarEventAutomation, ToolType } from '../shared/types'
 import { registerIpcHandlers } from './ipc'
 import { AgentLauncherService, type FirstTurnOutcome } from './services/agent-launcher-service'
+import { ProviderQuotaService } from './services/provider-quota-service'
 import { AnalyticsService } from './services/analytics-service'
 import { AutomationOutboxService } from './services/automation-outbox-service'
 import { BoardOrchestrator } from './services/board-orchestrator'
@@ -808,6 +809,7 @@ app.whenReady().then(async () => {
     taskChatService,
     sessionChatService,
     calendarSessionScheduler,
+    quotaService: new ProviderQuotaService(settingsStore, adapters),
     analyticsService,
     githubAutomationService,
     workTaskService,

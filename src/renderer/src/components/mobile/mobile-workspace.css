@@ -99,15 +99,6 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   margin-right: auto;
   min-height: 42px;
 }
-.mw .logo {
-  display: grid;
-  place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  color: var(--on);
-  background: var(--solid);
-}
 .mw .net {
   color: var(--sub);
   font-size: 13px;
