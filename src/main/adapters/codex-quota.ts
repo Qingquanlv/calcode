@@ -64,14 +64,36 @@ export class CodexQuotaReader {
       this.cursors.clear()
       return null
     }
-    const next = new Map<string, Cursor>()
-    let best: Observation | null = null
+    const files: { path: string; ino: number; size: number; mtimeMs: number }[] = []
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith('.jsonl')) continue
       signal.throwIfAborted()
       const path = join(entry.parentPath, entry.name)
-      const { ino, size, mtimeMs } = await stat(path)
+      try {
+        const { ino, size, mtimeMs } = await stat(path)
+        files.push({ path, ino, size, mtimeMs })
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue
+        throw error
+      }
+    }
+    files.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    const next = new Map<string, Cursor>()
+    let best: Observation | null = null
+    let bestFileMtimeMs = -Infinity
+    for (const { path, ino, size, mtimeMs } of files) {
+      signal.throwIfAborted()
       const prior = this.cursors.get(path)
+      if (best && mtimeMs < bestFileMtimeMs - 86_400_000) {
+        if (prior) {
+          next.set(path, prior)
+          if (prior.latest && best.observedAt < prior.latest.observedAt) {
+            best = prior.latest
+            bestFileMtimeMs = Math.max(bestFileMtimeMs, prior.mtimeMs)
+          }
+        }
+        continue
+      }
       let cursor = prior
       if (!prior || prior.ino !== ino || prior.size !== size || prior.mtimeMs !== mtimeMs) {
         const append = prior && prior.ino === ino && size > prior.size ? prior : null
@@ -91,7 +113,10 @@ export class CodexQuotaReader {
       }
       if (!cursor) continue
       next.set(path, cursor)
-      if (cursor.latest && (!best || best.observedAt < cursor.latest.observedAt)) best = cursor.latest
+      if (cursor.latest && (!best || best.observedAt < cursor.latest.observedAt)) {
+        best = cursor.latest
+        bestFileMtimeMs = mtimeMs
+      }
     }
     signal.throwIfAborted()
     this.cursors = next

@@ -797,6 +797,9 @@ app.whenReady().then(async () => {
   })
   remoteAccessServiceRef = remoteAccessService
 
+  // Warm provider metadata once at startup so QuotaBar's initial snapshot sees configured APIs without triggering a double scan.
+  settingsStore.getLlmProviders()
+
   const unregisterIpc = registerIpcHandlers({
     systemLanguage,
     isTrustedSender: ({ sender, senderFrame }) =>
@@ -809,7 +812,7 @@ app.whenReady().then(async () => {
     taskChatService,
     sessionChatService,
     calendarSessionScheduler,
-    quotaService: new ProviderQuotaService(settingsStore, adapters),
+    quotaService: new ProviderQuotaService(settingsStore, adapters, undefined, 10_000),
     analyticsService,
     githubAutomationService,
     workTaskService,

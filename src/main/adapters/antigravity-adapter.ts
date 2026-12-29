@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 import type { SessionIndexItem, SessionRuntimeState, SessionTokenSample, SessionTokenUsage } from '../../shared/types'
@@ -144,7 +144,20 @@ function extractFirstUserMessage(transcriptPath: string): {
   firstTimestamp?: number
 } {
   try {
-    const raw = readFileSync(transcriptPath, 'utf8')
+    let raw: string
+    const st = statSync(transcriptPath)
+    if (st.size > 65_536) {
+      const fd = openSync(transcriptPath, 'r')
+      try {
+        const buf = Buffer.allocUnsafe(65_536)
+        const bytesRead = readSync(fd, buf, 0, buf.length, 0)
+        raw = buf.toString('utf8', 0, bytesRead)
+      } finally {
+        closeSync(fd)
+      }
+    } else {
+      raw = readFileSync(transcriptPath, 'utf8')
+    }
     const lines = raw.split(/\r?\n/)
     let firstTimestamp: number | undefined
     for (const line of lines) {
@@ -393,6 +406,16 @@ function createAntigravityFamilyAdapter(
               }
             }
 
+            const updatedAt = Math.max(
+              parsedPbtxt.lastUserViewTimeMs ?? 0,
+              transcriptMtimeMs,
+              pbtxtMtimeMs
+            )
+
+            if (opts?.sinceMs !== undefined && updatedAt < opts.sinceMs) {
+              continue
+            }
+
             let title = parsedPbtxt.title
             let createdAt = transcriptBirthtimeMs
             if (!title && hasTranscript) {
@@ -402,18 +425,8 @@ function createAntigravityFamilyAdapter(
                 createdAt = extracted.firstTimestamp
               }
             }
-
-            const updatedAt = Math.max(
-              parsedPbtxt.lastUserViewTimeMs ?? 0,
-              transcriptMtimeMs,
-              pbtxtMtimeMs
-            )
             if (!createdAt) {
               createdAt = updatedAt
-            }
-
-            if (opts?.sinceMs !== undefined && updatedAt < opts.sinceMs) {
-              continue
             }
 
             const candidate: SessionIndexItem = {

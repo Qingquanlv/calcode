@@ -15,6 +15,7 @@ function empty(kind: QuotaItem['kind'], key: string, unavailableReason: QuotaRea
 }
 
 async function localUsage(adapter: AgentAdapter, cache: Samples, signal: AbortSignal, now: number) {
+  const scanStart = Date.now()
   const start = Math.floor(now / bucket) * bucket
   const sinceMs = start - 2015 * bucket
   const { items, warning } = await adapter.listSessions({ sinceMs, limit: Number.MAX_SAFE_INTEGER })
@@ -31,12 +32,12 @@ async function localUsage(adapter: AgentAdapter, cache: Samples, signal: AbortSi
     let record = cache.get(item.sessionId)
     if (!record || record.updated !== item.updatedAt || item.updatedAt >= start) {
       // Keep completed sessions across scans so large histories converge without blocking the UI.
-      if (Date.now() - now > 2500) {
+      if (Date.now() - scanStart > 1500) {
         partial = true
         continue
       }
       // SQLite-backed adapters may resolve immediately. Let timers and IPC run between batches.
-      if (Date.now() - lastYield >= 16) {
+      if (Date.now() - lastYield >= 8) {
         await new Promise<void>(resolve => setImmediate(resolve))
         signal.throwIfAborted()
         lastYield = Date.now()
@@ -66,18 +67,22 @@ async function localUsage(adapter: AgentAdapter, cache: Samples, signal: AbortSi
   return { tokens5h, tokens7d, partial }
 }
 
-async function bounded<T>(read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+async function bounded<T>(read: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal, timeoutMs = 3000): Promise<T> {
   const controller = new AbortController()
+  const onAbort = () => controller.abort()
+  if (parent?.aborted) controller.abort()
+  else parent?.addEventListener('abort', onAbort, { once: true })
   let timer: ReturnType<typeof setTimeout> | undefined
   try {
     return await Promise.race([read(controller.signal), new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
         controller.abort()
         reject('timeout')
-      }, 3000)
+      }, timeoutMs)
     })])
   } finally {
     clearTimeout(timer)
+    parent?.removeEventListener('abort', onAbort)
   }
 }
 
@@ -93,12 +98,13 @@ export class ProviderQuotaService {
   private version = ''
   private cached?: QuotaSnapshot
   private pending?: Promise<QuotaSnapshot>
+  private collectController?: AbortController
   private manualAt = -Infinity
   private samples = new Map<ToolType, Samples>()
   private reader: CodexQuotaReader
 
   constructor(private settings: Pick<SettingsStore, 'getQuotaSources'>,
-    private adapters: Record<ToolType, AgentAdapter>, private root?: string) {
+    private adapters: Record<ToolType, AgentAdapter>, private root?: string, private timeoutMs = 3000) {
     this.reader = new CodexQuotaReader(root)
   }
 
@@ -107,10 +113,13 @@ export class ProviderQuotaService {
     const version = JSON.stringify(sources)
     if (version !== this.version) {
       this.version = version
+      this.collectController?.abort()
       this.cached = this.pending = undefined
       this.manualAt = -Infinity
-      this.samples.clear()
-      this.reader = new CodexQuotaReader(this.root)
+      for (const tool of Array.from(this.samples.keys())) {
+        if (!sources.enabledAgents[tool]) this.samples.delete(tool)
+      }
+      if (!sources.enabledAgents.codex) this.reader = new CodexQuotaReader(this.root)
     }
     if (this.pending) return this.pending
     const now = Date.now()
@@ -118,52 +127,67 @@ export class ProviderQuotaService {
       return Promise.resolve({ ...this.cached, items: this.cached.items.map(item => currentQuota(item, now)) })
     }
     if (force) this.manualAt = now
-    const pending = this.collect(sources).then(result => {
+    const controller = new AbortController()
+    this.collectController = controller
+    const pending = this.collect(sources, controller.signal).then(result => {
       if (this.pending !== pending || JSON.stringify(this.settings.getQuotaSources()) !== version) return this.snapshot()
       this.cached = result
       return result
     }).finally(() => {
       if (this.pending === pending) this.pending = undefined
+      if (this.collectController === controller) this.collectController = undefined
     })
     return this.pending = pending
   }
 
-  private async collect({ enabledAgents, providers }: Sources): Promise<QuotaSnapshot> {
+  private async collect({ enabledAgents, providers }: Sources, parentSignal: AbortSignal): Promise<QuotaSnapshot> {
     const tools = TOOL_ORDER.filter(tool => enabledAgents[tool])
     const reader = this.reader
     const previousItems = this.cached?.items
     const items = tools.map(tool => empty('agent', tool, tool === 'codex' ? 'no_sample' : 'unsupported'))
-    const jobs: (() => Promise<void>)[] = []
-    if (enabledAgents.codex) jobs.push(async () => {
+    const codexQuotaJob = enabledAgents.codex ? async () => {
+      if (parentSignal.aborted) return
       const item = items[tools.indexOf('codex')]
       try {
-        const event = await bounded(signal => reader.read(signal, Date.now()))
+        const event = await bounded(signal => reader.read(signal, Date.now()), parentSignal, this.timeoutMs)
         if (event) Object.assign(item, event.quota, { observedAt: event.observedAt,
           unavailableReason: event.quota ? null : 'invalid_data' })
       } catch (error) {
+        if (parentSignal.aborted) return
         const prior = previousItems?.find(row => row.id === item.id)
         const fallback = failed(prior ? currentQuota(prior, Date.now()) : item, error)
         Object.assign(item, fallback, { localUsage: item.localUsage })
       }
-    })
-    tools.forEach((tool, index) => {
+    } : null
+    // Run local session scans sequentially (1 at a time) so synchronous FS/SQLite adapters never starve each other's timer.
+    const localUsageJobs = tools.map((tool, index) => async () => {
+      if (parentSignal.aborted) return
       const cache = this.samples.get(tool) ?? new Map()
       this.samples.set(tool, cache)
-      jobs.push(async () => {
-        const item = items[index]
-        try {
-          item.localUsage = await bounded(signal => localUsage(this.adapters[tool], cache, signal, Date.now()))
-        } catch (error) {
-          const previous = previousItems?.find(row => row.id === item.id)?.localUsage
-          item.localUsage = { tokens5h: null, tokens7d: null, ...previous, partial: true }
-          if (tool !== 'codex') Object.assign(item, failed(item, error))
-        }
-      })
+      const item = items[index]
+      try {
+        item.localUsage = await bounded(signal => localUsage(this.adapters[tool], cache, signal, Date.now()), parentSignal, this.timeoutMs)
+      } catch (error) {
+        if (parentSignal.aborted) return
+        const previous = previousItems?.find(row => row.id === item.id)?.localUsage
+        item.localUsage = { tokens5h: null, tokens7d: null, ...previous, partial: true }
+        if (tool !== 'codex') Object.assign(item, failed(item, error))
+      }
     })
-    async function worker() {
-      while (jobs.length) await jobs.shift()!()
-    }
-    await Promise.all([worker(), worker()])
+    await Promise.all([
+      codexQuotaJob ? codexQuotaJob() : Promise.resolve(),
+      (async () => {
+        let lastJobYield = Date.now()
+        for (const job of localUsageJobs) {
+          if (parentSignal.aborted) break
+          if (Date.now() - lastJobYield >= 8) {
+            await new Promise<void>(resolve => setImmediate(resolve))
+            lastJobYield = Date.now()
+          }
+          await job()
+        }
+      })()
+    ])
     for (const p of providers) items.push(empty('api', p.id, p.missingKey ? 'missing_key' : 'unsupported'))
     const checkedAt = Date.now()
     return { checkedAt, items: items.map(item => currentQuota(item, checkedAt)) }
