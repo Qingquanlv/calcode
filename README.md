@@ -8,7 +8,7 @@
 
 **Move more projects forward in the same workday.**
 
-https://github.com/user-attachments/assets/36aeac77-fd25-4c17-b67f-a7ecf4159f71
+https://github.com/user-attachments/assets/bf7fe727-40e1-4eec-a17f-98a5f17c75c4
 
 CalCode is a macOS app for coordinating coding agents across projects. Schedule work in **Main chat** on the right and check the calendar on the left. Reserve time to focus, then open the **Inbox** to answer questions and review results in one sitting. **Insights** shows where agents spent time waiting and what to change tomorrow.
 
@@ -46,7 +46,7 @@ npm run dev
 CalCode looks for agents on your Mac. In the [first-launch dialog](.github/assets/link-en.png), choose which agents’ sessions CalCode may read and click **Link selected**, or choose **Maybe later**. Scanning makes no model request. Linking sends no messages and starts no tasks. If no agents are detected, choose **Look around** or **Use an API key** to set up chat.
 
 1. **Draft a plan.** With a model available and the Main chat input empty, click **Try an example**. Check the date and time, then send the draft yourself. The unchanged example can only add one local event, “Review plans for the week.” It starts on the next hour or half hour and lasts 30 minutes. It cannot launch an agent or sync to Apple Calendar. Edited examples are handled as regular messages.
-2. **Check the schedule.** When you see “Added to your calendar,” choose **View Gantt**. The same event appears in **Tasks** as a dashed bar. Once a linked session starts, the row shows actual activity and time spent waiting for you.
+2. **Check the schedule.** When you see “Added to your calendar,” choose **View Gantt**. A dashed bar shows the planned time for that event. Once a linked session starts, the row shows actual activity and time spent waiting for you.
 3. **Check progress.** Choose **View execution dashboard** to open **Insights**. If you’ve only scheduled work, there may be no activity or usage to report yet.
 4. **Connect a project when ready.** Choose **Next**, then **Set up** to open **Automation**. Choose **Got it** to finish the tour without configuring anything.
 
@@ -64,9 +64,9 @@ Go to **Automation → New project → Choose folder**, select a local code fold
 | Share plans across agents | Group related tasks with a tag. Put designs or handoff notes in the **Tag shared folder** while agents work in separate Git worktrees. |
 | Answer questions and review work | Open the **Inbox** to see questions, errors and work awaiting review in priority order. Marking work complete in CalCode leaves the original client’s archive unchanged. |
 
-In Main chat, use `/breakdown` to find steps that can run in parallel and `/plan` to fit them around your commitments. Open a temporary side thread to investigate a separate issue. To attach an existing session to a scheduled task, open **Tasks**, click **Refresh**, then **Link**.
+In Main chat, use `/breakdown` to find steps that can run in parallel and `/plan` to fit them around your commitments. Open a temporary side thread to investigate a separate issue. To attach an existing session to a scheduled task, open **Gantt**, click **Refresh**, then **Link**.
 
-![Work across projects grouped by tag, with session activity and Main chat on the right (sample data)](.github/assets/workspace-tasks-after.png)
+![Work across projects grouped by tag, with session activity and Main chat on the right (sample data)](.github/assets/workspace-en.png)
 
 ### Bring in work from GitHub or GitLab
 
@@ -103,7 +103,7 @@ Reports are saved locally by period and date. Expand **Report sources** when ses
 <summary>Calendar navigation, task filters and metric definitions</summary>
 
 - Click the month in Calendar or the date above the Gantt chart to [choose a date range](.github/assets/calendar-range-en.png). Both dates are included by default. Choose **Set exact times** for minute precision. Drag or Shift-click dates in the sidebar to apply a range immediately. In the popover, choose **Apply**.
-- Open Tasks after changing dates in Calendar to see the same period. Changing the Gantt range leaves Calendar unchanged. Calendar dots reflect event searches. Task dots count all local plans. Selecting a plan keeps your filters.
+- Open **Gantt** after changing dates in Calendar to see the same period. Changing the Gantt range leaves Calendar unchanged. Calendar dots reflect event searches. Task dots count all local plans. Selecting a plan keeps your filters.
 - Group tasks **By tag** or **By project**. With the list hidden, click [group names on the timeline](.github/assets/gantt-folded-after.png) to expand or collapse them. Combine tag, source, priority, tool and status filters. Choose **Only** to isolate an option.
 - Insights covers today, this week, this month, the last 3, 7, 14 or 30 days, or a custom 1–31 day period ending today or earlier. Deliveries are counted by completion date, so the total may differ from the number currently complete. Reviews exclude cancelled tasks, but token usage includes tokens they consumed. Missing usage may be estimated from conversations. Check your provider’s bill for actual costs.
 
