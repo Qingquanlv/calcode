@@ -175,13 +175,7 @@ export async function readAntigravityQuota(options: {
       if (stderr.length < MAX_BYTES) stderr += chunk.slice(0, MAX_BYTES - stderr.length)
     })
 
-    child.on('error', (error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') {
-        finish(null)
-        return
-      }
-      finish(null)
-    })
+    child.on('error', () => finish(null))
 
     child.on('close', () => {
       if (options.signal?.aborted) {

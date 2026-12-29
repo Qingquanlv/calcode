@@ -86,6 +86,22 @@ export function parseOpenCodeGoUsage(payload: unknown, nowMs: number) {
   }
 }
 
+async function fetchAuthedJson(
+  url: string,
+  apiKey: string,
+  fetchFn: typeof fetch,
+  signal?: AbortSignal
+): Promise<{ ok: true; body: unknown } | { ok: false; reason: QuotaReason }> {
+  const res = await fetchFn(url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
+    signal
+  })
+  if (res.status === 401 || res.status === 403) return { ok: false, reason: 'not_signed_in' }
+  if (!res.ok) return { ok: false, reason: 'read_failed' }
+  return { ok: true, body: await res.json().catch(() => null) }
+}
+
 export async function readApiProviderQuota(options: {
   presetId: string
   apiKey: string
@@ -96,50 +112,20 @@ export async function readApiProviderQuota(options: {
   const fetchFn = options.fetchImpl ?? globalThis.fetch
   const now = options.nowMs ?? Date.now()
   if (options.presetId === 'deepseek') {
-    const res = await fetchFn('https://api.deepseek.com/user/balance', {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${options.apiKey}`,
-        Accept: 'application/json'
-      },
-      signal: options.signal
-    })
-    if (res.status === 401 || res.status === 403) {
-      return { kind: 'reason', reason: 'not_signed_in' }
-    }
-    if (!res.ok) {
-      return { kind: 'reason', reason: 'read_failed' }
-    }
-    const body = await res.json().catch(() => null)
-    const prepaidBalance = parseDeepSeekBalance(body)
-    if (!prepaidBalance) {
-      return { kind: 'reason', reason: 'invalid_data' }
-    }
-    return { kind: 'balance', observedAt: now, prepaidBalance }
+    const res = await fetchAuthedJson('https://api.deepseek.com/user/balance', options.apiKey, fetchFn, options.signal)
+    if (!res.ok) return { kind: 'reason', reason: res.reason }
+    const prepaidBalance = parseDeepSeekBalance(res.body)
+    return prepaidBalance
+      ? { kind: 'balance', observedAt: now, prepaidBalance }
+      : { kind: 'reason', reason: 'invalid_data' }
   }
-
   if (options.presetId === 'opencode-go') {
-    const res = await fetchFn('https://opencode.ai/zen/go/v1/usage', {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${options.apiKey}`,
-        Accept: 'application/json'
-      },
-      signal: options.signal
-    })
-    if (res.status === 401 || res.status === 403) {
-      return { kind: 'reason', reason: 'not_signed_in' }
-    }
-    if (!res.ok) {
-      return { kind: 'reason', reason: 'read_failed' }
-    }
-    const body = await res.json().catch(() => null)
-    const parsed = parseOpenCodeGoUsage(body, now)
-    if (!parsed) {
-      return { kind: 'reason', reason: 'invalid_data' }
-    }
-    return { kind: 'windows', observedAt: now, ...parsed }
+    const res = await fetchAuthedJson('https://opencode.ai/zen/go/v1/usage', options.apiKey, fetchFn, options.signal)
+    if (!res.ok) return { kind: 'reason', reason: res.reason }
+    const parsed = parseOpenCodeGoUsage(res.body, now)
+    return parsed
+      ? { kind: 'windows', observedAt: now, ...parsed }
+      : { kind: 'reason', reason: 'invalid_data' }
   }
-
   return null
 }

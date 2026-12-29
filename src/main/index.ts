@@ -824,7 +824,7 @@ app.whenReady().then(async () => {
           nowMs
         }),
       readApiQuota: async (providerId, signal, nowMs) => {
-        const presetId = settingsStore.getQuotaProviderPreset(providerId)
+        const presetId = settingsStore.getQuotaProviderMeta(providerId)?.presetId
         if (!presetId) return null
         const apiKey = settingsStore.getLlmProviderApiKey(providerId)
         if (!apiKey) return { kind: 'reason', reason: 'missing_key' }

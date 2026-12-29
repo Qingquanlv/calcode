@@ -448,10 +448,6 @@ export class SettingsStore {
     return { enabledAgents: this.getAgentSettings().enabledAgents, providers: this.quotaProviders }
   }
 
-  getQuotaProviderPreset(providerId: string): string | null {
-    return this.quotaProviderMeta.get(providerId)?.presetId ?? null
-  }
-
   getQuotaProviderMeta(providerId: string): { name: string; presetId: string } | null {
     return this.quotaProviderMeta.get(providerId) ?? null
   }

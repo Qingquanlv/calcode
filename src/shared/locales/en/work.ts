@@ -790,7 +790,6 @@ export default {
   '确认收口目标': 'Confirm close goal',
   '带入下方讨论': 'Discuss below',
   '讨论': 'Discuss',
-  '标签会话': 'Tag chat',
   '仅看单卡': 'Card only',
   '显示队列': 'Show queue',
   '展开决策卡': 'Expand decisions',
