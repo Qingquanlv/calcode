@@ -457,7 +457,7 @@ export function createDeepSeekHarnessAdapter(baseDir?: string): AgentAdapter {
               sumInput += inTok
               sumOutput += outTok
               sumCached += cacheRead
-              appendTokenSample(tokenBuckets, timestamp, inTok, outTok, cacheRead, undefined, msgModel ?? lastModel)
+              appendTokenSample(tokenBuckets, directTs ?? 0, inTok, outTok, cacheRead, undefined, msgModel ?? lastModel)
             }
             const message =
               data.message && typeof data.message === 'object'

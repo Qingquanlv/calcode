@@ -83,6 +83,23 @@ function isAutomationStopState(auto: CalendarEventAutomation): boolean {
   )
 }
 
+function isAutomationFailureSupersededByLiveSession(
+  auto: CalendarEventAutomation | null,
+  row: GanttRow,
+  rowLastMessageTs: number
+): boolean {
+  if (!auto || isSubtaskClosed(auto)) return false
+  const isFailureState =
+    auto.runState === 'failed' ||
+    auto.status === 'failed' ||
+    auto.status === 'interrupted' ||
+    auto.runState === 'waiting_human'
+  if (!isFailureState) return false
+  if (auto.agentTool !== row.tool || auto.createdSessionId !== row.sessionId) return false
+  if (row.status !== 'answered' && row.status !== 'questioning') return false
+  return rowLastMessageTs > auto.updatedAt + 5_000
+}
+
 function resolveCategory(
   auto: CalendarEventAutomation | null,
   fallbackStatus: 'questioning' | 'error' | 'answered'
@@ -155,6 +172,8 @@ export interface TriageQueueServiceDeps {
   onBoardChanged?: () => void
   onAutomationUpdated?: (automation: CalendarEventAutomation) => void
   onAutomationMutated?: () => void
+  enableBackgroundAutoAdvance?: boolean
+  sendNotification?: (payload: { title: string; body: string }) => void
   recordMainChatReceipt?: (receipt: HandoffDecisionReceipt) => { ok: boolean; messageId?: string }
   updateMainChatReceiptStatus?: (
     messageId: string,
@@ -321,6 +340,39 @@ export function computeTriageScore(params: {
  * - Direct mailbox reply dispatch via SessionChatService with failure bounce-back
  * - 1-line redacted daily memory audit log on reply / approval
  */
+export const MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION = 2
+
+export const HIGH_RISK_AUTO_REPLY_PATTERN =
+  /\b(git\s+push|force\s+push|--force|rm\s+-rf|drop\s+table|delete\s+branch|merge\s+pr|deploy\s+prod|publish(?:\s+npm)?|billing|api\s*key|secret|token)\b|强推|强制推送|删除分支|合并\s*PR|发布生产|线上发布|扣费|密钥|清空数据库|删除文件/i
+
+export function evaluateLowRiskAutoReply(
+  item: Pick<
+    TriageQueueItem,
+    'category' | 'hasSession' | 'canDirectReply' | 'tool' | 'latestPromptSnippet' | 'lastReplyError'
+  >,
+  analysis: Pick<TriageAnalysisResult, 'riskLevel' | 'recommendedReply'>,
+  priorAutoReplies: number
+): { allowed: boolean; reason: string } {
+  if (item.category !== 'questioning') return { allowed: false, reason: 'not_questioning' }
+  if (!item.hasSession || !item.canDirectReply || item.tool === 'event') {
+    return { allowed: false, reason: 'not_direct_replyable' }
+  }
+  if (item.lastReplyError) return { allowed: false, reason: 'has_bounce_error' }
+  if (analysis.riskLevel !== 'low') return { allowed: false, reason: 'risk_not_low' }
+  const reply = analysis.recommendedReply.trim()
+  if (reply.length < 4) return { allowed: false, reason: 'empty_reply' }
+  if (priorAutoReplies >= MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION) {
+    return { allowed: false, reason: 'cap_reached' }
+  }
+  if (
+    HIGH_RISK_AUTO_REPLY_PATTERN.test(reply) ||
+    HIGH_RISK_AUTO_REPLY_PATTERN.test(item.latestPromptSnippet ?? '')
+  ) {
+    return { allowed: false, reason: 'high_risk_content' }
+  }
+  return { allowed: true, reason: 'low_risk_auto_reply' }
+}
+
 export class TriageQueueService {
   private readonly deps: TriageQueueServiceDeps
   private readonly inFlightAnalysis = new Map<string, {
@@ -331,6 +383,8 @@ export class TriageQueueService {
   }>()
   private readonly pendingRepliedSessions = new Map<string, string | null>()
   private readonly processedIdempotencyKeys = new Map<string, { ok: boolean; receiptMessageId?: string }>()
+  private readonly autoReplyCountByKey = new Map<string, number>()
+  private autoAdvanceTimer: NodeJS.Timeout | null = null
   private readonly approvalCoordinator: SingleRunApprovalCoordinator
 
   constructor(deps: TriageQueueServiceDeps) {
@@ -676,11 +730,21 @@ export class TriageQueueService {
         matchedAuto ?? firstAuto,
         firstEventId
       )
-      const category = resolveCategory(openAuto, row.status)
+      const rawRowLastMessageTs = extractLastMessageTs(row)
+      const effectiveOpenAuto =
+        openAuto && isAutomationFailureSupersededByLiveSession(openAuto, row, rawRowLastMessageTs)
+          ? {
+              ...openAuto,
+              status: 'created' as const,
+              runState: (openAuto.prNumber ? 'in_review' : 'ready') as CalendarEventAutomation['runState'],
+              lastError: null
+            }
+          : openAuto
+      const category = resolveCategory(effectiveOpenAuto, row.status)
       const queueStatus = categoryToQueueStatus(category)
       const waitingSinceAt =
-        openAuto && isAutomationStopState(openAuto)
-          ? Math.max(extractWaitingSince(row, extractLastMessageTs(row)), openAuto.updatedAt)
+        effectiveOpenAuto && isAutomationStopState(effectiveOpenAuto)
+          ? Math.max(extractWaitingSince(row, rawRowLastMessageTs), effectiveOpenAuto.updatedAt)
           : extractWaitingSince(row, lastMessageTs)
       const calEv = eventId ? (calendarEventsById.get(eventId) ?? null) : null
       const startAt = calEv?.startAt ?? (row.plannedBlocks.length > 0 ? row.plannedBlocks[0].startAt : null)
@@ -731,7 +795,7 @@ export class TriageQueueService {
         lastReplyError,
         analysis: cachedAnalysis,
         analyzing: false,
-        automation: openAuto ? this.buildAutomationMeta(openAuto, metaCtx) : null
+        automation: effectiveOpenAuto ? this.buildAutomationMeta(effectiveOpenAuto, metaCtx) : null
       })
     }
 
@@ -1148,6 +1212,36 @@ export class TriageQueueService {
       if (item.lastMessageTs > 0) {
         this.deps.cache.saveTriageAnalysis(tool, input.sessionId, item.lastMessageTs, analysis)
       }
+      if (this.deps.enableBackgroundAutoAdvance) {
+        const priorCount = this.autoReplyCountByKey.get(key) ?? 0
+        const gate = evaluateLowRiskAutoReply(item, analysis, priorCount)
+        if (gate.allowed) {
+          this.autoReplyCountByKey.set(key, priorCount + 1)
+          const autoRes = await this.replyItem({
+            tool,
+            sessionId: input.sessionId,
+            text: analysis.recommendedReply,
+            cwd: item.cwd,
+            lastMessageTs: item.lastMessageTs,
+            rowId: item.rowId,
+            projectName: item.projectName,
+            taskTitle: item.taskTitle,
+            priority: item.priority,
+            optionKey: 'AUTO',
+            optionLabel: t('幕僚长自动代答推进'),
+            action: 'reply',
+            decidedBy: 'auto_orchestrator'
+          })
+          if (autoRes.ok) {
+            this.deps.sendNotification?.({
+              title: t('幕僚长已自动代答推进'),
+              body: `${item.taskTitle}：${truncateText(analysis.recommendedReply, 60)}`
+            })
+          } else {
+            this.autoReplyCountByKey.set(key, priorCount)
+          }
+        }
+      }
       return { ok: true, analysis }
     }
 
@@ -1248,6 +1342,9 @@ export class TriageQueueService {
       })
       this.deps.onUpdated?.()
       return res
+    }
+    if ((input.decidedBy ?? 'human') === 'human') {
+      this.autoReplyCountByKey.delete(key)
     }
 
     this.deps.cache.upsertTriageItemState(tool, input.sessionId, {
@@ -1493,6 +1590,36 @@ export class TriageQueueService {
   notifyBoardUpdated(): void {
     if (this.inFlightAnalysis.size > 0) this.listQueue()
     this.deps.onUpdated?.()
+    if (this.deps.enableBackgroundAutoAdvance) {
+      this.scheduleBackgroundAutoAdvance()
+    }
+  }
+
+  private scheduleBackgroundAutoAdvance(): void {
+    if (this.autoAdvanceTimer) return
+    this.autoAdvanceTimer = setTimeout(() => {
+      this.autoAdvanceTimer = null
+      if (!this.deps.enableBackgroundAutoAdvance) return
+      if (this.inFlightAnalysis.size > 0) return
+      const hasAnalysisProvider = Boolean(
+        this.deps.settingsStore.resolveLlmCredentials() ||
+          parseAgentProviderId(this.deps.settingsStore.getSettings().activeLlmProviderId)
+      )
+      if (!hasAnalysisProvider) return
+      const candidate = this.listQueue().find(
+        (item) =>
+          item.category === 'questioning' &&
+          item.hasSession &&
+          item.canDirectReply &&
+          item.tool !== 'event' &&
+          !item.analysis &&
+          !item.lastReplyError &&
+          (this.autoReplyCountByKey.get(item.itemId) ?? 0) < MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION
+      )
+      if (!candidate || candidate.tool === 'event') return
+      void this.analyzeItem({ tool: candidate.tool, sessionId: candidate.sessionId })
+    }, 1_200)
+    this.autoAdvanceTimer.unref?.()
   }
 
   private appendDailyAuditLine(line: string): void {

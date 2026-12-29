@@ -25,6 +25,7 @@ import { IPC_EVENTS, type IpcEventArgs } from '../shared/ipc'
 import type { CalendarEventAutomation, ToolType } from '../shared/types'
 import { registerIpcHandlers } from './ipc'
 import { AgentLauncherService, type FirstTurnOutcome } from './services/agent-launcher-service'
+import { createDesktopQuotaService } from './services/provider-quota-service'
 import { AnalyticsService } from './services/analytics-service'
 import { AutomationOutboxService } from './services/automation-outbox-service'
 import { BoardOrchestrator } from './services/board-orchestrator'
@@ -44,6 +45,7 @@ import { SessionChatService } from './services/session-chat-service'
 import { SpeechService } from './services/speech-service'
 import { TaskChatService } from './services/task-chat-service'
 import { TaskDeliveryVerifier } from './services/task-delivery-verifier'
+import { TagChainingCoordinator } from './services/tag-chaining-coordinator'
 import { TriageQueueService } from './services/triage-queue-service'
 import { SessionWatcher } from './services/session-watcher'
 import { createLocalKeySafeStorage, SettingsStore } from './services/settings-store'
@@ -499,6 +501,7 @@ app.whenReady().then(async () => {
     getCalendarSessionScheduler: () => calendarSessionSchedulerRef,
     getTaskDeliveryVerifier: () => taskDeliveryVerifierRef,
     getOutboxService: () => outboxServiceRef,
+    getTriageQueueService: () => triageQueueService ?? undefined,
     getBoard,
     getSessionDetail: (tool, sessionId) => orchestrator.getSessionDetail(tool, sessionId),
     searchSessions: (query, tool) => orchestrator.searchSessions(query, tool),
@@ -586,6 +589,8 @@ app.whenReady().then(async () => {
       send('onCalendarAutomationUpdated', automation)
     },
     onAutomationMutated: calendarMutated,
+    enableBackgroundAutoAdvance: true,
+    sendNotification,
     recordMainChatReceipt: receipt => taskChatService.recordHandoffReceipt(receipt),
     updateMainChatReceiptStatus: (messageId, patch) =>
       taskChatService.updateHandoffReceiptStatus(messageId, patch),
@@ -661,6 +666,20 @@ app.whenReady().then(async () => {
   })
   outboxServiceRef = outboxService
 
+  const tagChainingCoordinator = new TagChainingCoordinator({
+    cache,
+    workTaskService,
+    onAutomationUpdated: automation => {
+      triageQueueService?.notifyBoardUpdated()
+      send('onCalendarAutomationUpdated', automation)
+    },
+    onChainAdvanced: () => {
+      calendarSessionSchedulerRef?.requestTick(200)
+      triageQueueService?.notifyBoardUpdated()
+      send('onAutomationUpdated')
+    }
+  })
+
   const taskDeliveryVerifier = new TaskDeliveryVerifier({
     cache,
     workTaskService,
@@ -669,6 +688,9 @@ app.whenReady().then(async () => {
       triageQueueService?.notifyBoardUpdated()
       send('onCalendarAutomationUpdated', automation)
       send('onAutomationUpdated')
+    },
+    onAutomationReady: async automation => {
+      await tagChainingCoordinator.tryAutoAdvance(automation)
     },
     sendNotification
   })
@@ -787,6 +809,7 @@ app.whenReady().then(async () => {
     taskChatService,
     sessionChatService,
     calendarSessionScheduler,
+    quotaService: createDesktopQuotaService(settingsStore, adapters),
     analyticsService,
     githubAutomationService,
     workTaskService,

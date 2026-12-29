@@ -19,12 +19,14 @@ import { formatCliToolLabel } from '../../../../shared/agents'
 import { estimateHumanReviewRange } from '../../../../shared/workbench'
 import { mobilePreviewText } from './MobileTaskSummary'
 import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileQuotaStrip } from './MobileQuotaSection'
 import { MobileToday, type ProgressFilter } from './MobileToday'
 import type {
   CalendarEventAutomation,
   CalendarEventItem,
   DeterministicBriefing,
   GanttRow,
+  QuotaSnapshot,
   TriageQueueItem
 } from '../../../../shared/types'
 
@@ -52,6 +54,9 @@ export interface MobileHomeViewProps {
   briefing?: DeterministicBriefing | null
   memoryPendingCount?: number
   onOpenMemoryGovernance?: () => void
+  quotaSnapshot?: QuotaSnapshot | null
+  quotaBusy?: boolean
+  onRefreshQuota?: () => void
   onToast?: (message: string, type?: 'info' | 'success' | 'error') => void
 }
 
@@ -536,6 +541,14 @@ export function MobileHomeView(props: MobileHomeViewProps) {
     <div className="mw mobile-home flex-1 min-h-0 mobile-scroll-y">
       {props.toolbar}
       <MobileToday {...props}>
+        {props.quotaSnapshot && props.onRefreshQuota && (
+          <MobileQuotaStrip
+            snapshot={props.quotaSnapshot}
+            nowMs={props.nowMs}
+            busy={Boolean(props.quotaBusy)}
+            onRefresh={props.onRefreshQuota}
+          />
+        )}
         {props.briefing && (
           <section className="sectionwrap" data-mobile-cos-briefing="">
             <div

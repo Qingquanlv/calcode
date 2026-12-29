@@ -1,6 +1,6 @@
 import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
-import { memo, useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
-import { Copy, Sparkles, X } from 'lucide-react'
+import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
+import { Copy, Sparkles, Tag, X } from 'lucide-react'
 import type {
   AppSection,
   AttachedCalendarEventRef,
@@ -15,16 +15,15 @@ import { STATUS_META } from '../utils/ui-tokens'
 import { clampPanelWidth, createInitialPanelState, reducePanel } from '../utils/workbench-panel'
 import { SessionDetailDrawer } from './SessionDetailDrawer'
 import { TaskChatPanel } from './TaskChatPanel'
-import { ALL_REVIEWS, ReviewList, type Workbench } from './Workbench'
+import { clockTime, shortDate, useTriageDockBinding, type Workbench } from './Workbench'
 import { TagChat } from './TagChat'
-import { ChatStateBadge, TagChatOption } from './ChatStateBadge'
-import { TriageInboxPanel } from './TriageInboxPanel'
+import { ChatStateBadge } from './ChatStateBadge'
+import { reviewReason } from '../../../shared/workbench'
 import type { ChatGuide } from './WorkspaceTips'
 
 export interface TaskRightPanelProps {
   workbench?: Workbench
   onDeepDive?: (text:string)=>void
-  onOpenWorkCalendar?: ()=>void
   chatGuide?: ChatGuide | null
   visible: boolean
   activeSection: AppSection
@@ -68,7 +67,7 @@ const WIDTH_STORAGE_KEY = 'calcode.task-right-panel-width'
 const MIN_WIDTH = 256 // A quarter of the minimum 1024px app window.
 
 export const TaskRightPanel = memo(function TaskRightPanel({
-  workbench, onDeepDive, onOpenWorkCalendar,
+  workbench, onDeepDive,
   chatGuide,
   visible,
   activeSection,
@@ -104,18 +103,40 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   onToast
 }: TaskRightPanelProps) {
   useSyncExternalStore(subscribeLanguage, getLanguagePreference, getLanguagePreference)
-  const [addingTag,setAddingTag] = useState(false)
-  const [creating,setCreating] = useState(false)
   const panel = workbench?.panel ?? 'main'
-  const main = activeTabId === 'main' && panel === 'main'
-  const reviewing = activeTabId === 'main' && panel === 'review'
+  const main = activeTabId === 'main' && (panel === 'main' || panel === 'review')
+  const triageOpen = Boolean(workbench ? workbench.triageExpanded && triageItems.length > 0 : triageItems.length > 0)
   const lastViewed = useRef<Pick<TriageQueueItem,'itemId'|'lastMessageTs'|'eventId'|'tagId'> | null>(null)
   const selectedDecision = workbench?.selected?.item
   useEffect(()=>{
-    if (visible && reviewing) lastViewed.current = selectedDecision ?? null
-  },[visible,reviewing,selectedDecision])
+    if (visible && main && triageOpen) lastViewed.current = selectedDecision ?? triageItems[0] ?? null
+  },[visible,main,triageOpen,selectedDecision,triageItems])
   const viewed = lastViewed.current
   const decisionRef = viewed ? { itemId:viewed.itemId, eventId:viewed.eventId, lastMessageTs:viewed.lastMessageTs } : undefined
+  const triageDock = useTriageDockBinding(workbench)
+  const openedTags = useMemo(() => {
+    if (!workbench) return []
+    return workbench.snapshot.tags.filter((tag) => workbench.opened.includes(`tag:${tag.id}`))
+  }, [workbench])
+  const handleSummarizeProgress = useCallback(() => {
+    if (!workbench || !onDeepDive) return
+    const list = workbench.agenda.attention
+      .slice(0, 50)
+      .map(
+        (e, i) =>
+          `${i + 1}. ${e.chat ? '' : e.tagName || ''} ${e.title} · ${reviewReason(e)} · ${
+            e.at ? `${shortDate(e.at)} ${clockTime(e.at)}` : t('待安排')
+          } (${e.key})`
+      )
+      .join('\n')
+    onDeepDive(
+      t(
+        '请结合以下验收清单，按目标核对交付证据、阻塞影响和需要我决定的事项，仅汇总，不执行操作。\n{0}',
+        list
+      )
+    )
+  }, [workbench, onDeepDive])
+  const pendingBadgeCount = workbench ? Math.max(workbench.count, triageItems.length) : triageItems.length
   const panelRef = useRef<HTMLElement>(null)
   const rowsRef = useRef(rows)
   rowsRef.current = rows
@@ -145,8 +166,8 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   const width = customWidth ?? Math.max(MIN_WIDTH, Math.round(viewportWidth / 4))
   const activeDraftScopeKey = buildDraftKey({
     threadId: activeTabId === 'main' ? panel : `task:${activeTabId}`,
-    reviewKey: reviewing ? workbench?.selected?.key ?? null : null,
-    reviewVersion: reviewing ? workbench?.selected?.item?.lastMessageTs ?? null : null
+    reviewKey: main && triageOpen ? workbench?.selected?.key ?? null : null,
+    reviewVersion: main && triageOpen ? workbench?.selected?.item?.lastMessageTs ?? null : null
   })
 
   useEffect(() => {
@@ -317,7 +338,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
           tabs[next].click()
         }}
         className="h-[48px] px-2 pt-1.5 overflow-x-auto [scrollbar-width:none] bg-[#F5F6F7] border-b border-[#E2E4E8] flex items-end gap-1 shrink-0">
-        {/* Pinned Main Assistant Tab (hosts floating Triage approval card inside) */}
+        {/* Pinned Main Assistant Tab (hosts docked Plan 2 triage tray inside; no separate 待决策 / 标签 ▾ tabs) */}
         <button
           type="button"
           aria-pressed={main}
@@ -331,35 +352,53 @@ export const TaskRightPanel = memo(function TaskRightPanel({
           <Sparkles className="w-3.5 h-3.5 text-[#245BDB] shrink-0" />
           <span>{t('主会话')}</span>
           {workbench && <ChatStateBadge />}
-          {!workbench && triageItems.length > 0 && (
+          {pendingBadgeCount > 0 && (
             <span
               title={t('待决策')}
               className="px-1.5 py-0 rounded-full text-[10px] font-semibold bg-[#245BDB] text-white tabular-nums"
             >
-              {triageItems.length}
+              {pendingBadgeCount}
             </span>
           )}
         </button>
 
-        {workbench && <>
-          <button type="button" aria-pressed={reviewing} onClick={()=>workbench.open('review', workbench.agenda.windows.length > 1 || workbench.agenda.pending.length ? ALL_REVIEWS : undefined)}
-            className="shrink-0 h-[34px] px-2 text-xs text-text-secondary rounded-t-lg cursor-pointer aria-pressed:bg-white aria-pressed:text-primary aria-pressed:font-semibold">
-            {t('待决策')} {workbench.count>0 && <span className="text-white bg-primary rounded-full px-1.5">{workbench.count}</span>}
-          </button>
-          <select title={t('打开标签主会话')} aria-label={t('打开标签主会话')}
-            className="max-w-[28%] min-w-12 text-xs h-[34px] text-primary cursor-pointer"
-            onChange={e=>{
-              const id = e.target.value
-              setAddingTag(id==='new')
-              if (id==='new') workbench.open('main')
-              else if (id) workbench.open(`tag:${id}`)
-            }}
-            value={activeTabId==='main' && panel.startsWith('tag:') ? panel.slice(4) : ''}>
-            <option disabled value="">{t('标签')}</option>
-            <option value="new">＋ {t('新建标签主会话')}</option>
-            {workbench.snapshot.tags.map(tag => <TagChatOption key={tag.id} tag={tag} />)}
-          </select>
-        </>}
+        {/* On-demand Closable Tag Main Session Tabs (only shown when opened from Gantt / card) */}
+        {workbench && openedTags.map((tag) => {
+          const isActive = activeTabId === 'main' && panel === `tag:${tag.id}`
+          return (
+            <div
+              key={tag.id}
+              data-tag-tab={tag.id}
+              title={tag.name}
+              className={`group h-[34px] max-w-[min(168px,100%)] pl-2.5 pr-1.5 rounded-t-lg text-xs inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer border border-b-0 ${
+                isActive
+                  ? 'bg-white text-[#1F2329] font-semibold border-[#E2E4E8] -mb-px pb-px'
+                  : 'bg-transparent text-[#646A73] hover:text-[#1F2329] hover:bg-[#EAECEF] border-transparent'
+              }`}
+            >
+              <button
+                type="button"
+                aria-pressed={isActive}
+                className="inline-flex items-center gap-1.5 min-w-0 h-full cursor-pointer"
+                onClick={() => workbench.open(`tag:${tag.id}`)}
+              >
+                <Tag className="w-3 h-3 text-[#245BDB] shrink-0" />
+                <span className="truncate flex-1">{tag.name}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => workbench.closeTag(tag.id)}
+                aria-label={t('关闭 {0}', tag.name)}
+                className={`p-0.5 rounded hover:bg-[#E2E4E8] text-[#8F959E] hover:text-[#1F2329] transition-opacity cursor-pointer shrink-0 ${
+                  isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                }`}
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )
+        })}
+
         {/* Dynamic Task Session Tabs */}
         <div className="min-w-max flex items-end gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
           {openTaskTabs.map((tabRow) => {
@@ -404,6 +443,16 @@ export const TaskRightPanel = memo(function TaskRightPanel({
             )
           })}
         </div>
+
+        {workbench && onDeepDive && pendingBadgeCount > 0 && main && (
+          <button
+            type="button"
+            onClick={handleSummarizeProgress}
+            className="ml-auto mb-1 px-2 h-[28px] rounded-md text-[11px] text-[#4E5969] hover:text-[#1F2329] hover:bg-[#EAECEF] cursor-pointer shrink-0 transition-colors"
+          >
+            {t('汇总进展')}
+          </button>
+        )}
       </div>
 
       {tabContextMenu && (
@@ -446,53 +495,33 @@ export const TaskRightPanel = memo(function TaskRightPanel({
             onToast={onToast}
           />
         ))}
-        {workbench && <>
-          {main && addingTag && <form className="space-y-2 p-3 text-xs border-b bg-white border-[#E1E4EA]" onSubmit={async e=>{
-            e.preventDefault()
-            if (creating) return
-            const data = new FormData(e.currentTarget)
-            setCreating(true)
-            try {
-              await workbench.addTag(String(data.get('name')).trim(),String(data.get('project')||'')||null)
-              setAddingTag(false)
-              onBoardChanged()
-            } catch(err) {onToast(String(err),'error')} finally {setCreating(false)}
-          }}>
-            <strong>{t('新建标签主会话')}</strong>
-            <input name="name" autoFocus required maxLength={80} placeholder={t('输入标签名称')} className="block w-full px-2 py-1.5 border border-[#DEE0E3] rounded-md"/>
-            <select name="project" className="max-w-1/2 cursor-pointer">
-              <option value="">{t('未关联项目')}</option>
-              {workbench.snapshot.projects?.map(p=><option value={p.id} key={p.id}>{p.name}</option>)}
-            </select>
-            <button type="submit" disabled={creating} className="ml-3 text-primary cursor-pointer">{t('新建')}</button>
-            <button type="button" className="ml-3 cursor-pointer" onClick={()=>setAddingTag(false)}>{t('取消')}</button>
-          </form>}
-          <div className={reviewing ? 'flex-1 min-h-0 overflow-y-auto bg-white' : 'hidden'}>
-            <ReviewList work={workbench} openCalendar={onOpenWorkCalendar ?? (()=>{})} rows={rows} openRow={onSelectRowById}
-              onRefresh={onRefreshTriage} onSummary={onDeepDive}>
-            <TriageInboxPanel embedded visible={visible && reviewing}
-              items={workbench.selected?.item ? [workbench.selected.item] : []}
-              onRefresh={onRefreshTriage} onOpenTaskTab={onSelectRowById} onOpenCalendarDate={onOpenCalendarDate}
-              onOpenNativeByRowId={handleOpenNativeByRowId} onDeepDiveInMainChat={onDeepDive}
-              onResolved={(item, action, receipt) => {
-                const resolvedKey = workbench.selected?.key ?? item.eventId ?? item.rowId
-                workbench.advanceAfterReceipt(resolvedKey, action, receipt)
-              }}
-              onBoardChanged={onBoardChanged} onToast={onToast}/>
-            </ReviewList>
-          </div>
-          {workbench.snapshot.tags.filter(tag=>workbench.opened.includes(`tag:${tag.id}`)).map(tag=>{
-            const active = activeTabId==='main' && panel===`tag:${tag.id}`
-            return <TagChat decisionRef={viewed?.tagId === tag.id ? decisionRef : undefined} key={tag.id} tag={tag} work={workbench} visible={visible && active} tabHidden={!active}
-              activeSection={activeSection} rows={rows} windowStart={windowStart} windowEnd={windowEnd}
-              maxAttachments={maxAttachments} onBoardChanged={onBoardChanged} onToast={onToast}
-              onSelectRowById={onSelectRowById} onCalendarMutated={onCalendarMutated} onOpenSettings={onOpenSettings}/>
-          })}
-        </>}
+        {workbench && openedTags.map((tag) => {
+          const active = activeTabId === 'main' && panel === `tag:${tag.id}`
+          return (
+            <TagChat
+              decisionRef={viewed?.tagId === tag.id ? decisionRef : undefined}
+              key={tag.id}
+              tag={tag}
+              work={workbench}
+              visible={visible && active}
+              tabHidden={!active}
+              activeSection={activeSection}
+              rows={rows}
+              windowStart={windowStart}
+              windowEnd={windowEnd}
+              maxAttachments={maxAttachments}
+              onBoardChanged={onBoardChanged}
+              onToast={onToast}
+              onSelectRowById={onSelectRowById}
+              onCalendarMutated={onCalendarMutated}
+              onOpenSettings={onOpenSettings}
+            />
+          )
+        })}
         <TaskChatPanel
           decisionRef={decisionRef}
           threadTitle={t('全局主会话')}
-          hasPendingDecision={Boolean(workbench ? workbench.count > 0 : triageItems.length > 0)}
+          hasPendingDecision={triageOpen}
           chatGuide={chatGuide}
           visible={visible && main}
           tabHidden={!main}
@@ -500,7 +529,8 @@ export const TaskRightPanel = memo(function TaskRightPanel({
           rows={rows}
           windowStart={windowStart}
           windowEnd={windowEnd}
-          triageItems={workbench ? undefined : triageItems}
+          triageItems={triageItems}
+          triageDock={triageDock}
           attachedRows={attachedRows}
           attachedEvents={attachedEvents}
           draftInjection={draftInjection}

@@ -50,6 +50,8 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'previewCloseTagGoal', scope: 'read' },
   { method: 'probeApprovalCapability', scope: 'read' },
   { method: 'listTriageQueue', scope: 'read' },
+  { method: 'getQuotaSnapshot', scope: 'read' },
+  { method: 'refreshQuota', scope: 'read' },
 
   // Operational business mutations
   { method: 'setGanttCompletion', scope: 'operate', sensitive: true, idempotent: true },

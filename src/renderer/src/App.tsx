@@ -1,3 +1,4 @@
+import { QuotaBar } from './components/QuotaBar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ALL_REVIEWS, AttentionChips, useWorkbench } from './components/Workbench'
 import calcodeIcon from './assets/calcode.svg'
@@ -1013,7 +1014,7 @@ export function App() {
                 : 'px-2.5 text-xs font-medium whitespace-nowrap bg-transparent text-[#646A73] border-transparent hover:bg-[#EAECEF] hover:text-[#1F2329]'
             }`}
           >
-            {isAssistantOpen ? <><PanelRightClose className="w-4 h-4" />{workbench.panel==='review' ? t('收起清单') : t('收起会话')}</> : t('打开会话')}
+            {isAssistantOpen ? <><PanelRightClose className="w-4 h-4" />{t('收起会话')}</> : t('打开会话')}
             {!isAssistantOpen && workbench.count > 0 && (
               <span aria-hidden="true" className="min-w-[15px] h-[15px] px-1 rounded-full bg-[#245BDB] text-white text-[9.5px] font-bold flex items-center justify-center tabular-nums shadow-xs">
                 {workbench.count > 9 ? '9+' : workbench.count}
@@ -1178,7 +1179,6 @@ export function App() {
           <TaskRightPanel
             workbench={workbench}
             onDeepDive={handleSendDraftToMainChat}
-            onOpenWorkCalendar={() => handleSidebarSelect('calendar')}
             chatGuide={guide.chat}
             visible={isAssistantOpen}
             activeSection={activeSection}
@@ -1216,6 +1216,7 @@ export function App() {
         </div>
       </div>
 
+      <QuotaBar />
       {guide.element}
       <CalendarPullConfirmModal
         isOpen={isCalendarPullConfirmOpen && !guide.deferPull}
@@ -1243,7 +1244,7 @@ export function App() {
 
       {/* Floating Toast Notification */}
       {toast && (
-        <div role={toast.type === 'error' ? 'alert' : 'status'} className="fixed bottom-5 right-5 z-[100] max-w-md bg-[#1F2329] text-white px-3.5 py-2.5 rounded-lg shadow-xl flex items-center gap-2.5 text-xs">
+        <div role={toast.type === 'error' ? 'alert' : 'status'} className="fixed bottom-12 right-5 z-[100] max-w-md bg-[#1F2329] text-white px-3.5 py-2.5 rounded-lg shadow-xl flex items-center gap-2.5 text-xs">
           {toast.type === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
           ) : toast.type === 'error' ? (

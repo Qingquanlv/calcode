@@ -47,6 +47,7 @@ export interface TaskDeliveryVerifierDeps {
   ghExecFn?: GhExecFn
   glabExecFn?: GhExecFn
   onAutomationUpdated?: (automation: CalendarEventAutomation) => void
+  onAutomationReady?: (automation: CalendarEventAutomation) => Promise<void> | void
   sendNotification?: (payload: { title: string; body: string }) => void
   now?: () => number
 }
@@ -341,7 +342,11 @@ export class TaskDeliveryVerifier {
     const deliveryMode: ProjectDeliveryMode =
       automation.deliveryMode ?? binding?.deliveryMode ?? project?.deliveryMode ?? 'local_only'
     if (deliveryMode === 'local_only') {
-      return this.commitRunState(eventId, automation.prNumber ? 'in_review' : 'ready', null)
+      const committed = this.commitRunState(eventId, automation.prNumber ? 'in_review' : 'ready', null)
+      if (committed && committed.runState === 'ready') {
+        await this.deps.onAutomationReady?.(committed)
+      }
+      return cache.getCalendarAutomation(eventId) ?? committed
     }
 
     const finalizeStoppingIfRequested = (): CalendarEventAutomation | null => {
@@ -385,7 +390,11 @@ export class TaskDeliveryVerifier {
             t('自动推送分支失败：{0}', pushRes.error || t('操作失败'))
           )
         }
-        return this.commitRunState(eventId, automation.prNumber ? 'in_review' : 'ready', null)
+        const committed = this.commitRunState(eventId, automation.prNumber ? 'in_review' : 'ready', null)
+        if (committed && committed.runState === 'ready') {
+          await this.deps.onAutomationReady?.(committed)
+        }
+        return cache.getCalendarAutomation(eventId) ?? committed
       }
 
       // deliveryMode === 'create_pr' and no PR yet

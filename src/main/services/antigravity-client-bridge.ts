@@ -712,6 +712,7 @@ export interface RunAntigravityClientSessionOptions {
   waitReadyTimeoutMs?: number
   pollReadyIntervalMs?: number
   pollTurnIntervalMs?: number
+  heartbeatIntervalMs?: number
   fallbackSettleMs?: number
   finalDrainDelayMs?: number
   signal?: AbortSignal
@@ -859,9 +860,27 @@ export async function runAntigravityClientSession(
   )
 
   const pollTurnIntervalMs = opts.pollTurnIntervalMs ?? 800
+  const heartbeatIntervalMs = opts.heartbeatIntervalMs ?? 30_000
   const fallbackSettleMs = opts.fallbackSettleMs ?? 1_200
   const finalDrainDelayMs = opts.finalDrainDelayMs ?? 250
   const startedAt = Date.now()
+  let lastStdoutAt = startedAt
+  const emitStdout = (line: string) => {
+    lastStdoutAt = Date.now()
+    opts.onStdoutLine(line)
+  }
+  const maybeEmitHeartbeat = (runState: string | null) => {
+    if (heartbeatIntervalMs <= 0) return
+    const now = Date.now()
+    if (now - lastStdoutAt < heartbeatIntervalMs) return
+    emitStdout(
+      JSON.stringify({
+        event: 'heartbeat',
+        conversation_id: conversationId,
+        run_state: runState ?? 'ACTIVE'
+      })
+    )
+  }
   let processedLines = baselineLineCount
   const emittedStepKeys = new Set<string>()
   const responseParts: string[] = []
@@ -907,7 +926,7 @@ export async function runAntigravityClientSession(
           emittedStepKeys.add(stepKey)
           const delta = responseParts.length > 0 ? `\n\n${text}` : text
           responseParts.push(text)
-          opts.onStdoutLine(
+          emitStdout(
             JSON.stringify({
               event: 'step_update',
               step_update: {
@@ -962,6 +981,7 @@ export async function runAntigravityClientSession(
 
     if (runState === 'RUN_STATE_RUNNING' || runState === 'RUN_STATE_CANCELLING') {
       sawRunning = true
+      maybeEmitHeartbeat(runState)
       continue
     }
 
@@ -979,6 +999,9 @@ export async function runAntigravityClientSession(
     const now = Date.now()
     const dbMtime = getConversationDbActivityMs(appDataDir, conversationId)
     const lastActivity = Math.max(lastTranscriptAdvanceAt, dbMtime)
+    if (lastActivity > lastStdoutAt) {
+      maybeEmitHeartbeat('ACTIVE')
+    }
     if (sawFinalModelReplyAt > 0 && now - lastActivity >= fallbackSettleMs) {
       drainTranscript()
       break

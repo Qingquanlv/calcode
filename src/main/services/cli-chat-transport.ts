@@ -76,16 +76,38 @@ export function buildCliChatCommand(
   return provider.buildChatCommand({ model, effort, prompt, images })
 }
 
-function summarizeToolSchema(tool: OpenAiToolDefinition): string {
-  const params = tool.function.parameters as {
-    properties?: Record<string, { type?: string; enum?: unknown[]; description?: string }>
-    required?: string[]
+interface JsonSchemaNode {
+  type?: string
+  enum?: unknown[]
+  description?: string
+  properties?: Record<string, JsonSchemaNode>
+  required?: string[]
+  items?: JsonSchemaNode
+}
+
+function summarizeSchemaType(spec: JsonSchemaNode, depth = 0): string {
+  if (Array.isArray(spec.enum)) {
+    return spec.enum.map(String).join('|')
   }
+  if (spec.type === 'array' && spec.items) {
+    return `array<${summarizeSchemaType(spec.items, depth + 1)}>`
+  }
+  if (spec.type === 'object' && spec.properties && depth < 2) {
+    const req = new Set(spec.required ?? [])
+    const fields = Object.entries(spec.properties).map(([k, child]) => {
+      const childType = summarizeSchemaType(child, depth + 1)
+      return `${k}${req.has(k) ? '*' : ''}:${childType}`
+    })
+    return `{${fields.join(', ')}}`
+  }
+  return spec.type ?? 'any'
+}
+
+function summarizeToolSchema(tool: OpenAiToolDefinition): string {
+  const params = tool.function.parameters as JsonSchemaNode
   const required = new Set(params.required ?? [])
   const propList = Object.entries(params.properties ?? {}).map(([key, spec]) => {
-    const typeHint = Array.isArray(spec.enum)
-      ? spec.enum.map(String).join('|')
-      : spec.type ?? 'any'
+    const typeHint = summarizeSchemaType(spec, 0)
     const desc = spec.description?.trim()
     const descHint = desc ? `(${desc.slice(0, 60)})` : ''
     return `${key}${required.has(key) ? '*' : ''}:${typeHint}${descHint}`

@@ -57,6 +57,7 @@ import {
   TaskChatQueueStrip
 } from './TaskChatMessageList'
 import { TriageInboxPanel } from './TriageInboxPanel'
+import type { TriageDockBinding } from './TriageDockHeader'
 import { useTaskChatImages } from './useTaskChatImages'
 
 export { TaskChatMessageItem, TaskChatQueueStrip }
@@ -77,6 +78,7 @@ export interface TaskChatPanelProps {
   visible: boolean
   tabHidden?: boolean
   triageItems?: TriageQueueItem[]
+  triageDock?: TriageDockBinding
   attachedRows?: GanttRow[]
   attachedEvents?: AttachedCalendarEventRef[]
   draftInjection?: { text: string; nonce: number; ephemeral?: boolean } | null
@@ -122,6 +124,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   visible,
   tabHidden,
   triageItems = [],
+  triageDock,
   attachedRows = [],
   attachedEvents = [],
   draftInjection = null,
@@ -260,6 +263,24 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     composerRef.current?.appendDraft(prefillText)
     composerRef.current?.focusEnd()
   }, [])
+
+  const handleDiscussTriageItem = useCallback(
+    (item: TriageQueueItem) => {
+      const matchedRow =
+        rows.find((r) => r.rowId === item.rowId) ??
+        (item.eventId ? rows.find((r) => r.plannedBlocks.some((b) => b.eventId === item.eventId)) : undefined)
+      if (matchedRow && onToggleAttachRow) {
+        const alreadyAttached = attachedRows.some((r) => r.rowId === matchedRow.rowId)
+        if (!alreadyAttached) {
+          onToggleAttachRow(matchedRow)
+        }
+      } else {
+        composerRef.current?.appendDraft(t('关于「{0}」：', item.taskTitle))
+      }
+      composerRef.current?.focusEnd()
+    },
+    [attachedRows, onToggleAttachRow, rows]
+  )
 
   useEffect(() => {
     if (!draftInjection || !visible) return
@@ -1083,6 +1104,8 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         <TriageInboxPanel
           visible={visible}
           items={triageItems}
+          dock={triageDock}
+          onDiscussItem={handleDiscussTriageItem}
           onRefresh={onRefreshTriage}
           onOpenTaskTab={onSelectRowById}
           onOpenCalendarDate={onOpenCalendarDate}
@@ -1137,7 +1160,9 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           onCancel={handleCancelComposer}
           threadId={threadId}
           threadTitle={threadTitle}
-          hasPendingDecision={hasPendingDecision ?? triageItems.length > 0}
+          hasPendingDecision={
+            hasPendingDecision ?? (triageItems.length > 0 && !triageDock?.collapsed)
+          }
           tagChat={!!threadId}
           onOpenMemoryModal={onScopedContext ?? openMemoryModal}
           onPickImages={handlePickImages}

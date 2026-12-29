@@ -436,4 +436,69 @@ if (sub === 'new-conversation') {
       }
     })
   })
+
+  it('emits stdout heartbeat lines while AGY Client stays RUN_STATE_RUNNING with no text output yet', async () => {
+    const home = makeTemp('calcode-agy-hb-')
+    const socketDir = join(home, 'sockets')
+    const sidecarsDir = join(home, 'sidecars')
+    const appDataDir = join(home, '.gemini', 'antigravity')
+    const repoDir = join(home, 'repo')
+    mkdirSync(repoDir, { recursive: true })
+    const spec = ensureAntigravityClientSidecar({
+      cwd: repoDir,
+      projectName: 'repo',
+      homeDir: home,
+      sidecarsBaseDir: sidecarsDir,
+      bridgeSocketDir: socketDir
+    })
+
+    let statusChecks = 0
+    const { createServer } = await import('node:net')
+    const server = createServer((socket) => {
+      let buf = ''
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        let idx = buf.indexOf('\n')
+        while (idx !== -1) {
+          const req = JSON.parse(buf.slice(0, idx)) as { id: string; method: string }
+          buf = buf.slice(idx + 1)
+          idx = buf.indexOf('\n')
+          let result: Record<string, unknown> = {}
+          if (req.method === 'ping') result = { pid: process.pid }
+          else if (req.method === 'new_conversation') result = { conversationId: 'conv-hb-1' }
+          else if (req.method === 'conversation_status') {
+            statusChecks += 1
+            result = { runState: statusChecks <= 4 ? 'RUN_STATE_RUNNING' : 'RUN_STATE_IDLE' }
+          }
+          socket.write(`${JSON.stringify({ id: req.id, ok: true, result })}\n`)
+        }
+      })
+    })
+    await new Promise<void>((resolvePromise) => server.listen(spec.socketPath, resolvePromise))
+
+    try {
+      const stdoutLines: Array<{ event?: string; run_state?: string }> = []
+      const outcome = await runAntigravityClientSession({
+        purpose: 'launch',
+        title: 'Heartbeat Test',
+        projectName: 'repo',
+        prompt: 'Long running tool chain',
+        cwd: repoDir,
+        homeDir: home,
+        sidecarsBaseDir: sidecarsDir,
+        bridgeSocketDir: socketDir,
+        antigravityAppDataDir: appDataDir,
+        pollTurnIntervalMs: 25,
+        heartbeatIntervalMs: 40,
+        finalDrainDelayMs: 10,
+        wakeDesktopApp: async () => undefined,
+        onStdoutLine: (line) => stdoutLines.push(JSON.parse(line))
+      })
+      expect(outcome.ok).toBe(true)
+      expect(stdoutLines.some((l) => l.event === 'heartbeat' && l.run_state === 'RUN_STATE_RUNNING')).toBe(true)
+      expect(stdoutLines[stdoutLines.length - 1]?.event).toBe('result')
+    } finally {
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
+    }
+  })
 })

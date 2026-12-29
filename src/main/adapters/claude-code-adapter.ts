@@ -443,13 +443,13 @@ export function createClaudeCodeAdapter(baseDir?: string): AgentAdapter {
                 if (msgId) {
                   const prev = seenMsgUsage.get(msgId)
                   if (!prev || totalIn + outTok >= prev.inTok + prev.outTok) {
-                    seenMsgUsage.set(msgId, { inTok: totalIn, outTok, cacheTok: cacheRead, timestamp, model: msgModel ?? prev?.model })
+                    seenMsgUsage.set(msgId, { inTok: totalIn, outTok, cacheTok: cacheRead, timestamp: directTs ?? 0, model: msgModel ?? prev?.model })
                   }
                 } else if (totalIn > 0 || outTok > 0) {
                   sumInput += totalIn
                   sumOutput += outTok
                   sumCached += cacheRead
-                  appendTokenSample(tokenBuckets, timestamp, totalIn, outTok, cacheRead, undefined, msgModel ?? lastModel)
+                  appendTokenSample(tokenBuckets, directTs ?? 0, totalIn, outTok, cacheRead, undefined, msgModel ?? lastModel)
                 }
               }
               const inspected = inspectClaudeAssistantContent(message?.content ?? entry.content)

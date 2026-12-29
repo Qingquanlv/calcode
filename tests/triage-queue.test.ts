@@ -1956,14 +1956,15 @@ describe('TriageQueueService (Phase 1 Agent Inbox)', () => {
       }
     }
 
-    // 1. ready_review: no raw snippet disclosure, no TagSharedDirStrip, clear question before radiogroup
+    // 1. ready_review: shows real completion summary cleanly (no bogus 核对交付物 prompt, no raw disclosure)
     setLanguagePreference('zh-CN')
     const readyPanel = await captureTriagePanel([baseItem])
     const readyHtml = readyPanel.render()
     expect(readyHtml).not.toContain('子智能体最新发言原文')
     expect(readyHtml).not.toContain('共享目录')
+    expect(readyHtml).not.toContain('核对交付物')
     expect(readyHtml).toContain('data-triage-question')
-    expect(readyHtml).toContain('本轮执行已完成，请选择验收或后续处理方式：')
+    expect(readyHtml).toContain('已完成开源评估报告，详细对比见文档。')
     expect(readyHtml.indexOf('data-triage-question')).toBeLessThan(readyHtml.indexOf('role="radiogroup"'))
 
     // 2. questioning without AI analysis: shows sub-agent's actual question directly before options
@@ -2128,5 +2129,64 @@ describe('TriageQueueService (Phase 1 Agent Inbox)', () => {
     expect(res.ok).toBe(true)
     expect(capturedUserPrompt).toContain('需人工确认的关键决策')
     expect(capturedUserPrompt).toContain('DNS 托管商是哪家？')
+  })
+
+  it('supersedes a stale automation timeout failure once the linked live session completes newer turns', () => {
+    const now = 1_770_000_000_000
+    const row = makeRow({
+      rowId: 'task-agy-recovered',
+      taskKey: 'task-agy-recovered',
+      taskTitle: 'AGY Client 调研与优化',
+      tool: 'antigravity',
+      sessionId: 'conv-recovered-1',
+      status: 'answered',
+      turns: [
+        {
+          turnIndex: 1,
+          userSentAt: now - 5 * 60_000,
+          assistantReplyAt: now - 2 * 60_000,
+          blueEndAt: now - 2 * 60_000,
+          userPreview: '继续优化交互',
+          userText: '继续优化交互',
+          assistantPreview: '已完成优化并重启验证',
+          assistantText: '已完成优化并重启验证',
+          isQuestioningBack: false
+        }
+      ]
+    })
+
+    const { cache, service } = createHarness({ rows: [row], nowMs: now })
+    const ev = cache.createLocalCalendarEvent({
+      title: 'AGY Client 调研与优化',
+      startAt: now - 4 * 3600_000,
+      endAt: now - 3 * 3600_000,
+      calendarName: 'Work',
+      allDay: false
+    })
+    cache.upsertCalendarAutomation(ev.eventId, {
+      projectId: null,
+      agentTool: 'antigravity',
+      autoCreateSession: true,
+      createWorktree: false,
+      deliveryMode: 'local_only'
+    })
+    cache.updateCalendarAutomationRuntime(ev.eventId, {
+      status: 'created',
+      createdSessionId: 'conv-recovered-1',
+      runState: 'failed',
+      lastError: '智能体超过 10 分钟无输出已超时中断'
+    })
+    // Simulate the timeout failure having occurred 2 hours BEFORE the live session's latest reply
+    const staleTs = now - 2 * 3600_000
+    ;(cache as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
+      .prepare('UPDATE calendar_event_automation SET updated_at = ? WHERE event_id = ?')
+      .run(staleTs, ev.eventId)
+
+    const [item] = service.listQueue()
+    expect(item).toBeDefined()
+    expect(item.category).toBe('ready_review')
+    expect(item.status).toBe('answered')
+    expect(item.automation?.runState).toBe('ready')
+    expect(item.automation?.lastError).toBeNull()
   })
 })

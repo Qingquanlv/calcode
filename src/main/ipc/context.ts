@@ -2,6 +2,7 @@ import type { IpcMainInvokeEvent } from 'electron'
 import type { IpcRequest } from '../../shared/ipc'
 import type { CalendarEventAutomation, ElectronAPI } from '../../shared/types'
 import type { AppCacheDb } from '../db/app-cache'
+import type { ProviderQuotaService } from '../services/provider-quota-service'
 import type { AnalyticsService } from '../services/analytics-service'
 import type { AutomationOutboxService } from '../services/automation-outbox-service'
 import type { BoardOrchestrator } from '../services/board-orchestrator'
@@ -28,6 +29,7 @@ export interface RegisterIpcDeps {
   taskChatService: TaskChatService
   sessionChatService: SessionChatService
   calendarSessionScheduler: CalendarSessionScheduler
+  quotaService: ProviderQuotaService
   analyticsService: AnalyticsService
   githubAutomationService: GithubAutomationService
   workTaskService?: WorkTaskService

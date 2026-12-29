@@ -59,13 +59,18 @@ export function resolveTriageDecisionQuestion(item: TriageQueueItem): string {
     case 'missed':
       return t('已超过排期开始时间 15 分钟未自动启动，是否立即启动？')
     case 'ready_review':
-    case 'answered':
+    case 'answered': {
       if (item.automation && item.automation.pendingCommentCount > 0) {
         return t('收到 {0} 条新外部评论，下一步如何处理？', item.automation.pendingCommentCount)
+      }
+      const summary = item.automation?.workerSummary?.trim() || (hasDistinctSnippet ? snippet : '')
+      if (summary) {
+        return summary.length > 160 ? `${summary.slice(0, 159)}…` : summary
       }
       return item.automation
         ? t('本轮执行已完成，请选择验收或后续处理方式：')
         : t('子会话已完成本轮回复，请选择下一步处理方式：')
+    }
   }
 }
 
@@ -115,7 +120,7 @@ export function buildTriageHandoffOptions(item: TriageQueueItem): HandoffOptionC
       auto?.worktreePath &&
       !auto.pendingCommentCount &&
       auto.prState !== 'merged' &&
-      (!auto.workerSummary || auto.prCiStatus === 'failing')
+      auto.prCiStatus === 'failing'
     ) {
       list.push({
         label: t('核对交付物'),
@@ -127,21 +132,26 @@ export function buildTriageHandoffOptions(item: TriageQueueItem): HandoffOptionC
         recommended: true
       })
     }
-    list.push({
-      label: auto?.worktreePath ? t('验收完成并清理 Worktree') : t('验收完成'),
-      description: auto?.worktreePath
-        ? t('标记完成并自动清理干净的隔离 Worktree 与已合分支')
-        : t('标记本轮任务已验收完成'),
-      action: 'complete',
-      recommended: list.length === 0 && (!auto?.worktreePath || auto.prState === 'merged')
-    })
-
-    if (auto?.worktreePath) {
+    if (auto?.worktreePath && auto.prState !== 'merged') {
       list.push({
         label: t('仅验收完成，保留 Worktree'),
         description: t('关闭子任务但保留本地分支与目录方便二次核对'),
         action: 'complete_keep_worktree',
-        recommended: list.length === 1 && auto.prState !== 'merged'
+        recommended: list.length === 0
+      })
+      list.push({
+        label: t('验收完成并清理 Worktree'),
+        description: t('标记完成并自动清理干净的隔离 Worktree 与已合分支'),
+        action: 'complete'
+      })
+    } else {
+      list.push({
+        label: auto?.worktreePath ? t('验收完成并清理 Worktree') : t('验收完成'),
+        description: auto?.worktreePath
+          ? t('标记完成并自动清理干净的隔离 Worktree 与已合分支')
+          : t('标记本轮任务已验收完成'),
+        action: 'complete',
+        recommended: list.length === 0
       })
     }
 

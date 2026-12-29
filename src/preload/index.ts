@@ -64,6 +64,8 @@ const api: Required<ElectronAPI> = {
   deleteCalendarAutomation: request('deleteCalendarAutomation'),
   restoreCalendarAutomation: request('restoreCalendarAutomation'),
   triggerCalendarAutomationNow: request('triggerCalendarAutomationNow'),
+  getQuotaSnapshot: request('getQuotaSnapshot'),
+  refreshQuota: request('refreshQuota'),
   getDashboardSnapshot: request('getDashboardSnapshot'),
   setSubtaskCompletion: request('setSubtaskCompletion'),
   listTags: request('listTags'),

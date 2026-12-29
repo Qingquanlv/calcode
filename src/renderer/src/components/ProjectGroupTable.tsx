@@ -244,7 +244,13 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
       waiting ?? []
     )
     const waitingCount = waiting?.length ?? 0
-    const waitingTitle = waiting?.map((entry) => entry.title).join('\n')
+    const waitingTitle = waitingCount > 0 && tagId
+      ? `${t('点击在主会话停靠舱筛选「{0}」待处理项', group.projectName)}${waiting?.length ? `\n${waiting.map((entry) => entry.title).join('\n')}` : ''}`
+      : waiting?.map((entry) => entry.title).join('\n')
+    const handleOpenTagTriage = (e: React.MouseEvent) => {
+      e.stopPropagation()
+      if (tagId && workbench) workbench.openTriage({ tagId })
+    }
     switch (rollup) {
       case 'closed':
         return (
@@ -255,25 +261,43 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
         )
       case 'plan_pending':
         return (
-          <span data-tag-rollup-status="plan_pending" title={waitingTitle} className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-amber-700">
+          <button
+            type="button"
+            data-tag-rollup-status="plan_pending"
+            title={waitingTitle}
+            onClick={handleOpenTagTriage}
+            className="inline-flex items-center gap-1 shrink-0 px-1.5 py-0.5 rounded hover:bg-amber-100/80 text-[11px] font-medium text-amber-700 cursor-pointer transition-colors"
+          >
             <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
             {t('草案待确认')}
-          </span>
+          </button>
         )
       case 'waiting_reply':
       case 'waiting_review':
         return (
-          <span data-tag-rollup-status={rollup} title={waitingTitle} className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-amber-700">
+          <button
+            type="button"
+            data-tag-rollup-status={rollup}
+            title={waitingTitle}
+            onClick={handleOpenTagTriage}
+            className="inline-flex items-center gap-1 shrink-0 px-1.5 py-0.5 rounded hover:bg-amber-100/80 text-[11px] font-medium text-amber-700 cursor-pointer transition-colors"
+          >
             <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
             {waitingCount > 0 ? t('{0} 项待处理', waitingCount) : rollup === 'waiting_reply' ? t('待答复') : t('待验收')}
-          </span>
+          </button>
         )
       case 'error':
         return (
-          <span data-tag-rollup-status="error" title={waitingTitle} className="inline-flex items-center gap-1 shrink-0 text-[11px] font-medium text-red-700">
+          <button
+            type="button"
+            data-tag-rollup-status="error"
+            title={waitingTitle}
+            onClick={handleOpenTagTriage}
+            className="inline-flex items-center gap-1 shrink-0 px-1.5 py-0.5 rounded hover:bg-red-100/80 text-[11px] font-medium text-red-700 cursor-pointer transition-colors"
+          >
             <span aria-hidden="true" className="size-1.5 rounded-full bg-red-500" />
             {waitingCount > 0 ? t('{0} 项待处理', waitingCount) : t('已报错')}
-          </span>
+          </button>
         )
       case 'ready_to_close':
         return (
@@ -329,12 +353,12 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
             {group.taskProjectName}
           </span>
         )}
-        {rollupBadge ?? (
-          <span className="ml-auto text-[11px] text-text-secondary tabular-nums shrink-0 whitespace-nowrap">
-            {count}
-          </span>
-        )}
       </button>
+      {rollupBadge ?? (
+        <span className="text-[11px] text-text-secondary tabular-nums shrink-0 whitespace-nowrap">
+          {count}
+        </span>
+      )}
     </div>
   )
 }

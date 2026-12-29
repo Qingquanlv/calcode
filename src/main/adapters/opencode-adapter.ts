@@ -287,10 +287,10 @@ export function createOpenCodeAdapter(dbPathOrDir?: string): AgentAdapter {
               ? (msgData.time as Record<string, unknown>)
               : null
 
-          const msgCreatedTs =
-            toTimestampMs(msgRow.time_created) ?? toTimestampMs(msgTime?.created) ?? lastTs + 1
-          const msgUpdatedTs =
-            toTimestampMs(msgRow.time_updated) ?? toTimestampMs(msgTime?.completed) ?? msgCreatedTs
+          const created = toTimestampMs(msgRow.time_created) ?? toTimestampMs(msgTime?.created)
+          const msgCreatedTs = created ?? lastTs + 1
+          const updated = toTimestampMs(msgRow.time_updated) ?? toTimestampMs(msgTime?.completed)
+          const msgUpdatedTs = updated ?? msgCreatedTs
           lastTs = Math.max(lastTs, msgUpdatedTs, msgCreatedTs)
 
           const role = msgRow.type ?? msgData.role
@@ -347,7 +347,7 @@ export function createOpenCodeAdapter(dbPathOrDir?: string): AgentAdapter {
               sumOutput += rawOut
               appendTokenSample(
                 tokenBuckets,
-                msgUpdatedTs,
+                updated ?? created ?? 0,
                 msgIn,
                 rawOut,
                 cacheRead,

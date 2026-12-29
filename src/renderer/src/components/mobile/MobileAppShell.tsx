@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import calcodeIcon from '../../assets/calcode.svg'
 import { applySessionUpdate } from '../../utils/session-update'
+import { useQuotaSnapshot } from '../../hooks/useQuotaSnapshot'
 import { dispatchSessionChatFollowup } from '../SessionDetailDrawer'
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
 import { applyPendingOpsToEvents } from '../../../../shared/calendar-cache'
@@ -138,6 +139,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [briefing, setBriefing] = useState<DeterministicBriefing | null>(null)
   const [memoryMeta, setMemoryMeta] = useState<MemoryEntryMeta[]>([])
   const [memorySheetOpen, setMemorySheetOpen] = useState(false)
+  const quota = useQuotaSnapshot({
+    enabled: snapshot.status === 'connected',
+    resetKey: snapshot.activeHost ? `${snapshot.activeHost.id}:${snapshot.activeHost.deviceId}` : null
+  })
   const [memoryBusyId, setMemoryBusyId] = useState<string | null>(null)
   const [showPairFlow, setShowPairFlow] = useState(false)
   const [pairPrefill, setPairPrefill] = useState<{ url?: string; code?: string; label?: string } | undefined>(
@@ -917,6 +922,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             briefing={briefing}
             memoryPendingCount={memoryPendingCount}
             onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
+            quotaSnapshot={quota.snapshot ?? null}
+            quotaBusy={quota.busy}
+            onRefreshQuota={() => void quota.refresh(true)}
             onToast={showToast}
           />
         )}
@@ -1046,6 +1054,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             toolbar={toolbar}
             controller={controller}
             snapshot={snapshot}
+            quotaSnapshot={quota.snapshot ?? null}
+            quotaBusy={quota.busy}
+            nowMs={nowMs}
+            onRefreshQuota={() => void quota.refresh(true)}
             onOpenPairFlow={(prefill) => {
               setPairPrefill(prefill)
               setShowPairFlow(true)
