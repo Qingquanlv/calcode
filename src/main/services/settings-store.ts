@@ -440,12 +440,24 @@ export class SettingsStore {
     this.cache.setSetting(settingKey, encrypted.toString('base64'))
   }
 
+  // Updated by the normal settings lifecycle. Polling never migrates or decrypts keys.
+  private quotaProviders: { id: string; missingKey: boolean }[] = []
+
+  getQuotaSources() {
+    return { enabledAgents: this.getAgentSettings().enabledAgents, providers: this.quotaProviders }
+  }
+
   /** Returns public metadata for all configured LLM providers (never exposes raw API keys). */
   getLlmProviders(): LlmProviderConfig[] {
     const stored = this.loadOrMigrateStoredProviders()
-    return stored.map((p) => providerEndpoint(p.baseUrl)
+    const providers = stored.map((p) => providerEndpoint(p.baseUrl)
       ? { ...p, hasApiKey: this.getLlmProviderApiKey(p.id) !== null }
       : { ...p, baseUrl: '', hasApiKey: false })
+    this.quotaProviders = providers.filter(p => p.enabled && !p.id.startsWith('agent:'))
+      .map(({ id, hasApiKey }) => ({
+        id, missingKey: !hasApiKey && !this.cache.getSetting(KEY_LLM_PROVIDER_KEY_PREFIX + id)
+      }))
+    return providers
   }
 
   /** Decrypts a specific provider's stored API key. */

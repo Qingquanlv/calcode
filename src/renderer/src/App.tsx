@@ -1,3 +1,4 @@
+import { QuotaBar } from './components/QuotaBar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ALL_REVIEWS, AttentionChips, useWorkbench } from './components/Workbench'
 import calcodeIcon from './assets/calcode.svg'
@@ -1216,6 +1217,7 @@ export function App() {
         </div>
       </div>
 
+      <QuotaBar />
       {guide.element}
       <CalendarPullConfirmModal
         isOpen={isCalendarPullConfirmOpen && !guide.deferPull}
@@ -1243,7 +1245,7 @@ export function App() {
 
       {/* Floating Toast Notification */}
       {toast && (
-        <div role={toast.type === 'error' ? 'alert' : 'status'} className="fixed bottom-5 right-5 z-[100] max-w-md bg-[#1F2329] text-white px-3.5 py-2.5 rounded-lg shadow-xl flex items-center gap-2.5 text-xs">
+        <div role={toast.type === 'error' ? 'alert' : 'status'} className="fixed bottom-12 right-5 z-[100] max-w-md bg-[#1F2329] text-white px-3.5 py-2.5 rounded-lg shadow-xl flex items-center gap-2.5 text-xs">
           {toast.type === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
           ) : toast.type === 'error' ? (

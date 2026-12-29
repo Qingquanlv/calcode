@@ -29,6 +29,9 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): () => void {
     registeredChannels.push(channel)
   }
 
+  handle('getQuotaSnapshot', () => deps.quotaService.snapshot())
+  handle('refreshQuota', () => deps.quotaService.snapshot(true))
+
   const ctx = { deps, handle }
   registerBoardAndSettingsIpc(ctx)
   registerCalendarAndProjectsIpc(ctx)

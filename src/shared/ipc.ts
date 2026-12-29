@@ -53,6 +53,8 @@ export const IPC_REQUESTS = {
   deleteCalendarAutomation: 'calendar:automation-delete',
   restoreCalendarAutomation: 'calendar:automation-restore',
   triggerCalendarAutomationNow: 'calendar:automation-trigger-now',
+  getQuotaSnapshot: 'quota:get',
+  refreshQuota: 'quota:refresh',
   getDashboardSnapshot: 'dashboard:get',
   setSubtaskCompletion: 'subtask:set-completion',
   listTags: 'tags:list',
