@@ -48,7 +48,6 @@ export function currentQuota(item: QuotaItem, now: number): QuotaItem {
     return { ...next, status: 'unavailable', unavailableReason: 'expired' }
   }
   if (item.status === 'stale') return next
-  if (old) return { ...next, status: 'stale', unavailableReason: 'outdated' }
   if (short?.resetAt === null || week?.resetAt === null)
     return { ...next, status: 'partial', unavailableReason: 'invalid_data' }
   if (!short || !week) return { ...next, status: 'partial', unavailableReason: 'missing_window' }

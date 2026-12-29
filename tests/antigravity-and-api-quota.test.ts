@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { parseAntigravityUsageJson } from '../src/main/adapters/antigravity-quota'
 import { parseDeepSeekBalance, parseOpenCodeGoUsage } from '../src/main/services/api-quota-reader'
+import { currentQuota } from '../src/shared/quota'
+import type { QuotaItem } from '../src/shared/types'
 
 const now = Date.parse('2026-12-29T09:00:00Z')
 
@@ -126,5 +128,26 @@ describe('API quota readers', () => {
       usedPct: 45.6,
       resetAt: Date.parse('2027-01-03T00:00:00Z')
     })
+  })
+
+  it('keeps Codex weekly quota non-stale while resetAt is still in the future even after 15m idle', () => {
+    const twoHoursAgo = now - 2 * 3_600_000
+    const sixDaysLater = now + 6 * 86_400_000
+    const item: QuotaItem = {
+      id: 'agent:codex',
+      kind: 'agent',
+      status: 'partial',
+      unavailableReason: 'missing_window',
+      usedPct: 33,
+      resetAt: sixDaysLater,
+      observedAt: twoHoursAgo,
+      window5h: null,
+      windowWeek: { usedPct: 33, resetAt: sixDaysLater },
+      localUsage: null
+    }
+    const projected = currentQuota(item, now)
+    expect(projected.status).toBe('partial')
+    expect(projected.unavailableReason).toBe('missing_window')
+    expect(projected.usedPct).toBe(33)
   })
 })
