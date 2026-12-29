@@ -692,6 +692,12 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       sensitive: true,
       idempotent: true
     })
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.getQuotaSnapshot)).toMatchObject({
+      scope: 'read', sensitive: false
+    })
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.refreshQuota)).toMatchObject({
+      scope: 'read', sensitive: false
+    })
     expect(isRemoteScopeAllowed('read', 'read')).toBe(true)
     expect(isRemoteScopeAllowed('read', 'operate')).toBe(false)
     expect(isRemoteScopeAllowed('operate', 'operate')).toBe(true)

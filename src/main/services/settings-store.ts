@@ -442,14 +442,18 @@ export class SettingsStore {
 
   // Updated by the normal settings lifecycle. Polling never migrates or decrypts keys.
   private quotaProviders: { id: string; missingKey: boolean }[] = []
-  private quotaProviderPresets = new Map<string, string>()
+  private quotaProviderMeta = new Map<string, { name: string; presetId: string }>()
 
   getQuotaSources() {
     return { enabledAgents: this.getAgentSettings().enabledAgents, providers: this.quotaProviders }
   }
 
   getQuotaProviderPreset(providerId: string): string | null {
-    return this.quotaProviderPresets.get(providerId) ?? null
+    return this.quotaProviderMeta.get(providerId)?.presetId ?? null
+  }
+
+  getQuotaProviderMeta(providerId: string): { name: string; presetId: string } | null {
+    return this.quotaProviderMeta.get(providerId) ?? null
   }
 
   /** Returns public metadata for all configured LLM providers (never exposes raw API keys). */
@@ -458,10 +462,10 @@ export class SettingsStore {
     const providers = stored.map((p) => providerEndpoint(p.baseUrl)
       ? { ...p, hasApiKey: this.getLlmProviderApiKey(p.id) !== null }
       : { ...p, baseUrl: '', hasApiKey: false })
-    this.quotaProviderPresets.clear()
+    this.quotaProviderMeta.clear()
     this.quotaProviders = providers.filter(p => p.enabled && !p.id.startsWith('agent:'))
-      .map(({ id, presetId, hasApiKey }) => {
-        this.quotaProviderPresets.set(id, presetId)
+      .map(({ id, name, presetId, hasApiKey }) => {
+        this.quotaProviderMeta.set(id, { name, presetId })
         return {
           id, missingKey: !hasApiKey && !this.cache.getSetting(KEY_LLM_PROVIDER_KEY_PREFIX + id)
         }

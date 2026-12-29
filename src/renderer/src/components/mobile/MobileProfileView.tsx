@@ -24,6 +24,7 @@ import {
   t,
   type LanguagePreference
 } from '../../../../shared/i18n'
+import type { QuotaSnapshot } from '../../../../shared/types'
 import type { RemoteTestConnectionResult } from '../../../../shared/types/remote'
 import {
   applyThemeMode,
@@ -35,11 +36,16 @@ import {
 } from '../../platform/remote-client'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileMast } from './MobileMast'
+import { MobileQuotaList } from './MobileQuotaSection'
 
 export interface MobileProfileViewProps {
   toolbar?: ReactNode
   controller: RemoteClientController
   snapshot: RemoteClientSnapshot
+  quotaSnapshot?: QuotaSnapshot | null
+  quotaBusy?: boolean
+  nowMs?: number
+  onRefreshQuota?: () => void
   onOpenPairFlow: (prefill?: { url?: string; label?: string }) => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
@@ -48,6 +54,10 @@ export function MobileProfileView({
   toolbar,
   controller,
   snapshot,
+  quotaSnapshot,
+  quotaBusy,
+  nowMs,
+  onRefreshQuota,
   onOpenPairFlow,
   onToast
 }: MobileProfileViewProps) {
@@ -221,6 +231,34 @@ export function MobileProfileView({
           </div>
         )}
       </section>
+      {quotaSnapshot && onRefreshQuota && (
+        <>
+          <div className="divider" />
+          <section className="sectionwrap" data-mobile-profile-quota="">
+            <div className="heading">
+              <h2>
+                {t('使用量')}
+                <small>{t('所有智能体')}</small>
+              </h2>
+              <button
+                type="button"
+                className="more"
+                disabled={quotaBusy}
+                onClick={onRefreshQuota}
+              >
+                <RefreshCw size={13} className={quotaBusy ? 'animate-spin' : undefined} />
+                {t('刷新配额')}
+              </button>
+            </div>
+            <MobileQuotaList
+              snapshot={quotaSnapshot}
+              nowMs={nowMs ?? Date.now()}
+              busy={Boolean(quotaBusy)}
+              onRefresh={onRefreshQuota}
+            />
+          </section>
+        </>
+      )}
       <div className="divider" />
       <section className="sectionwrap">
         <div className="heading">

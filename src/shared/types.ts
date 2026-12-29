@@ -133,6 +133,8 @@ export interface QuotaPrepaidBalance {
 export interface QuotaItem {
   id: string
   kind: 'agent' | 'api'
+  label?: string
+  presetId?: string
   usedPct: number | null
   window5h: QuotaWindow | null
   windowWeek: QuotaWindow | null

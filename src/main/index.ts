@@ -829,7 +829,8 @@ app.whenReady().then(async () => {
         const apiKey = settingsStore.getLlmProviderApiKey(providerId)
         if (!apiKey) return { kind: 'reason', reason: 'missing_key' }
         return readApiProviderQuota({ presetId, apiKey, signal, nowMs })
-      }
+      },
+      getProviderMeta: (providerId) => settingsStore.getQuotaProviderMeta(providerId)
     }),
     analyticsService,
     githubAutomationService,

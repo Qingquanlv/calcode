@@ -346,8 +346,8 @@ export function QuotaBar() {
     const agent = item.kind === 'agent' ? key as ToolType : null
     return {
       item,
-      name: agent ? TOOL_LABELS[agent] : provider?.name || 'API',
-      preset: (agent ? toolToBrandPreset(agent) : provider?.presetId) ?? undefined
+      name: agent ? TOOL_LABELS[agent] : provider?.name || item.label || 'API',
+      preset: (agent ? toolToBrandPreset(agent) : provider?.presetId ?? item.presetId) ?? undefined
     }
   })
   const rows = rawRows ? mergeProviderRows(rawRows) : undefined

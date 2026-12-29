@@ -12,6 +12,7 @@ export interface ProviderQuotaServiceOptions {
   cliTimeoutMs?: number
   readAntigravityQuota?: (signal: AbortSignal, nowMs: number) => Promise<AntigravityQuotaReadResult>
   readApiQuota?: (providerId: string, signal: AbortSignal, nowMs: number) => Promise<ApiQuotaResult>
+  getProviderMeta?: (providerId: string) => { name: string; presetId: string } | null
 }
 
 const bucket = 300_000
@@ -116,6 +117,7 @@ export class ProviderQuotaService {
   private cliTimeoutMs: number
   private readAntigravityQuota?: ProviderQuotaServiceOptions['readAntigravityQuota']
   private readApiQuota?: ProviderQuotaServiceOptions['readApiQuota']
+  private getProviderMeta?: ProviderQuotaServiceOptions['getProviderMeta']
 
   constructor(private settings: Pick<SettingsStore, 'getQuotaSources'>,
     private adapters: Record<ToolType, AgentAdapter>, private root?: string,
@@ -129,6 +131,7 @@ export class ProviderQuotaService {
       this.cliTimeoutMs = options?.cliTimeoutMs ?? this.timeoutMs
       this.readAntigravityQuota = options?.readAntigravityQuota
       this.readApiQuota = options?.readApiQuota
+      this.getProviderMeta = options?.getProviderMeta
     }
   }
 
@@ -216,7 +219,11 @@ export class ProviderQuotaService {
         }
       }
     } : null
-    const apiItems = providers.map(p => empty('api', p.id, p.missingKey ? 'missing_key' : 'unsupported'))
+    const apiItems = providers.map(p => {
+      const meta = this.getProviderMeta?.(p.id)
+      const base = empty('api', p.id, p.missingKey ? 'missing_key' : 'unsupported')
+      return meta ? { ...base, label: meta.name, presetId: meta.presetId } : base
+    })
     const apiQuotaJobs = this.readApiQuota ? providers.map((p, index) => async () => {
       if (parentSignal.aborted || p.missingKey) return
       const item = apiItems[index]
