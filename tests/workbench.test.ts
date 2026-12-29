@@ -366,7 +366,8 @@ it('never recommends cleanup from a generic completion status alone', () => {
     }
   } as TriageQueueItem
   const choices = buildTriageHandoffOptions(review)
-  expect(choices.find((o) => o.recommended)?.action).toBe('reply')
+  expect(choices.find((o) => o.recommended)?.action).toBe('complete_keep_worktree')
+  expect(choices.some((o) => o.action === 'reply')).toBe(false)
   expect(choices.some((o) => o.action === 'complete')).toBe(true)
   review.automation!.workerSummary = 'Tests passed'
   expect(buildTriageHandoffOptions(review).find((o) => o.recommended)?.action).toBe('complete_keep_worktree')
