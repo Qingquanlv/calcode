@@ -57,6 +57,7 @@ import {
   TaskChatQueueStrip
 } from './TaskChatMessageList'
 import { TriageInboxPanel } from './TriageInboxPanel'
+import type { TriageDockBinding } from './TriageDockHeader'
 import { useTaskChatImages } from './useTaskChatImages'
 
 export { TaskChatMessageItem, TaskChatQueueStrip }
@@ -77,17 +78,7 @@ export interface TaskChatPanelProps {
   visible: boolean
   tabHidden?: boolean
   triageItems?: TriageQueueItem[]
-  triageCollapsed?: boolean
-  onTriageCollapsedChange?: (collapsed: boolean) => void
-  triageFilterTagId?: string | null
-  triageFilterTagName?: string | null
-  onClearTriageTagFilter?: () => void
-  triageFocusItemKey?: string | null
-  onTriageSelectItem?: (item: TriageQueueItem) => void
-  triageReviewWindowLabel?: string | null
-  triageEtrByItemId?: ReadonlyMap<string, string>
-  onOpenTagChat?: (tagId: string) => void
-  onTriageResolved?: (item: TriageQueueItem, action: string, receipt: { ok: boolean }) => void
+  triageDock?: TriageDockBinding
   attachedRows?: GanttRow[]
   attachedEvents?: AttachedCalendarEventRef[]
   draftInjection?: { text: string; nonce: number; ephemeral?: boolean } | null
@@ -133,17 +124,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   visible,
   tabHidden,
   triageItems = [],
-  triageCollapsed,
-  onTriageCollapsedChange,
-  triageFilterTagId,
-  triageFilterTagName,
-  onClearTriageTagFilter,
-  triageFocusItemKey,
-  onTriageSelectItem,
-  triageReviewWindowLabel,
-  triageEtrByItemId,
-  onOpenTagChat,
-  onTriageResolved,
+  triageDock,
   attachedRows = [],
   attachedEvents = [],
   draftInjection = null,
@@ -1123,23 +1104,13 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         <TriageInboxPanel
           visible={visible}
           items={triageItems}
-          collapsed={triageCollapsed}
-          onCollapsedChange={onTriageCollapsedChange}
-          filterTagId={triageFilterTagId}
-          filterTagName={triageFilterTagName}
-          onClearTagFilter={onClearTriageTagFilter}
-          focusItemKey={triageFocusItemKey}
-          onSelectItem={onTriageSelectItem}
-          reviewWindowLabel={triageReviewWindowLabel}
-          etrByItemId={triageEtrByItemId}
-          onOpenTagChat={onOpenTagChat}
+          dock={triageDock}
           onDiscussItem={handleDiscussTriageItem}
           onRefresh={onRefreshTriage}
           onOpenTaskTab={onSelectRowById}
           onOpenCalendarDate={onOpenCalendarDate}
           onOpenNativeByRowId={onOpenNativeByRowId}
           onDeepDiveInMainChat={handleDeepDiveInMainChat}
-          onResolved={onTriageResolved}
           onBoardChanged={onBoardChanged}
           onToast={onToast}
         />
@@ -1190,7 +1161,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           threadId={threadId}
           threadTitle={threadTitle}
           hasPendingDecision={
-            hasPendingDecision ?? (triageItems.length > 0 && !triageCollapsed)
+            hasPendingDecision ?? (triageItems.length > 0 && !triageDock?.collapsed)
           }
           tagChat={!!threadId}
           onOpenMemoryModal={onScopedContext ?? openMemoryModal}

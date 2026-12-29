@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import calcodeIcon from '../../assets/calcode.svg'
 import { applySessionUpdate } from '../../utils/session-update'
+import { useQuotaSnapshot } from '../../hooks/useQuotaSnapshot'
 import { dispatchSessionChatFollowup } from '../SessionDetailDrawer'
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
 import { applyPendingOpsToEvents } from '../../../../shared/calendar-cache'
@@ -38,7 +39,6 @@ import type {
   GanttRow,
   MemoryEntryMeta,
   ProjectRecord,
-  QuotaSnapshot,
   TagRecord,
   TaskPriority,
   TriageQueueItem
@@ -139,9 +139,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [briefing, setBriefing] = useState<DeterministicBriefing | null>(null)
   const [memoryMeta, setMemoryMeta] = useState<MemoryEntryMeta[]>([])
   const [memorySheetOpen, setMemorySheetOpen] = useState(false)
-  const [quotaSnapshot, setQuotaSnapshot] = useState<QuotaSnapshot | null>(null)
-  const [quotaBusy, setQuotaBusy] = useState(false)
-  const quotaSeqRef = useRef(0)
+  const quota = useQuotaSnapshot({
+    enabled: snapshot.status === 'connected',
+    resetKey: snapshot.activeHost ? `${snapshot.activeHost.id}:${snapshot.activeHost.deviceId}` : null
+  })
   const [memoryBusyId, setMemoryBusyId] = useState<string | null>(null)
   const [showPairFlow, setShowPairFlow] = useState(false)
   const [pairPrefill, setPairPrefill] = useState<{ url?: string; code?: string; label?: string } | undefined>(
@@ -318,9 +319,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setBriefing(null)
     setMemoryMeta([])
     setMemorySheetOpen(false)
-    quotaSeqRef.current++
-    setQuotaSnapshot(null)
-    setQuotaBusy(false)
     setSelectedSessionRowId(null)
     setDetailKey(null)
     setFilters(emptyFilters)
@@ -330,34 +328,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setHomeProgress(null)
     setQuickCreateOpen(false)
   }, [snapshot.activeHost?.id, snapshot.activeHost?.deviceId])
-
-  const loadQuotaData = useCallback(
-    async (force = false) => {
-      if (snapshot.status !== 'connected') return
-      const reqId = ++quotaSeqRef.current
-      const hostIdAtStart = activeHostIdRef.current
-      setQuotaBusy(true)
-      try {
-        const next = await (force ? window.api.refreshQuota() : window.api.getQuotaSnapshot())
-        if (reqId !== quotaSeqRef.current || hostIdAtStart !== activeHostIdRef.current) return
-        setQuotaSnapshot(next)
-      } catch {
-        // Older desktop hosts or transient errors must not disrupt core mobile task workflows.
-      } finally {
-        if (reqId === quotaSeqRef.current) setQuotaBusy(false)
-      }
-    },
-    [snapshot.status]
-  )
-
-  useEffect(() => {
-    if (snapshot.status !== 'connected') return
-    void loadQuotaData(false)
-    const timer = window.setInterval(() => {
-      if (!document.hidden) void loadQuotaData(false)
-    }, 60_000)
-    return () => window.clearInterval(timer)
-  }, [snapshot.status, snapshot.activeHost?.id, loadQuotaData])
 
   const loadWorkspaceData = useCallback(async () => {
     if (snapshot.status !== 'connected') return
@@ -952,9 +922,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             briefing={briefing}
             memoryPendingCount={memoryPendingCount}
             onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
-            quotaSnapshot={quotaSnapshot}
-            quotaBusy={quotaBusy}
-            onRefreshQuota={() => void loadQuotaData(true)}
+            quotaSnapshot={quota.snapshot ?? null}
+            quotaBusy={quota.busy}
+            onRefreshQuota={() => void quota.refresh(true)}
             onToast={showToast}
           />
         )}
@@ -1084,10 +1054,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             toolbar={toolbar}
             controller={controller}
             snapshot={snapshot}
-            quotaSnapshot={quotaSnapshot}
-            quotaBusy={quotaBusy}
+            quotaSnapshot={quota.snapshot ?? null}
+            quotaBusy={quota.busy}
             nowMs={nowMs}
-            onRefreshQuota={() => void loadQuotaData(true)}
+            onRefreshQuota={() => void quota.refresh(true)}
             onOpenPairFlow={(prefill) => {
               setPairPrefill(prefill)
               setShowPairFlow(true)

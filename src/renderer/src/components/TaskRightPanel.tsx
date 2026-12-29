@@ -15,7 +15,7 @@ import { STATUS_META } from '../utils/ui-tokens'
 import { clampPanelWidth, createInitialPanelState, reducePanel } from '../utils/workbench-panel'
 import { SessionDetailDrawer } from './SessionDetailDrawer'
 import { TaskChatPanel } from './TaskChatPanel'
-import { clockTime, shortDate, type Workbench } from './Workbench'
+import { clockTime, shortDate, useTriageDockBinding, type Workbench } from './Workbench'
 import { TagChat } from './TagChat'
 import { ChatStateBadge } from './ChatStateBadge'
 import { reviewReason } from '../../../shared/workbench'
@@ -113,24 +113,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   },[visible,main,triageOpen,selectedDecision,triageItems])
   const viewed = lastViewed.current
   const decisionRef = viewed ? { itemId:viewed.itemId, eventId:viewed.eventId, lastMessageTs:viewed.lastMessageTs } : undefined
-  const etrByItemId = useMemo(() => {
-    const map = new Map<string, string>()
-    if (!workbench) return map
-    for (const entry of workbench.agenda.attention) {
-      if (entry.item && entry.range) {
-        map.set(entry.item.itemId, `${entry.range.minMinutes}–${entry.range.maxMinutes}m`)
-      }
-    }
-    return map
-  }, [workbench])
-  const reviewWindowLabel = useMemo(() => {
-    const slot = workbench?.agenda.windows[0]
-    return slot ? clockTime(slot.startAt) : null
-  }, [workbench])
-  const filterTagName = useMemo(() => {
-    if (!workbench?.triageTagId) return null
-    return workbench.snapshot.tags.find((tag) => tag.id === workbench.triageTagId)?.name ?? null
-  }, [workbench])
+  const triageDock = useTriageDockBinding(workbench)
   const openedTags = useMemo(() => {
     if (!workbench) return []
     return workbench.snapshot.tags.filter((tag) => workbench.opened.includes(`tag:${tag.id}`))
@@ -547,28 +530,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
           windowStart={windowStart}
           windowEnd={windowEnd}
           triageItems={triageItems}
-          triageCollapsed={workbench ? !workbench.triageExpanded : undefined}
-          onTriageCollapsedChange={workbench ? (c) => workbench.setTriageExpanded(!c) : undefined}
-          triageFilterTagId={workbench?.triageTagId ?? null}
-          triageFilterTagName={filterTagName}
-          onClearTriageTagFilter={workbench ? () => workbench.setTriageTagId(null) : undefined}
-          triageFocusItemKey={workbench?.selected?.key ?? null}
-          onTriageSelectItem={
-            workbench
-              ? (item) => workbench.setEntryId(item.eventId ?? item.rowId ?? item.itemId)
-              : undefined
-          }
-          triageReviewWindowLabel={reviewWindowLabel}
-          triageEtrByItemId={etrByItemId}
-          onOpenTagChat={workbench ? (tagId) => workbench.open(`tag:${tagId}`) : undefined}
-          onTriageResolved={
-            workbench
-              ? (item, action, receipt) => {
-                  const resolvedKey = item.eventId ?? item.rowId ?? item.itemId
-                  workbench.advanceAfterReceipt(resolvedKey, action, receipt)
-                }
-              : undefined
-          }
+          triageDock={triageDock}
           attachedRows={attachedRows}
           attachedEvents={attachedEvents}
           draftInjection={draftInjection}

@@ -1,10 +1,10 @@
 import { TOOL_ORDER, type ToolType } from '../../shared/agents'
 import { currentQuota } from '../../shared/quota'
 import type { QuotaItem, QuotaReason, QuotaSnapshot } from '../../shared/types'
-import type { AntigravityQuotaReadResult } from '../adapters/antigravity-quota'
+import { readAntigravityQuota, type AntigravityQuotaReadResult } from '../adapters/antigravity-quota'
 import { CodexQuotaReader } from '../adapters/codex-quota'
 import type { AgentAdapter } from '../adapters/types'
-import type { ApiQuotaResult } from './api-quota-reader'
+import { readApiProviderQuota, type ApiQuotaResult } from './api-quota-reader'
 import type { SettingsStore } from './settings-store'
 
 export interface ProviderQuotaServiceOptions {
@@ -264,4 +264,37 @@ export class ProviderQuotaService {
     const checkedAt = Date.now()
     return { checkedAt, items: items.map(item => currentQuota(item, checkedAt)) }
   }
+}
+
+/**
+ * Deep factory encapsulating desktop quota wiring (provider metadata warmup,
+ * Antigravity CLI command resolution, API balance/meter lookup, and timeouts)
+ * so main-process composition stays decoupled from quota internals.
+ */
+export function createDesktopQuotaService(
+  settingsStore: Pick<
+    SettingsStore,
+    'getQuotaSources' | 'getLlmProviders' | 'getAgentSettings' | 'getQuotaProviderMeta' | 'getLlmProviderApiKey'
+  >,
+  adapters: Record<ToolType, AgentAdapter>
+): ProviderQuotaService {
+  settingsStore.getLlmProviders()
+  return new ProviderQuotaService(settingsStore, adapters, undefined, {
+    timeoutMs: 10_000,
+    cliTimeoutMs: 25_000,
+    readAntigravityQuota: (signal, nowMs) =>
+      readAntigravityQuota({
+        command: settingsStore.getAgentSettings().agentCommands.agy,
+        signal,
+        nowMs
+      }),
+    readApiQuota: async (providerId, signal, nowMs) => {
+      const presetId = settingsStore.getQuotaProviderMeta(providerId)?.presetId
+      if (!presetId) return null
+      const apiKey = settingsStore.getLlmProviderApiKey(providerId)
+      if (!apiKey) return { kind: 'reason', reason: 'missing_key' }
+      return readApiProviderQuota({ presetId, apiKey, signal, nowMs })
+    },
+    getProviderMeta: (providerId) => settingsStore.getQuotaProviderMeta(providerId)
+  })
 }

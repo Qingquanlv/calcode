@@ -16,6 +16,7 @@ import {
 import { computeBarGeometry } from '../utils/gantt-math'
 import { connectChatStates, useChatAttention } from '../stores/chat-state'
 import type { ProjectGroup } from '../utils/gantt-math'
+import type { TriageDockBinding } from './TriageDockHeader'
 
 type Panel = 'main' | 'review' | `tag:${string}`
 export const ALL_REVIEWS = 'all-reviews'
@@ -209,6 +210,38 @@ export function useWorkbench(
       toast
     ]
   )
+}
+
+export function useTriageDockBinding(workbench?: Workbench): TriageDockBinding | undefined {
+  return useMemo(() => {
+    if (!workbench) return undefined
+    const etrByItemId = new Map<string, string>()
+    for (const entry of workbench.agenda.attention) {
+      if (entry.item && entry.range) {
+        etrByItemId.set(entry.item.itemId, `${entry.range.minMinutes}–${entry.range.maxMinutes}m`)
+      }
+    }
+    const slot = workbench.agenda.windows[0]
+    const filterTagName = workbench.triageTagId
+      ? workbench.snapshot.tags.find((tag) => tag.id === workbench.triageTagId)?.name ?? null
+      : null
+    return {
+      collapsed: !workbench.triageExpanded,
+      onCollapsedChange: (collapsed) => workbench.setTriageExpanded(!collapsed),
+      filterTagId: workbench.triageTagId,
+      filterTagName,
+      onClearTagFilter: () => workbench.setTriageTagId(null),
+      focusItemKey: workbench.selected?.key ?? null,
+      onSelectItem: (item) => workbench.setEntryId(item.eventId ?? item.rowId ?? item.itemId),
+      reviewWindowLabel: slot ? clockTime(slot.startAt) : null,
+      etrByItemId,
+      onOpenTagChat: (tagId) => workbench.open(`tag:${tagId}`),
+      onResolved: (item, action, receipt) => {
+        const resolvedKey = item.eventId ?? item.rowId ?? item.itemId
+        workbench.advanceAfterReceipt(resolvedKey, action, receipt)
+      }
+    }
+  }, [workbench])
 }
 
 export function groupAttention(group: ProjectGroup, work: Workbench) {

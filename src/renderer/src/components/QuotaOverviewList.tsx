@@ -14,11 +14,57 @@ import { ProviderBrandIcon } from './ProviderBrandIcon'
 
 export type QuotaVariant = 'desktop' | 'mobile'
 
-function pctToneStyle(pct: number, variant: QuotaVariant): CSSProperties | undefined {
-  if (variant !== 'mobile') return undefined
-  return {
-    color: pct >= 100 ? 'var(--m-danger, #DC2626)' : pct >= 80 ? 'var(--m-warn, #D97706)' : 'var(--m-text-primary)'
-  }
+const THEME_VARS: Record<QuotaVariant, CSSProperties> = {
+  desktop: {
+    '--q-bg': '#FFFFFF',
+    '--q-card': '#FFFFFF',
+    '--q-expanded': 'rgba(248, 250, 252, 0.72)',
+    '--q-border': '#F1F5F9',
+    '--q-card-border': 'rgba(226, 232, 240, 0.75)',
+    '--q-icon-bg': 'rgba(241, 245, 249, 0.9)',
+    '--q-text': '#0F172A',
+    '--q-secondary': '#475569',
+    '--q-muted': '#94A3B8',
+    '--q-warn': '#B45309',
+    '--q-warn-bg': '#FFFBEB',
+    '--q-danger': '#B91C1C',
+    '--q-ok': '#047857',
+    '--q-bar-track': 'rgba(226, 232, 240, 0.9)',
+    '--q-bar-idle': '#94A3B8',
+    '--q-bar-warn': '#F59E0B',
+    '--q-bar-danger': '#EF4444'
+  } as CSSProperties,
+  mobile: {
+    '--q-bg': 'transparent',
+    '--q-card': 'var(--m-surface)',
+    '--q-expanded': 'var(--m-surface-variant)',
+    '--q-border': 'var(--m-border)',
+    '--q-card-border': 'var(--m-border)',
+    '--q-icon-bg': 'var(--m-surface-variant)',
+    '--q-text': 'var(--m-text-primary)',
+    '--q-secondary': 'var(--m-text-secondary)',
+    '--q-muted': 'var(--m-text-muted)',
+    '--q-warn': 'var(--m-warn, #D97706)',
+    '--q-warn-bg': 'var(--m-warn-container)',
+    '--q-danger': 'var(--m-danger, #DC2626)',
+    '--q-ok': 'var(--m-success, #059669)',
+    '--q-bar-track': 'var(--m-surface-variant, rgba(148,163,184,0.25))',
+    '--q-bar-idle': 'var(--m-text-muted, #94A3B8)',
+    '--q-bar-warn': 'var(--m-warn, #F59E0B)',
+    '--q-bar-danger': 'var(--m-danger, #EF4444)'
+  } as CSSProperties
+}
+
+function pctColor(pct: number): string {
+  if (pct >= 100) return 'var(--q-danger)'
+  if (pct >= 80) return 'var(--q-warn)'
+  return 'var(--q-text)'
+}
+
+function barColor(pct: number): string {
+  if (pct >= 100) return 'var(--q-bar-danger)'
+  if (pct >= 80) return 'var(--q-bar-warn)'
+  return 'var(--q-bar-idle)'
 }
 
 export function pctToneClass(pct: number): string {
@@ -27,85 +73,54 @@ export function pctToneClass(pct: number): string {
   return 'text-slate-900 font-medium'
 }
 
-export function QuotaMiniBar({
-  pct,
-  label,
-  variant = 'desktop'
-}: {
-  pct: number
-  label?: string
-  variant?: QuotaVariant
-}) {
+export function QuotaMiniBar({ pct, label }: { pct: number; label?: string }) {
   const clamped = Math.min(100, Math.max(0, pct))
-  const fillClass = pct >= 100 ? 'bg-red-500' : pct >= 80 ? 'bg-amber-500' : 'bg-slate-400'
-  const mobileTrack = variant === 'mobile' ? { backgroundColor: 'var(--m-surface-variant, rgba(148,163,184,0.25))' } : undefined
-  const mobileFill =
-    variant === 'mobile'
-      ? {
-          width: `${clamped > 0 ? Math.max(10, clamped) : 0}%`,
-          backgroundColor:
-            pct >= 100 ? 'var(--m-danger, #EF4444)' : pct >= 80 ? 'var(--m-warn, #F59E0B)' : 'var(--m-text-muted, #94A3B8)'
-        }
-      : { width: `${clamped > 0 ? Math.max(10, clamped) : 0}%` }
-
   return (
     <span
-      className={`relative inline-flex h-1.5 w-10 shrink-0 overflow-hidden rounded-full ${variant === 'desktop' ? 'bg-slate-200/90' : ''}`}
-      style={mobileTrack}
+      className="relative inline-flex h-1.5 w-10 shrink-0 overflow-hidden rounded-full"
+      style={{ backgroundColor: 'var(--q-bar-track, rgba(226,232,240,0.9))' }}
     >
       <progress className="sr-only" value={clamped} max={100} aria-label={label ?? t('使用量')} />
       <span
-        className={`h-full rounded-full transition-[width] duration-300 ${variant === 'desktop' ? fillClass : ''}`}
-        style={mobileFill}
+        className="h-full rounded-full transition-[width] duration-300"
+        style={{
+          width: `${clamped > 0 ? Math.max(10, clamped) : 0}%`,
+          backgroundColor: barColor(pct)
+        }}
       />
     </span>
   )
 }
 
-function DetailMeter({
-  label,
-  value,
-  now,
-  variant
-}: {
-  label: string
-  value: QuotaWindow | null
-  now: number
-  variant: QuotaVariant
-}) {
+function DetailMeter({ label, value, now }: { label: string; value: QuotaWindow | null; now: number }) {
   const pct = value?.usedPct ?? 0
   const reset = value?.resetAt
-  const mobile = variant === 'mobile'
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between gap-2 text-xs">
-        <span className={mobile ? undefined : 'text-slate-500'} style={mobile ? { color: 'var(--m-text-secondary)' } : undefined}>
-          {label}
-        </span>
+        <span style={{ color: 'var(--q-secondary)' }}>{label}</span>
         {value ? (
           <span className="flex items-center gap-1.5 tabular-nums">
-            <span className={mobile ? 'font-medium' : pctToneClass(pct)} style={pctToneStyle(pct, variant)}>
+            <span className="font-medium" style={{ color: pctColor(pct) }}>
               {pct >= 80 && <AlertTriangle className="mr-0.5 inline size-3" />}
               {t('已用 {0}%', Math.floor(pct * 10) / 10)}
               {pct >= 100 && ` ${t('已用尽')}`}
             </span>
             {reset != null && (
-              <span className={mobile ? undefined : 'text-slate-400'} style={mobile ? { color: 'var(--m-text-muted)' } : undefined}>
+              <span style={{ color: 'var(--q-muted)' }}>
                 · {t('距重置还有 {0}', formatQuotaRemaining(reset - now))}
               </span>
             )}
           </span>
         ) : (
-          <span className={mobile ? undefined : 'text-slate-400'} style={mobile ? { color: 'var(--m-text-muted)' } : undefined}>
-            —
-          </span>
+          <span style={{ color: 'var(--q-muted)' }}>—</span>
         )}
       </div>
       {value && (
         <>
           <progress className="block h-1.5 w-full accent-blue-600" value={pct} max={100} aria-label={label} />
           {reset != null && (
-            <p className={mobile ? 'text-[11px]' : 'text-[11px] text-slate-400'} style={mobile ? { color: 'var(--m-text-muted)' } : undefined}>
+            <p className="text-[11px]" style={{ color: 'var(--q-muted)' }}>
               {t('重置于 {0}', new Date(reset).toLocaleString(getLocale()))}
             </p>
           )}
@@ -115,39 +130,23 @@ function DetailMeter({
   )
 }
 
-function QuotaItemDetails({
-  item,
-  now,
-  checkedAt,
-  variant
-}: {
-  item: QuotaItem
-  now: number
-  checkedAt: number
-  variant: QuotaVariant
-}) {
+function QuotaItemDetails({ item, now, checkedAt }: { item: QuotaItem; now: number; checkedAt: number }) {
   const local = item.localUsage
   const hasGroups = Boolean(item.groups?.length)
   const hasWindows = !hasGroups && (item.window5h != null || item.windowWeek != null)
   const hasBalance = Boolean(item.prepaidBalance)
   const isLocalOnly = !hasGroups && !hasWindows && !hasBalance && local != null
-  const mobile = variant === 'mobile'
-
-  const cardClass = mobile
-    ? 'space-y-1.5 rounded-xl p-2.5'
-    : 'space-y-1.5 rounded-lg border border-slate-200/70 bg-white p-2.5'
-  const cardStyle: CSSProperties | undefined = mobile
-    ? { backgroundColor: 'var(--m-surface)', border: '1px solid var(--m-border)' }
-    : undefined
-  const mutedStyle: CSSProperties | undefined = mobile ? { color: 'var(--m-text-muted)' } : undefined
-  const primaryStyle: CSSProperties | undefined = mobile ? { color: 'var(--m-text-primary)' } : undefined
+  const cardStyle: CSSProperties = {
+    backgroundColor: 'var(--q-card)',
+    border: '1px solid var(--q-card-border)'
+  }
 
   return (
-    <div className={`space-y-2.5 text-xs ${mobile ? '' : 'text-slate-600'}`} style={mobile ? { color: 'var(--m-text-secondary)' } : undefined}>
+    <div className="space-y-2.5 text-xs" style={{ color: 'var(--q-secondary)' }}>
       {item.unavailableReason && !isLocalOnly && (
         <p
-          className={mobile ? 'rounded-xl px-2.5 py-1.5 text-[11px]' : 'rounded bg-amber-50 px-2 py-1 text-amber-700'}
-          style={mobile ? { backgroundColor: 'var(--m-warn-container)', color: 'var(--m-warn)' } : undefined}
+          className="rounded-lg px-2.5 py-1.5 text-[11px]"
+          style={{ backgroundColor: 'var(--q-warn-bg)', color: 'var(--q-warn)' }}
         >
           {quotaReasonLabel(item.unavailableReason)}
         </p>
@@ -155,55 +154,44 @@ function QuotaItemDetails({
 
       {hasGroups && (
         <div className="space-y-2">
-          {item.groups!.map(group => (
-            <div key={group.id} className={cardClass} style={cardStyle}>
-              <div className={mobile ? 'font-medium' : 'font-medium text-slate-800'} style={primaryStyle}>
-                {group.label}
-              </div>
-              {group.window5h && <DetailMeter label="5h" value={group.window5h} now={now} variant={variant} />}
-              {group.windowWeek && <DetailMeter label={t('周')} value={group.windowWeek} now={now} variant={variant} />}
+          {item.groups!.map((group) => (
+            <div key={group.id} className="space-y-1.5 rounded-lg p-2.5" style={cardStyle}>
+              <div className="font-medium" style={{ color: 'var(--q-text)' }}>{group.label}</div>
+              {group.window5h && <DetailMeter label="5h" value={group.window5h} now={now} />}
+              {group.windowWeek && <DetailMeter label={t('周')} value={group.windowWeek} now={now} />}
             </div>
           ))}
         </div>
       )}
 
       {hasWindows && (
-        <div className={cardClass} style={cardStyle}>
-          {item.window5h && <DetailMeter label="5h" value={item.window5h} now={now} variant={variant} />}
-          {item.windowWeek && <DetailMeter label={t('周')} value={item.windowWeek} now={now} variant={variant} />}
+        <div className="space-y-2 rounded-lg p-2.5" style={cardStyle}>
+          {item.window5h && <DetailMeter label="5h" value={item.window5h} now={now} />}
+          {item.windowWeek && <DetailMeter label={t('周')} value={item.windowWeek} now={now} />}
         </div>
       )}
 
       {hasBalance && item.prepaidBalance && (
-        <div className={cardClass} style={cardStyle}>
+        <div className="space-y-1.5 rounded-lg p-2.5" style={cardStyle}>
           <div className="flex items-center justify-between">
-            <span className={mobile ? 'font-medium' : 'font-medium text-slate-700'} style={primaryStyle}>
-              {t('账户余额')}
-            </span>
+            <span className="font-medium" style={{ color: 'var(--q-text)' }}>{t('账户余额')}</span>
             <span
-              className={mobile ? 'font-medium' : item.prepaidBalance.available ? 'text-emerald-700' : 'text-red-700'}
-              style={
-                mobile
-                  ? { color: item.prepaidBalance.available ? 'var(--m-success, #059669)' : 'var(--m-danger, #DC2626)' }
-                  : undefined
-              }
+              className="font-medium"
+              style={{ color: item.prepaidBalance.available ? 'var(--q-ok)' : 'var(--q-danger)' }}
             >
               {item.prepaidBalance.available ? t('余额可用') : t('余额不足')}
             </span>
           </div>
-          {item.prepaidBalance.entries.map(entry => (
-            <div
-              key={entry.currency}
-              className={`space-y-0.5 pt-1 first:border-t-0 first:pt-0 ${mobile ? '' : 'border-t border-slate-100'}`}
-            >
-              <div className={`text-sm font-semibold tabular-nums ${mobile ? '' : 'text-slate-900'}`} style={primaryStyle}>
+          {item.prepaidBalance.entries.map((entry) => (
+            <div key={entry.currency} className="space-y-0.5 pt-1">
+              <div className="text-sm font-semibold tabular-nums" style={{ color: 'var(--q-text)' }}>
                 {formatQuotaBalance(entry)}
               </div>
-              <div className={`flex items-center justify-between text-[11px] tabular-nums ${mobile ? '' : 'text-slate-500'}`} style={mutedStyle}>
+              <div className="flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--q-muted)' }}>
                 <span>{t('充值余额')}</span>
                 <span>{formatQuotaBalance({ ...entry, total: entry.toppedUp })}</span>
               </div>
-              <div className={`flex items-center justify-between text-[11px] tabular-nums ${mobile ? '' : 'text-slate-500'}`} style={mutedStyle}>
+              <div className="flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--q-muted)' }}>
                 <span>{t('赠送余额')}</span>
                 <span>{formatQuotaBalance({ ...entry, total: entry.granted })}</span>
               </div>
@@ -213,37 +201,35 @@ function QuotaItemDetails({
       )}
 
       {isLocalOnly && (
-        <p className={`text-[11px] ${mobile ? '' : 'text-slate-500'}`} style={mutedStyle}>
+        <p className="text-[11px]" style={{ color: 'var(--q-muted)' }}>
           {t('仅统计本机 Token 用量（该来源暂未开放账户配额接口）')}
         </p>
       )}
 
       {local && (
-        <div className={cardClass} style={cardStyle}>
+        <div className="space-y-1 rounded-lg p-2.5" style={cardStyle}>
           <div className="flex items-center justify-between">
-            <span className={mobile ? undefined : 'text-slate-500'} style={mutedStyle}>{t('本机近 5 小时用量')}</span>
-            <span className={`font-medium tabular-nums ${mobile ? '' : 'text-slate-800'}`} style={primaryStyle}>
+            <span style={{ color: 'var(--q-muted)' }}>{t('本机近 5 小时用量')}</span>
+            <span className="font-medium tabular-nums" style={{ color: 'var(--q-text)' }}>
               {local.tokens5h != null ? `${local.tokens5h.toLocaleString(getLocale())} tokens` : '—'}
             </span>
           </div>
           <div className="flex items-center justify-between">
-            <span className={mobile ? undefined : 'text-slate-500'} style={mutedStyle}>{t('本机近 7 天用量')}</span>
-            <span className={`font-medium tabular-nums ${mobile ? '' : 'text-slate-800'}`} style={primaryStyle}>
+            <span style={{ color: 'var(--q-muted)' }}>{t('本机近 7 天用量')}</span>
+            <span className="font-medium tabular-nums" style={{ color: 'var(--q-text)' }}>
               {local.tokens7d != null ? `${local.tokens7d.toLocaleString(getLocale())} tokens` : '—'}
             </span>
           </div>
-          <p className={`text-[11px] ${mobile ? '' : 'text-slate-400'}`} style={mutedStyle}>
+          <p className="text-[11px]" style={{ color: 'var(--q-muted)' }}>
             {t('按 5 分钟汇总，不代表账户配额')}
           </p>
           {local.partial && (
-            <p className={`text-[11px] ${mobile ? '' : 'text-amber-700'}`} style={mobile ? { color: 'var(--m-warn)' } : undefined}>
-              {t('本机用量不完整')}
-            </p>
+            <p className="text-[11px]" style={{ color: 'var(--q-warn)' }}>{t('本机用量不完整')}</p>
           )}
         </div>
       )}
 
-      <p className={`text-[11px] ${mobile ? '' : 'text-slate-400'}`} style={mutedStyle}>
+      <p className="text-[11px]" style={{ color: 'var(--q-muted)' }}>
         {item.observedAt != null
           ? t('本机最近记录：{0}', new Date(item.observedAt).toLocaleString(getLocale()))
           : t('检查时间：{0}', new Date(checkedAt).toLocaleString(getLocale()))}
@@ -265,14 +251,11 @@ export function QuotaOverviewList({
 }) {
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const compact = new Intl.NumberFormat(getLocale(), { notation: 'compact', maximumFractionDigits: 1 })
-  const mobile = variant === 'mobile'
+  const theme = THEME_VARS[variant]
 
   if (rows.length === 0) {
     return (
-      <div
-        className={`px-4 py-6 text-center text-xs ${mobile ? '' : 'text-slate-400'}`}
-        style={mobile ? { color: 'var(--m-text-muted)' } : undefined}
-      >
+      <div className="px-4 py-6 text-center text-xs" style={{ ...theme, color: 'var(--q-muted)' }}>
         {t('未启用智能体或 API')}
       </div>
     )
@@ -280,10 +263,10 @@ export function QuotaOverviewList({
 
   return (
     <div
-      className={mobile ? 'divide-y' : 'divide-y divide-slate-100 overflow-y-auto'}
-      style={mobile ? { borderColor: 'var(--m-border)' } : undefined}
+      className={variant === 'desktop' ? 'overflow-y-auto' : undefined}
+      style={theme}
     >
-      {rows.map(({ item, name, preset }) => {
+      {rows.map(({ item, name, preset }, idx) => {
         const expanded = expandedId === item.id
         const summary = primaryQuotaSummary(item)
         const primaryBalance = item.prepaidBalance?.entries[0] ?? null
@@ -292,34 +275,25 @@ export function QuotaOverviewList({
         return (
           <div
             key={item.id}
-            className={mobile ? undefined : 'bg-white'}
-            style={mobile ? { borderColor: 'var(--m-border)' } : undefined}
+            style={{
+              backgroundColor: 'var(--q-bg)',
+              borderTop: idx > 0 ? '1px solid var(--q-border)' : undefined
+            }}
           >
             <button
               type="button"
               aria-expanded={expanded}
-              onClick={() => setExpandedId(prev => (prev === item.id ? null : item.id))}
-              className={
-                mobile
-                  ? 'flex w-full items-center justify-between gap-2.5 px-3.5 py-3 text-left touch-manipulation'
-                  : 'flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition-colors hover:bg-slate-50/90'
-              }
+              onClick={() => setExpandedId((prev) => (prev === item.id ? null : item.id))}
+              className="flex w-full items-center justify-between gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-black/[0.03] touch-manipulation"
             >
               <div className="flex min-w-0 items-center gap-2.5">
                 <span
-                  className={
-                    mobile
-                      ? 'flex size-7 shrink-0 items-center justify-center rounded-full'
-                      : 'flex size-6 shrink-0 items-center justify-center rounded-full bg-slate-100/90'
-                  }
-                  style={mobile ? { backgroundColor: 'var(--m-surface-variant)' } : undefined}
+                  className="flex size-6 shrink-0 items-center justify-center rounded-full"
+                  style={{ backgroundColor: 'var(--q-icon-bg)' }}
                 >
                   <ProviderBrandIcon presetId={preset ?? 'custom'} />
                 </span>
-                <span
-                  className={`truncate text-[13px] font-medium ${mobile ? '' : 'text-slate-900'}`}
-                  style={mobile ? { color: 'var(--m-text-primary)' } : undefined}
-                >
+                <span className="truncate text-[13px] font-medium" style={{ color: 'var(--q-text)' }}>
                   {name}
                 </span>
               </div>
@@ -328,107 +302,65 @@ export function QuotaOverviewList({
                 {summary ? (
                   <>
                     {summary.resetAt != null && (
-                      <span
-                        className={`text-[11px] ${mobile ? '' : 'text-slate-400'}`}
-                        style={mobile ? { color: 'var(--m-text-muted)' } : undefined}
-                      >
+                      <span className="text-[11px]" style={{ color: 'var(--q-muted)' }}>
                         {formatQuotaRemaining(summary.resetAt - now)}
                       </span>
                     )}
                     {summary.groupLabel && (
-                      <span
-                        className={`text-[11px] ${mobile ? '' : 'text-slate-400'}`}
-                        style={mobile ? { color: 'var(--m-text-muted)' } : undefined}
-                      >
+                      <span className="text-[11px]" style={{ color: 'var(--q-muted)' }}>
                         {summary.groupLabel}
                       </span>
                     )}
-                    <QuotaMiniBar pct={summary.pct} label={name} variant={variant} />
-                    <span
-                      className={`w-10 text-right ${mobile ? 'font-semibold' : pctToneClass(summary.pct)}`}
-                      style={pctToneStyle(summary.pct, variant)}
-                    >
+                    <QuotaMiniBar pct={summary.pct} label={name} />
+                    <span className="w-10 text-right font-semibold" style={{ color: pctColor(summary.pct) }}>
                       {formatQuotaPct(summary.pct)}
                     </span>
                   </>
                 ) : item.prepaidBalance ? (
                   <>
+                    <span className="text-[11px]" style={{ color: 'var(--q-muted)' }}>{t('账户余额')}</span>
                     <span
-                      className={`text-[11px] ${mobile ? '' : 'text-slate-400'}`}
-                      style={mobile ? { color: 'var(--m-text-muted)' } : undefined}
-                    >
-                      {t('账户余额')}
-                    </span>
-                    <span
-                      className={
-                        mobile
-                          ? 'font-semibold'
-                          : item.prepaidBalance.available && (primaryBalance?.total ?? 0) > 0
-                            ? 'font-semibold text-slate-900'
-                            : 'font-semibold text-red-700'
-                      }
-                      style={
-                        mobile
-                          ? {
-                              color:
-                                item.prepaidBalance.available && (primaryBalance?.total ?? 0) > 0
-                                  ? 'var(--m-text-primary)'
-                                  : 'var(--m-danger, #DC2626)'
-                            }
-                          : undefined
-                      }
+                      className="font-semibold"
+                      style={{
+                        color:
+                          item.prepaidBalance.available && (primaryBalance?.total ?? 0) > 0
+                            ? 'var(--q-text)'
+                            : 'var(--q-danger)'
+                      }}
                     >
                       {primaryBalance ? formatQuotaBalance(primaryBalance) : t('余额不足')}
                     </span>
                   </>
                 ) : local?.tokens7d != null ? (
                   <>
-                    <span
-                      className={`text-[11px] ${mobile ? '' : 'text-slate-400'}`}
-                      style={mobile ? { color: 'var(--m-text-muted)' } : undefined}
-                    >
-                      {t('近 7 天本机')}
-                    </span>
-                    <span
-                      className={`font-medium ${mobile ? '' : 'text-slate-700'}`}
-                      style={mobile ? { color: 'var(--m-text-primary)' } : undefined}
-                    >
+                    <span className="text-[11px]" style={{ color: 'var(--q-muted)' }}>{t('近 7 天本机')}</span>
+                    <span className="font-medium" style={{ color: 'var(--q-text)' }}>
                       {compact.format(local.tokens7d)}
                     </span>
                   </>
                 ) : (
-                  <span
-                    className={`text-[11px] ${mobile ? '' : 'text-slate-400'}`}
-                    style={mobile ? { color: 'var(--m-text-muted)' } : undefined}
-                  >
+                  <span className="text-[11px]" style={{ color: 'var(--q-muted)' }}>
                     {item.unavailableReason ? quotaReasonLabel(item.unavailableReason) : t('暂无记录')}
                   </span>
                 )}
 
                 {expanded ? (
-                  <ChevronDown
-                    className={mobile ? 'size-4' : 'size-3.5 text-slate-400'}
-                    style={mobile ? { color: 'var(--m-text-muted)' } : undefined}
-                  />
+                  <ChevronDown className="size-3.5" style={{ color: 'var(--q-muted)' }} />
                 ) : (
-                  <ChevronRight
-                    className={mobile ? 'size-4' : 'size-3.5 text-slate-300'}
-                    style={mobile ? { color: 'var(--m-text-muted)' } : undefined}
-                  />
+                  <ChevronRight className="size-3.5" style={{ color: 'var(--q-muted)' }} />
                 )}
               </div>
             </button>
 
             {expanded && (
               <div
-                className={mobile ? 'px-3.5 pb-3.5 pt-2.5' : 'border-t border-slate-100 bg-slate-50/70 px-4 py-3'}
-                style={
-                  mobile
-                    ? { backgroundColor: 'var(--m-surface-variant)', borderTop: '1px solid var(--m-border)' }
-                    : undefined
-                }
+                className="px-4 py-3"
+                style={{
+                  backgroundColor: 'var(--q-expanded)',
+                  borderTop: '1px solid var(--q-border)'
+                }}
               >
-                <QuotaItemDetails item={item} now={now} checkedAt={checkedAt} variant={variant} />
+                <QuotaItemDetails item={item} now={now} checkedAt={checkedAt} />
               </div>
             )}
           </div>

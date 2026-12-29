@@ -328,8 +328,7 @@ describe('right session panel', () => {
     const html = renderToStaticMarkup(createElement(TriageInboxPanel as React.ComponentType<Record<string, unknown>>, {
       visible: true,
       items: [item1, item2],
-      focusItemKey: 'ev-1',
-      onSelectItem,
+      dock: { focusItemKey: 'ev-1', onSelectItem },
       onRefresh: vi.fn(),
       onOpenTaskTab: vi.fn(),
       onOpenNativeByRowId: vi.fn(),

@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ChevronRight, RefreshCw, SlidersHorizontal, X } from 'lucide-react'
 import { getLocale, t } from '../../../shared/i18n'
-import type { QuotaGroup, QuotaSnapshot, QuotaWindow } from '../../../shared/types'
+import type { QuotaGroup } from '../../../shared/types'
+import { useQuotaSnapshot } from '../hooks/useQuotaSnapshot'
 import { useSettingsStore } from '../stores/settings-store'
 import {
   buildMergedQuotaRows,
@@ -44,78 +45,18 @@ function GroupPill({ group }: { group: QuotaGroup }) {
   )
 }
 
-function useQuota() {
-  const revision = useSettingsStore(s => s.settingsRevision)
-  const loaded = useSettingsStore(s => !!s.settings)
-  const [snapshot, setSnapshot] = useState<QuotaSnapshot>()
-  const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
-  const [now, setNow] = useState(Date.now)
-  const sequence = useRef(0)
-
-  const refresh = useCallback(async (force: boolean) => {
-    const id = ++sequence.current
-    setBusy(true)
-    try {
-      const next = await (force ? window.api.refreshQuota() : window.api.getQuotaSnapshot())
-      if (id !== sequence.current) return
-      setSnapshot(next)
-      setFailed(false)
-    } catch {
-      if (id === sequence.current) setFailed(true)
-    } finally {
-      if (id === sequence.current) {
-        setNow(Date.now())
-        setBusy(false)
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    setSnapshot(undefined)
-    const resume = () => { if (!document.hidden) void refresh(true) }
-    if (!document.hidden) void refresh(revision > 0)
-    document.addEventListener('visibilitychange', resume)
-    window.addEventListener('focus', resume)
-    return () => {
-      ++sequence.current
-      document.removeEventListener('visibilitychange', resume)
-      window.removeEventListener('focus', resume)
-    }
-  }, [revision, loaded, refresh])
-
-  useEffect(() => {
-    let previous = Date.now()
-    let next = (snapshot?.checkedAt ?? previous) + 60_000
-    const tick = setInterval(() => {
-      if (document.hidden) return
-      const time = Date.now()
-      setNow(time)
-      const crossed = snapshot?.items.some(item => {
-        const windows: (QuotaWindow | null)[] = [
-          item.window5h,
-          item.windowWeek,
-          ...(item.groups ?? []).flatMap(g => [g.window5h, g.windowWeek])
-        ]
-        return windows.some(w => w?.resetAt != null && w.resetAt > previous && w.resetAt <= time)
-      })
-      const wake = time - previous > 5000
-      previous = time
-      if (crossed || wake || time >= next) {
-        next = time + 60_000
-        void refresh(!!crossed || wake)
-      }
-    }, 1000)
-    return () => clearInterval(tick)
-  }, [snapshot, refresh])
-
-  return { snapshot, busy, failed, now, refresh }
-}
-
 export function QuotaBar() {
-  const { snapshot, busy, failed, now, refresh } = useQuota()
-  const providers = useSettingsStore(s => s.settings?.llmProviders)
-  const openSettings = useSettingsStore(s => s.openSettings)
+  const revision = useSettingsStore((s) => s.settingsRevision)
+  const loaded = useSettingsStore((s) => !!s.settings)
+  const providers = useSettingsStore((s) => s.settings?.llmProviders)
+  const openSettings = useSettingsStore((s) => s.openSettings)
+  const { snapshot, busy, failed, now, refresh } = useQuotaSnapshot({
+    enabled: true,
+    resetKey: `${revision}:${loaded}`,
+    forceOnReset: revision > 0,
+    liveCountdown: true,
+    refreshOnFocus: true
+  })
   const [open, setOpen] = useState(false)
   const [density, setDensity] = useState<QuotaBarDensity>(loadDensity)
   const trigger = useRef<HTMLButtonElement | null>(null)

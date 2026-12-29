@@ -176,54 +176,52 @@ export async function executeChiefOfStaffTool(
   return { ok: false, result: { error: `Unknown chief-of-staff tool: ${name}` } }
 }
 
-function executeDelegateTagGoal(
-  args: Record<string, unknown>,
-  ctx: ToolExecutionContext
-): { ok: boolean; result: unknown } {
-  const tagName = typeof args.tagName === 'string' ? args.tagName.trim().slice(0, 80) : ''
-  const goal = typeof args.goal === 'string' ? args.goal.trim().slice(0, 2000) : ''
-  const criteria = typeof args.criteria === 'string' ? args.criteria.trim().slice(0, 2000) : ''
-  if (!tagName) return { ok: false, result: { error: t('目标标签名称不能为空') } }
-  if (!goal) return { ok: false, result: { error: t('目标描述不能为空') } }
-  if (!Array.isArray(args.steps) || args.steps.length === 0) {
-    return { ok: false, result: { error: t('请提供至少 1 个拆解步骤') } }
-  }
-  if (args.steps.length > MAX_DELEGATED_STEPS) {
-    return { ok: false, result: { error: t('单次拆解步骤不能超过 {0} 项', MAX_DELEGATED_STEPS) } }
-  }
+interface ParsedDelegatedStep {
+  title: string
+  criteria: string
+  agentTool: AgentLauncherTool
+  durationMin: number
+  priority: TaskPriority
+  gate: 'auto' | 'human'
+  after: number[]
+  startAt: number
+  endAt: number
+}
 
-  const handoffMode: TagHandoffMode = args.handoffMode === 'step_review' ? 'step_review' : 'managed'
-  const autoLaunch = args.autoLaunch !== false
+function resolveDelegationProject(args: Record<string, unknown>, ctx: ToolExecutionContext) {
   // Models occasionally pass the human project name (e.g. "calcode") in `projectId` before listing projects.
-  const normalizedProjectArgs: Record<string, unknown> = { ...args }
+  const normalized: Record<string, unknown> = { ...args }
   if (typeof args.projectId === 'string' && args.projectId.trim() && !ctx.cache.getProjectById(args.projectId.trim())) {
     const byName = ctx.cache
       .listProjects()
       .filter((p) => p.name.toLowerCase() === args.projectId!.toString().trim().toLowerCase())
-    if (byName.length === 1) {
-      normalizedProjectArgs.projectId = byName[0].id
-    }
+    if (byName.length === 1) normalized.projectId = byName[0].id
   }
-  const resolvedProjectId = resolveChatProject(ctx.cache, normalizedProjectArgs, true)
-  const project = resolvedProjectId ? ctx.cache.getProjectById(resolvedProjectId) : null
-  const fallbackAgent = resolveDefaultLauncherAgent(ctx)
+  const projectId = resolveChatProject(ctx.cache, normalized, true)
+  return projectId ? ctx.cache.getProjectById(projectId) : null
+}
 
-  const parsedSteps: Array<{
-    title: string
-    criteria: string
-    agentTool: AgentLauncherTool
-    durationMin: number
-    priority: TaskPriority
-    gate: 'auto' | 'human'
-    after: number[]
-  }> = []
+function parseDelegatedSteps(
+  rawSteps: unknown,
+  handoffMode: TagHandoffMode,
+  fallbackAgent: AgentLauncherTool,
+  nowMs: number
+): { ok: true; steps: ParsedDelegatedStep[] } | { ok: false; error: string } {
+  if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
+    return { ok: false, error: t('请提供至少 1 个拆解步骤') }
+  }
+  if (rawSteps.length > MAX_DELEGATED_STEPS) {
+    return { ok: false, error: t('单次拆解步骤不能超过 {0} 项', MAX_DELEGATED_STEPS) }
+  }
 
-  for (let idx = 0; idx < args.steps.length; idx++) {
-    const raw = args.steps[idx] as Record<string, unknown> | null | undefined
+  const steps: ParsedDelegatedStep[] = []
+  const baseStart = nowMs + 60_000
+  for (let idx = 0; idx < rawSteps.length; idx++) {
+    const raw = rawSteps[idx] as Record<string, unknown> | null | undefined
     const title = typeof raw?.title === 'string' ? raw.title.trim().slice(0, 160) : ''
-    const stepCriteria = typeof raw?.criteria === 'string' ? raw.criteria.trim().slice(0, 2000) : ''
-    if (!title || !stepCriteria) {
-      return { ok: false, result: { error: t('请检查拆解任务的标题、验收标准、未来时段和前置依赖') } }
+    const criteria = typeof raw?.criteria === 'string' ? raw.criteria.trim().slice(0, 2000) : ''
+    if (!title || !criteria) {
+      return { ok: false, error: t('请检查拆解任务的标题、验收标准、未来时段和前置依赖') }
     }
     const rawAfter = Array.isArray(raw?.after) ? raw.after : []
     const after = [
@@ -234,42 +232,141 @@ function executeDelegateTagGoal(
       )
     ]
     if (after.some((n) => n <= 0 || n > idx)) {
-      return { ok: false, result: { error: t('拆解步骤的前置编号无效，只能依赖前面的步骤') } }
+      return { ok: false, error: t('拆解步骤的前置编号无效，只能依赖前面的步骤') }
     }
     const durationMin =
       typeof raw?.durationMin === 'number' && Number.isFinite(raw.durationMin)
         ? Math.min(240, Math.max(15, Math.round(raw.durationMin)))
         : 45
-    const priority: TaskPriority = isTaskPriority(raw?.priority) ? raw.priority : 'P1'
-    const resolvedAgent = resolveChatAgent(raw?.agentTool) ?? fallbackAgent
     const defaultGate: 'auto' | 'human' =
-      handoffMode === 'step_review' ? 'human' : idx === args.steps.length - 1 ? 'human' : 'auto'
+      handoffMode === 'step_review' ? 'human' : idx === rawSteps.length - 1 ? 'human' : 'auto'
     const gate: 'auto' | 'human' =
       handoffMode === 'step_review'
         ? 'human'
         : raw?.gate === 'auto' || raw?.gate === 'human'
           ? raw.gate
           : defaultGate
-    parsedSteps.push({
+    const startAt =
+      after.length > 0 ? Math.max(...after.map((n) => steps[n - 1].endAt)) + 5 * 60_000 : baseStart
+    steps.push({
       title,
-      criteria: stepCriteria,
-      agentTool: resolvedAgent,
+      criteria,
+      agentTool: resolveChatAgent(raw?.agentTool) ?? fallbackAgent,
       durationMin,
-      priority,
+      priority: isTaskPriority(raw?.priority) ? raw.priority : 'P1',
       gate,
-      after
+      after,
+      startAt,
+      endAt: startAt + durationMin * 60_000
     })
   }
 
-  const dag = detectDependencyCycle(parsedSteps)
-  if (dag.hasCycle) {
-    return { ok: false, result: { error: t('拆解步骤存在循环依赖，请重新调整') } }
-  }
+  const dag = detectDependencyCycle(steps)
+  if (dag.hasCycle) return { ok: false, error: t('拆解步骤存在循环依赖，请重新调整') }
   if (dag.maxDepth > MAX_DELEGATED_DAG_DEPTH) {
-    return { ok: false, result: { error: t('拆解依赖层级不能超过 {0} 层', MAX_DELEGATED_DAG_DEPTH) } }
+    return { ok: false, error: t('拆解依赖层级不能超过 {0} 层', MAX_DELEGATED_DAG_DEPTH) }
   }
+  return { ok: true, steps }
+}
 
-  // Create or reuse Tag (preserving existing ID if same name + project already exists) and persist goal/criteria
+function launchDelegatedTasks(
+  ctx: ToolExecutionContext,
+  tag: { id: string; name: string },
+  project: { id: string; name: string } | null,
+  steps: ParsedDelegatedStep[],
+  handoffMode: TagHandoffMode
+) {
+  const workTasks = ctx.workTaskService ?? new WorkTaskService({ cache: ctx.cache, now: () => ctx.nowMs })
+  const calendarName =
+    ctx.settingsStore.getDefaultWriteCalendar() ||
+    ctx.cache.getLocalCalendarCache().defaultCalendarName ||
+    'Work'
+  const baseBranch = project
+    ? ctx.cache.listGithubBindings().find((b) => b.projectId === project.id)?.defaultBranch ?? 'main'
+    : null
+
+  const eventIds: string[] = []
+  const summaries = steps.map((step, i) => {
+    const dependsOn = step.after.map((n) => eventIds[n - 1]).filter((id): id is string => Boolean(id))
+    const gateTag =
+      step.gate === 'human' ? `[${t('关键节点·需人工确认')}]` : `[${t('托管串联·主会话自动放行')}]`
+    const launchMode: 'immediate' | 'scheduled' = dependsOn.length === 0 ? 'immediate' : 'scheduled'
+    const { event } = workTasks.createScheduledTask({
+      title: step.title,
+      startAt: step.startAt,
+      endAt: step.endAt,
+      description: `${gateTag}\n${step.criteria}`,
+      calendarName,
+      projectId: project?.id ?? null,
+      tagId: tag.id,
+      priority: step.priority,
+      agentTool: step.agentTool,
+      dependsOnEventIds: dependsOn,
+      autoCreateSession: true,
+      launchMode,
+      createWorktree: Boolean(project),
+      baseBranch,
+      deliveryMode: 'local_only'
+    })
+    eventIds.push(event.eventId)
+    ctx.createdCalendarEventIds?.push(event.eventId)
+    ctx.calendarActions.push({
+      kind: 'create',
+      summary: t('新增「{0}」({1})', event.title, formatShortRange(event.startAt, event.endAt, false)),
+      eventId: event.eventId,
+      projectName: project?.name ?? null,
+      title: event.title,
+      startAt: event.startAt,
+      endAt: event.endAt,
+      ok: true
+    })
+    ctx.undoEntries.push({ kind: 'delete_created', eventId: event.eventId })
+    return { step: i + 1, eventId: event.eventId, title: event.title, agentTool: step.agentTool, gate: step.gate, launchMode, dependsOn }
+  })
+
+  ctx.cache.updateTagGoalState(tag.id, { orchestrationState: 'active' })
+  ctx.cache.saveTaskChatMessage({
+    id: `delegate-${randomUUID()}`,
+    role: 'assistant',
+    content: t(
+      '[幕僚长立项] 目标「{0}」已拆解为 {1} 步（{2}），入口任务已立即入队启动。',
+      tag.name,
+      summaries.length,
+      handoffMode === 'managed' ? t('托管串联') : t('逐项人工确认')
+    ),
+    threadId: `tag:${tag.id}`,
+    createdAt: ctx.nowMs
+  })
+  notifyAutomationSaved(ctx)
+  ctx.calendarSessionScheduler?.requestTick(150)
+
+  return {
+    mode: 'launched' as const,
+    tagId: tag.id,
+    tagName: tag.name,
+    projectId: project?.id ?? null,
+    projectName: project?.name ?? null,
+    handoffMode,
+    eventIds,
+    steps: summaries
+  }
+}
+
+function executeDelegateTagGoal(
+  args: Record<string, unknown>,
+  ctx: ToolExecutionContext
+): { ok: boolean; result: unknown } {
+  const tagName = typeof args.tagName === 'string' ? args.tagName.trim().slice(0, 80) : ''
+  const goal = typeof args.goal === 'string' ? args.goal.trim().slice(0, 2000) : ''
+  const criteria = typeof args.criteria === 'string' ? args.criteria.trim().slice(0, 2000) : ''
+  if (!tagName) return { ok: false, result: { error: t('目标标签名称不能为空') } }
+  if (!goal) return { ok: false, result: { error: t('目标描述不能为空') } }
+
+  const handoffMode: TagHandoffMode = args.handoffMode === 'step_review' ? 'step_review' : 'managed'
+  const parsed = parseDelegatedSteps(args.steps, handoffMode, resolveDefaultLauncherAgent(ctx), ctx.nowMs)
+  if (!parsed.ok) return { ok: false, result: { error: parsed.error } }
+
+  const project = resolveDelegationProject(args, ctx)
   const existingTag = ctx.cache
     .listTags()
     .find(
@@ -286,35 +383,18 @@ function executeDelegateTagGoal(
     acceptanceCriteria: criteria || null,
     handoffMode
   })
-  saveProfile(ctx.cache, `tag:${tag.id}`, {
-    context: goal,
-    ...(criteria ? { criteria } : {})
-  })
+  saveProfile(ctx.cache, `tag:${tag.id}`, { context: goal, ...(criteria ? { criteria } : {}) })
 
-  // Compute non-overlapping dependency-ordered time slots starting 1 minute from now
-  const stepStarts: number[] = []
-  const stepEnds: number[] = []
-  const baseStart = ctx.nowMs + 60_000
-  for (let i = 0; i < parsedSteps.length; i++) {
-    const step = parsedSteps[i]
-    const earliestFromDeps =
-      step.after.length > 0
-        ? Math.max(...step.after.map((n) => stepEnds[n - 1])) + 5 * 60_000
-        : baseStart
-    stepStarts.push(earliestFromDeps)
-    stepEnds.push(earliestFromDeps + step.durationMin * 60_000)
-  }
-
-  if (!autoLaunch) {
+  if (args.autoLaunch === false) {
     const rev = proposePlanRevision(ctx.cache, {
       tagId: tag.id,
       now: ctx.nowMs,
       summary: goal,
-      steps: parsedSteps.map((s, idx) => ({
+      steps: parsed.steps.map((s) => ({
         title: s.title,
         criteria: s.criteria,
-        startAt: formatLocalIso(stepStarts[idx]),
-        endAt: formatLocalIso(stepEnds[idx]),
+        startAt: formatLocalIso(s.startAt),
+        endAt: formatLocalIso(s.endAt),
         agentTool: s.agentTool,
         gate: s.gate,
         after: s.after
@@ -336,109 +416,7 @@ function executeDelegateTagGoal(
     }
   }
 
-  const workTasks = ctx.workTaskService ?? new WorkTaskService({ cache: ctx.cache, now: () => ctx.nowMs })
-  const calendarName =
-    ctx.settingsStore.getDefaultWriteCalendar() ||
-    ctx.cache.getLocalCalendarCache().defaultCalendarName ||
-    'Work'
-  const createdEventIds: string[] = []
-  const createdSummaries: Array<{
-    step: number
-    eventId: string
-    title: string
-    agentTool: AgentLauncherTool
-    gate: 'auto' | 'human'
-    launchMode: 'immediate' | 'scheduled'
-    dependsOn: string[]
-  }> = []
-
-  const repoBindingForProject = project
-    ? ctx.cache.listGithubBindings().find((b) => b.projectId === project.id) ?? null
-    : null
-  const baseBranch = repoBindingForProject?.defaultBranch ?? (project ? 'main' : null)
-
-  for (let i = 0; i < parsedSteps.length; i++) {
-    const step = parsedSteps[i]
-    const mappedDeps = step.after
-      .map((n) => createdEventIds[n - 1])
-      .filter((id): id is string => Boolean(id))
-    const gateTag =
-      step.gate === 'human' ? `[${t('关键节点·需人工确认')}]` : `[${t('托管串联·主会话自动放行')}]`
-    const launchMode: 'immediate' | 'scheduled' = mappedDeps.length === 0 ? 'immediate' : 'scheduled'
-    const { event } = workTasks.createScheduledTask({
-      title: step.title,
-      startAt: stepStarts[i],
-      endAt: stepEnds[i],
-      description: `${gateTag}\n${step.criteria}`,
-      calendarName,
-      projectId: project?.id ?? null,
-      tagId: tag.id,
-      priority: step.priority,
-      agentTool: step.agentTool,
-      dependsOnEventIds: mappedDeps,
-      autoCreateSession: true,
-      launchMode,
-      createWorktree: Boolean(project),
-      baseBranch,
-      deliveryMode: 'local_only'
-    })
-    createdEventIds.push(event.eventId)
-    ctx.createdCalendarEventIds?.push(event.eventId)
-    ctx.calendarActions.push({
-      kind: 'create',
-      summary: t('新增「{0}」({1})', event.title, formatShortRange(event.startAt, event.endAt, false)),
-      eventId: event.eventId,
-      projectName: project?.name ?? null,
-      title: event.title,
-      startAt: event.startAt,
-      endAt: event.endAt,
-      ok: true
-    })
-    ctx.undoEntries.push({
-      kind: 'delete_created',
-      eventId: event.eventId
-    })
-    createdSummaries.push({
-      step: i + 1,
-      eventId: event.eventId,
-      title: event.title,
-      agentTool: step.agentTool,
-      gate: step.gate,
-      launchMode,
-      dependsOn: mappedDeps
-    })
-  }
-
-  ctx.cache.updateTagGoalState(tag.id, { orchestrationState: 'active' })
-  ctx.cache.saveTaskChatMessage({
-    id: `delegate-${randomUUID()}`,
-    role: 'assistant',
-    content: t(
-      '[幕僚长立项] 目标「{0}」已拆解为 {1} 步（{2}），入口任务已立即入队启动。',
-      tag.name,
-      createdSummaries.length,
-      handoffMode === 'managed' ? t('托管串联') : t('逐项人工确认')
-    ),
-    threadId: `tag:${tag.id}`,
-    createdAt: ctx.nowMs
-  })
-
-  notifyAutomationSaved(ctx)
-  ctx.calendarSessionScheduler?.requestTick(150)
-
-  return {
-    ok: true,
-    result: {
-      mode: 'launched',
-      tagId: tag.id,
-      tagName: tag.name,
-      projectId: project?.id ?? null,
-      projectName: project?.name ?? null,
-      handoffMode,
-      eventIds: createdEventIds,
-      steps: createdSummaries
-    }
-  }
+  return { ok: true, result: launchDelegatedTasks(ctx, tag, project, parsed.steps, handoffMode) }
 }
 
 async function executeAdvancePendingSubsessions(

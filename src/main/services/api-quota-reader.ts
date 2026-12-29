@@ -13,13 +13,16 @@ export type ApiQuotaResult =
   | { kind: 'reason'; reason: QuotaReason }
   | null
 
+interface ApiQuotaProviderSpec {
+  url: string
+  project: (body: unknown, nowMs: number) => Exclude<ApiQuotaResult, { kind: 'reason' } | null> | null
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-/**
- * Parses official DeepSeek `GET https://api.deepseek.com/user/balance` response.
- */
+/** Parses official DeepSeek `GET https://api.deepseek.com/user/balance` response. */
 export function parseDeepSeekBalance(payload: unknown): QuotaPrepaidBalance | null {
   if (!isRecord(payload) || typeof payload.is_available !== 'boolean' || !Array.isArray(payload.balance_infos)) {
     return null
@@ -68,9 +71,7 @@ function parseOpenCodeMeter(raw: unknown, nowMs: number): QuotaWindow | null {
   return { usedPct: Math.round(rawPct * 10) / 10, resetAt }
 }
 
-/**
- * Parses official OpenCode Go `GET https://opencode.ai/zen/go/v1/usage` response.
- */
+/** Parses official OpenCode Go `GET https://opencode.ai/zen/go/v1/usage` response. */
 export function parseOpenCodeGoUsage(payload: unknown, nowMs: number) {
   if (!isRecord(payload) || !isRecord(payload.access) || !isRecord(payload.access.meters)) return null
   const meters = payload.access.meters
@@ -78,28 +79,24 @@ export function parseOpenCodeGoUsage(payload: unknown, nowMs: number) {
   const windowWeek = parseOpenCodeMeter(meters.week, nowMs)
   const summary = window5h && (!windowWeek || window5h.usedPct >= windowWeek.usedPct) ? window5h : windowWeek
   if (!summary) return null
-  return {
-    window5h,
-    windowWeek,
-    usedPct: summary.usedPct,
-    resetAt: summary.resetAt
-  }
+  return { window5h, windowWeek, usedPct: summary.usedPct, resetAt: summary.resetAt }
 }
 
-async function fetchAuthedJson(
-  url: string,
-  apiKey: string,
-  fetchFn: typeof fetch,
-  signal?: AbortSignal
-): Promise<{ ok: true; body: unknown } | { ok: false; reason: QuotaReason }> {
-  const res = await fetchFn(url, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
-    signal
-  })
-  if (res.status === 401 || res.status === 403) return { ok: false, reason: 'not_signed_in' }
-  if (!res.ok) return { ok: false, reason: 'read_failed' }
-  return { ok: true, body: await res.json().catch(() => null) }
+const API_QUOTA_SPECS: Readonly<Record<string, ApiQuotaProviderSpec>> = {
+  deepseek: {
+    url: 'https://api.deepseek.com/user/balance',
+    project: (body, observedAt) => {
+      const prepaidBalance = parseDeepSeekBalance(body)
+      return prepaidBalance ? { kind: 'balance', observedAt, prepaidBalance } : null
+    }
+  },
+  'opencode-go': {
+    url: 'https://opencode.ai/zen/go/v1/usage',
+    project: (body, observedAt) => {
+      const windows = parseOpenCodeGoUsage(body, observedAt)
+      return windows ? { kind: 'windows', observedAt, ...windows } : null
+    }
+  }
 }
 
 export async function readApiProviderQuota(options: {
@@ -109,23 +106,16 @@ export async function readApiProviderQuota(options: {
   nowMs?: number
   fetchImpl?: typeof fetch
 }): Promise<ApiQuotaResult> {
+  const spec = API_QUOTA_SPECS[options.presetId]
+  if (!spec) return null
   const fetchFn = options.fetchImpl ?? globalThis.fetch
-  const now = options.nowMs ?? Date.now()
-  if (options.presetId === 'deepseek') {
-    const res = await fetchAuthedJson('https://api.deepseek.com/user/balance', options.apiKey, fetchFn, options.signal)
-    if (!res.ok) return { kind: 'reason', reason: res.reason }
-    const prepaidBalance = parseDeepSeekBalance(res.body)
-    return prepaidBalance
-      ? { kind: 'balance', observedAt: now, prepaidBalance }
-      : { kind: 'reason', reason: 'invalid_data' }
-  }
-  if (options.presetId === 'opencode-go') {
-    const res = await fetchAuthedJson('https://opencode.ai/zen/go/v1/usage', options.apiKey, fetchFn, options.signal)
-    if (!res.ok) return { kind: 'reason', reason: res.reason }
-    const parsed = parseOpenCodeGoUsage(res.body, now)
-    return parsed
-      ? { kind: 'windows', observedAt: now, ...parsed }
-      : { kind: 'reason', reason: 'invalid_data' }
-  }
-  return null
+  const res = await fetchFn(spec.url, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${options.apiKey}`, Accept: 'application/json' },
+    signal: options.signal
+  })
+  if (res.status === 401 || res.status === 403) return { kind: 'reason', reason: 'not_signed_in' }
+  if (!res.ok) return { kind: 'reason', reason: 'read_failed' }
+  const body = await res.json().catch(() => null)
+  return spec.project(body, options.nowMs ?? Date.now()) ?? { kind: 'reason', reason: 'invalid_data' }
 }
