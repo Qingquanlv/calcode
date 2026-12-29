@@ -220,6 +220,21 @@ function mergeAntigravityRows(rawRows: { item: QuotaItem; name: string; preset?:
     merged.splice(cliIdx, 1)
   }
 
+  // DeepSeek Harness shares DeepSeek API prepaid balance (no standalone coding plan); merge when DeepSeek balance exists.
+  const dshIdx = merged.findIndex(r => r.item.id === 'agent:deepseek-harness')
+  const deepseekApiIdx = merged.findIndex(
+    r => r.item.kind === 'api' && r.preset === 'deepseek' && Boolean(r.item.prepaidBalance)
+  )
+  if (dshIdx >= 0 && deepseekApiIdx >= 0) {
+    const dsh = merged[dshIdx]
+    const api = merged[deepseekApiIdx]
+    merged[deepseekApiIdx] = {
+      ...api,
+      item: { ...api.item, localUsage: dsh.item.localUsage ?? api.item.localUsage }
+    }
+    merged.splice(dshIdx, 1)
+  }
+
   // Match Orca's visual hierarchy: live quota/balance items on the left, local-token chips next, unavailable icons right.
   const rankOf = (item: QuotaItem): number => {
     if (item.usedPct !== null || (item.groups && item.groups.length > 0)) return 0
