@@ -11,7 +11,7 @@ files:
   - '!**/*.map'
 mac:
   minimumSystemVersion: '14.0'
-  icon: build/icon.png
+  icon: build/icon.icns
   category: public.app-category.productivity
   target:
     - target: dir

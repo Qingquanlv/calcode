@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="CalCode">
+  <defs>
+    <linearGradient id="blue" gradientUnits="userSpaceOnUse" x1="0" y1="14" x2="0" y2="114">
+      <stop stop-color="#4A9BFA"/>
+      <stop offset="1" stop-color="#2477F2"/>
+    </linearGradient>
+  </defs>
+  <g transform="rotate(-4 64 64)">
+    <path d="M37 30V22A8 8 0 0 1 53 22V30H75V22A8 8 0 0 1 91 22V30C105 31 113 39 116 54C86 59 42 51 12 56C14 40 23 31 37 30Z" fill="url(#blue)"/>
+    <path d="M37 30V22A8 8 0 0 1 53 22V30H75V22A8 8 0 0 1 91 22V30C109 31 117 42 117 68C117 106 108 114 64 114C20 114 11 106 11 68C11 42 19 31 37 30Z" fill="none" stroke="url(#blue)" stroke-width="8.5" stroke-linejoin="round"/>
+    <circle cx="43" cy="82" r="8.6" fill="#2477F2"/>
+    <circle cx="85" cy="82" r="8.6" fill="#2477F2"/>
+  </g>
+</svg>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ALL_REVIEWS, AttentionChips, useWorkbench } from './components/Workbench'
-import { CalendarDays, AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
+import calcodeIcon from './assets/calcode.svg'
+import { AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../shared/i18n'
 import type {
   AppSettings,
@@ -981,7 +982,7 @@ export function App() {
         className="h-[52px] shrink-0 bg-[#F5F7FA] border-b border-[#E1E4EA] flex items-center justify-between pl-[max(18px,env(titlebar-area-x,0px))] pr-3 drag-region select-none"
       >
         <div className="flex items-center gap-2">
-          <CalendarDays size={23} className="bg-[#245BDB] rounded-md p-1 text-white" />
+          <img src={calcodeIcon} alt="" width={26} height={26} />
           <span className="text-[14px] font-bold tracking-tight">CalCode</span>
           <nav className="no-drag ml-2 inline-flex rounded-lg p-0.5 bg-[#E8EBF1] text-xs">
             {(['calendar', 'tasks'] as const).map(id =>
