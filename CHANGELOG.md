@@ -7,6 +7,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+- Updated the [CalCode icon](build/icon.png) on macOS and Android and refreshed the screenshots and demo videos in both READMEs.
 - Added bilingual [CHANGELOG.md](CHANGELOG.md) and [ROADMAP.md](ROADMAP.md).
 - Refreshed the English README hero screenshot to the current **By tag** workspace layout, relocated active README screenshots to `.github/assets/`, removed `docs/` from version control, and added `docs/` to `.gitignore`.
 
@@ -37,6 +38,7 @@ Initial open-source release of CalCode (source distribution for macOS 14+ Apple 
 
 ## [未发布]
 
+- 更新 macOS 和 Android 的 [CalCode 图标](build/icon.png)，同步更新中英文 README 的工作台截图、日历截图和演示视频。
 - 新增中英双语 [CHANGELOG.md](CHANGELOG.md) 与 [ROADMAP.md](ROADMAP.md)。
 - 将英文首页主图更新为新版「按标签（By tag）」任务界面，将 README 使用的截图迁移至 `.github/assets/`，并将 `docs/` 整体移出版本控制且加入 `.gitignore`。
 

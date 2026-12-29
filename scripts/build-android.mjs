@@ -216,12 +216,7 @@ export function stageAndroidWebBundle(options = {}) {
   const appIconSrc = join(rootDir, 'build', 'icon.png')
   if (existsSync(appIconSrc)) {
     mkdirSync(join(outputDir, 'icons'), { recursive: true })
-    cpSync(appIconSrc, join(outputDir, 'icons', 'icon-512.png'))
-    if (syncNativeAssets && existsSync(join(rootDir, 'android', 'app'))) {
-      const mipmapDir = join(rootDir, 'android', 'app', 'src', 'main', 'res', 'mipmap-xxxhdpi')
-      mkdirSync(mipmapDir, { recursive: true })
-      cpSync(appIconSrc, join(mipmapDir, 'ic_launcher.png'))
-    }
+    cpSync(appIconSrc, join(outputDir, 'icons', 'icon-1024.png'))
   }
 
   const webManifest = {
@@ -236,10 +231,10 @@ export function stageAndroidWebBundle(options = {}) {
     icons: existsSync(appIconSrc)
       ? [
           {
-            src: './icons/icon-512.png',
-            sizes: '512x512',
+            src: './icons/icon-1024.png',
+            sizes: '1024x1024',
             type: 'image/png',
-            purpose: 'any maskable'
+            purpose: 'any'
           }
         ]
       : []

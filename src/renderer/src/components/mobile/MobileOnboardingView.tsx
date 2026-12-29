@@ -6,10 +6,10 @@ import {
   Loader2,
   ShieldAlert,
   ShieldCheck,
-  CalendarDays,
   ChevronDown,
   XCircle
 } from 'lucide-react'
+import calcodeIcon from '../../assets/calcode.svg'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { validateRemoteUrl } from '../../../../shared/remote-url'
 import { t } from '../../../../shared/i18n'
@@ -435,9 +435,7 @@ export function MobileOnboardingView({
       <main className="mw mobile-scroll-y flex-1 min-h-0 w-full max-w-xl mx-auto">
         <div className="bar">
           <div className="brand flex items-center">
-            <span className="logo">
-              <CalendarDays size={17} />
-            </span>
+            <img src={calcodeIcon} alt="" width={26} height={26} />
             CalCode
           </div>
         </div>
