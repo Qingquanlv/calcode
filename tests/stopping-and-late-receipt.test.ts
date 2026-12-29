@@ -331,6 +331,7 @@ describe('Issue #43: stop starting subtask, late session receipt auto-stop, and 
 
     const scheduler = new CalendarSessionScheduler({
       cache: db,
+      tagSharedBaseDir: makeTempDir('calcode-late-receipt-shared-'),
       now: () => baseNow,
       createWorktree: (input) => createGitWorktree({ ...input, worktreesRoot: wtRoot }),
       launchSession: vi.fn(() => {

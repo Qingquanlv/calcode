@@ -89,6 +89,7 @@ interface AutomationRow {
   agent_effort: string | null
   auto_create_session: number
   allow_early_start?: number | null
+  handoff_gate?: 'auto' | 'human' | null
   depends_on_event_ids_json?: string | null
   create_worktree: number
   base_branch: string | null
@@ -451,6 +452,7 @@ export class CalendarCacheRepository {
       agentEffort: (row.agent_effort as AgentEffortLevel | null) ?? null,
       autoCreateSession: Boolean(row.auto_create_session),
       allowEarlyStart: Boolean(row.allow_early_start),
+      handoffGate: row.handoff_gate ?? null,
       dependsOnEventIds: this.parseDependsOnEventIds(row.event_id, row.depends_on_event_ids_json),
       createWorktree: Boolean(row.create_worktree),
       baseBranch: row.base_branch,
@@ -605,14 +607,16 @@ export class CalendarCacheRepository {
   /** Upserts user-editable automation settings for a calendar event while preserving execution history unless reset. */
   upsertCalendarAutomation(
     eventId: string,
-    input: CalendarEventAutomationInput
+    input: CalendarEventAutomationInput,
+    gate?: CalendarEventAutomation['handoffGate']
   ): CalendarEventAutomation {
-    return this.deps.runInTransaction(() => this.saveCalendarAutomation(eventId, input))
+    return this.deps.runInTransaction(() => this.saveCalendarAutomation(eventId, input, gate))
   }
 
   private saveCalendarAutomation(
     eventId: string,
-    input: CalendarEventAutomationInput
+    input: CalendarEventAutomationInput,
+    gate?: CalendarEventAutomation['handoffGate']
   ): CalendarEventAutomation {
     if (input.priority !== undefined && input.priority !== null) {
       assertTaskPriority(input.priority)
@@ -712,12 +716,12 @@ export class CalendarCacheRepository {
           event_id, project_id, project_name, project_path,
           tag_id, tag_name, priority, source_kind, source_ref, source_url, description,
           agent_tool, agent_model, agent_effort,
-          auto_create_session, allow_early_start, depends_on_event_ids_json, create_worktree, base_branch,
+          auto_create_session, allow_early_start, handoff_gate, depends_on_event_ids_json, create_worktree, base_branch,
           worktree_path, worktree_branch, launch_mode,
           binding_id, pre_run_prompt, delivery_mode, status,
           created_session_id, last_error, triggered_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(event_id) DO UPDATE SET
           project_id = excluded.project_id,
           project_name = excluded.project_name,
@@ -734,6 +738,8 @@ export class CalendarCacheRepository {
           agent_effort = excluded.agent_effort,
           auto_create_session = excluded.auto_create_session,
           allow_early_start = excluded.allow_early_start,
+          handoff_gate = CASE WHEN tag_id IS excluded.tag_id AND project_id IS excluded.project_id
+            THEN handoff_gate ELSE NULL END,
           depends_on_event_ids_json = excluded.depends_on_event_ids_json,
           create_worktree = excluded.create_worktree,
           base_branch = excluded.base_branch,
@@ -767,6 +773,7 @@ export class CalendarCacheRepository {
         agent.agentEffort ?? null,
         input.autoCreateSession ? 1 : 0,
         nextAllowEarlyStart ? 1 : 0,
+        tagId ? gate ?? null : null,
         JSON.stringify(nextDependsOnEventIds),
         input.createWorktree ? 1 : 0,
         input.baseBranch ?? null,

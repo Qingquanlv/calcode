@@ -342,8 +342,12 @@ export function computeTriageScore(params: {
  */
 export const MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION = 2
 
-export const HIGH_RISK_AUTO_REPLY_PATTERN =
-  /\b(git\s+push|force\s+push|--force|rm\s+-rf|drop\s+table|delete\s+branch|merge\s+pr|deploy\s+prod|publish(?:\s+npm)?|billing|api\s*key|secret|token)\b|强推|强制推送|删除分支|合并\s*PR|发布生产|线上发布|扣费|密钥|清空数据库|删除文件/i
+export const HIGH_RISK_AUTO_REPLY_PATTERN = new RegExp([
+  /\b(?:git\s+push|force\s+push|rm\s+-rf|drop\s+table|delete\s+branch|merge\s+(?:pr|pull request))\b|--force\b/,
+  /\b(?:(?:deploy|release|push)\s+(?:(?:to|into)\s+)?(?:prod(?:uction)?|live)|publish|billing|api\s*key|secret|token)\b/,
+  /强推|强制推送|删除分支|合并\s*PR|(?:发布|部署|推送)\s*(?:到|至)?\s*(?:生产|线上)|(?:生产|线上)(?:环境)?(?:发布|部署)/,
+  /扣费|密钥|清空数据库|删除文件/
+].map(pattern => pattern.source).join('|'), 'iu')
 
 export function evaluateLowRiskAutoReply(
   item: Pick<
@@ -381,7 +385,7 @@ export class TriageQueueService {
     controller: AbortController
     result: Promise<AnalysisResponse>
   }>()
-  private readonly pendingRepliedSessions = new Map<string, string | null>()
+  private readonly pendingRepliedSessions = new Map<string, { receiptMessageId?: string; idempotencyKey?: string }>()
   private readonly processedIdempotencyKeys = new Map<string, { ok: boolean; receiptMessageId?: string }>()
   private readonly autoReplyCountByKey = new Map<string, number>()
   private autoAdvanceTimer: NodeJS.Timeout | null = null
@@ -1212,36 +1216,6 @@ export class TriageQueueService {
       if (item.lastMessageTs > 0) {
         this.deps.cache.saveTriageAnalysis(tool, input.sessionId, item.lastMessageTs, analysis)
       }
-      if (this.deps.enableBackgroundAutoAdvance) {
-        const priorCount = this.autoReplyCountByKey.get(key) ?? 0
-        const gate = evaluateLowRiskAutoReply(item, analysis, priorCount)
-        if (gate.allowed) {
-          this.autoReplyCountByKey.set(key, priorCount + 1)
-          const autoRes = await this.replyItem({
-            tool,
-            sessionId: input.sessionId,
-            text: analysis.recommendedReply,
-            cwd: item.cwd,
-            lastMessageTs: item.lastMessageTs,
-            rowId: item.rowId,
-            projectName: item.projectName,
-            taskTitle: item.taskTitle,
-            priority: item.priority,
-            optionKey: 'AUTO',
-            optionLabel: t('幕僚长自动代答推进'),
-            action: 'reply',
-            decidedBy: 'auto_orchestrator'
-          })
-          if (autoRes.ok) {
-            this.deps.sendNotification?.({
-              title: t('幕僚长已自动代答推进'),
-              body: `${item.taskTitle}：${truncateText(analysis.recommendedReply, 60)}`
-            })
-          } else {
-            this.autoReplyCountByKey.set(key, priorCount)
-          }
-        }
-      }
       return { ok: true, analysis }
     }
 
@@ -1279,8 +1253,11 @@ export class TriageQueueService {
     expectedVersion?: ReviewVersionToken
     idempotencyKey?: string
   }): Promise<{ ok: boolean; error?: string; code?: ReviewSubmitResult['code']; receiptMessageId?: string }> {
-    if (input.idempotencyKey && this.processedIdempotencyKeys.has(input.idempotencyKey)) {
-      const cached = this.processedIdempotencyKeys.get(input.idempotencyKey)!
+    const idempotencyKey = input.idempotencyKey && JSON.stringify([
+      input.tool, input.sessionId, input.lastMessageTs, input.idempotencyKey
+    ])
+    if (idempotencyKey && this.processedIdempotencyKeys.has(idempotencyKey)) {
+      const cached = this.processedIdempotencyKeys.get(idempotencyKey)!
       return { ...cached, code: 'DUPLICATE' }
     }
     if (input.tool === 'event') {
@@ -1300,7 +1277,10 @@ export class TriageQueueService {
         const detail = await this.deps.getSessionDetail(tool, input.sessionId)
         cwd = detail.state?.cwd
       } catch {
-        // Proceed without cwd
+        if (input.decidedBy === 'auto_orchestrator') {
+          return { ok: false, error: t('无法核实子会话状态，请人工验收') }
+        }
+        // A manual reply can proceed without a working directory.
       }
       if (!enabled()) return { ok: false, error: t('该会话当前不在待决策队列中') }
     }
@@ -1316,8 +1296,10 @@ export class TriageQueueService {
         lastMessageTs: current.lastMessageTs,
         runVersion: currentRunVersion
       })
-      if (!check.ok) {
-        return { ok: false, code: 'STALE_VERSION', error: check.error }
+      if (!check.ok || input.expectedVersion.itemId !== current.itemId ||
+          input.expectedVersion.eventId !== current.eventId ||
+          (input.expectedVersion.rowId != null && input.expectedVersion.rowId !== current.rowId)) {
+        return { ok: false, code: 'STALE_VERSION', error: check.error ?? t('该待决策项已更新，请刷新后核对再提交') }
       }
     }
     if (!current?.canDirectReply || current.lastMessageTs !== input.lastMessageTs ||
@@ -1329,6 +1311,9 @@ export class TriageQueueService {
       }
     }
 
+    if (input.decidedBy === 'auto_orchestrator' && (!input.expectedVersion || !this.canSendManagedReply(current, cleanText))) {
+      return { ok: false, error: t('仅可代答已评估为低风险的托管步骤，请在决策卡确认其他操作') }
+    }
     const res = this.deps.sendSessionMessage({
       tool,
       sessionId: input.sessionId,
@@ -1345,6 +1330,8 @@ export class TriageQueueService {
     }
     if ((input.decidedBy ?? 'human') === 'human') {
       this.autoReplyCountByKey.delete(key)
+    } else {
+      this.autoReplyCountByKey.set(key, (this.autoReplyCountByKey.get(key) ?? 0) + 1)
     }
 
     this.deps.cache.upsertTriageItemState(tool, input.sessionId, {
@@ -1375,16 +1362,16 @@ export class TriageQueueService {
       status: 'ok'
     })
     const receiptMessageId = receiptResult?.messageId
-    this.pendingRepliedSessions.set(key, receiptMessageId ?? null)
+    this.pendingRepliedSessions.set(key, { receiptMessageId, idempotencyKey })
 
     this.deps.onUpdated?.()
     const result = { ok: true, ...(receiptMessageId ? { receiptMessageId } : {}) }
-    if (input.idempotencyKey) {
+    if (idempotencyKey) {
       if (this.processedIdempotencyKeys.size >= 200) {
         const oldest = this.processedIdempotencyKeys.keys().next().value
         if (oldest) this.processedIdempotencyKeys.delete(oldest)
       }
-      this.processedIdempotencyKeys.set(input.idempotencyKey, result)
+      this.processedIdempotencyKeys.set(idempotencyKey, result)
     }
     return result
   }
@@ -1397,8 +1384,9 @@ export class TriageQueueService {
   handleSessionStreamEvent(event: SessionChatStreamEvent): void {
     const key = sessionKey(event.tool, event.sessionId)
     if (!event.done || !this.pendingRepliedSessions.has(key)) return
-    const receiptMessageId = this.pendingRepliedSessions.get(key)
+    const { receiptMessageId, idempotencyKey } = this.pendingRepliedSessions.get(key)!
     this.pendingRepliedSessions.delete(key)
+    if (event.error && idempotencyKey) this.processedIdempotencyKeys.delete(idempotencyKey)
 
     if (event.error && event.error !== t('已手动停止本轮发送')) {
       this.deps.cache.upsertTriageItemState(event.tool, event.sessionId, {
@@ -1595,6 +1583,61 @@ export class TriageQueueService {
     }
   }
 
+  private isManagedQuestion(item: TriageQueueItem): boolean {
+    if (item.category !== 'questioning' || !item.hasSession || !item.canDirectReply || item.tool === 'event' ||
+        !item.eventId || !item.tagId || item.lastReplyError || item.lastMessageTs <= 0) return false
+    const { cache } = this.deps
+    if (cache.getGithubAutomationConfig().dispatchPaused) return false
+    const task = cache.getCalendarAutomation(item.eventId)
+    if (!task || isSubtaskClosed(task) || task.tagId !== item.tagId || task.handoffGate !== 'auto' ||
+        task.createdSessionId !== item.sessionId || task.agentTool !== item.tool ||
+        task.status !== 'created' || task.runState !== 'ready' || task.lastError) return false
+    const tag = cache.getTag(item.tagId)
+    return !!tag && tag.projectId === task.projectId && tag.handoffMode === 'managed' &&
+      tag.closedAt == null && tag.orchestrationState !== 'closed'
+  }
+
+  private canSendManagedReply(item: TriageQueueItem, text: string): boolean {
+    if (!this.isManagedQuestion(item) || !item.analysis || text !== item.analysis.recommendedReply.trim()) return false
+    // The visible excerpt may omit sensitive instructions earlier in the question.
+    const row = this.deps.getBoardRows().find(row =>
+      row.rowId === item.rowId && row.tool === item.tool && row.sessionId === item.sessionId)
+    const last = row?.turns.at(-1)
+    if (!last) return false
+    const prompts = [last.waitingPrompt, last.assistantText, last.assistantPreview]
+    if (!prompts.some(value => value?.trim()) ||
+        prompts.some(value => value && HIGH_RISK_AUTO_REPLY_PATTERN.test(value))) return false
+    return evaluateLowRiskAutoReply(item, item.analysis, this.autoReplyCountByKey.get(item.itemId) ?? 0).allowed
+  }
+
+  /** Both automated entry points must hold the version they reviewed. */
+  async replyToManagedQuestion(item: TriageQueueItem, text: string, reason?: string) {
+    if (item.tool === 'event') return { ok: false, error: t('未启动会话的日程任务不支持直接回复') }
+    return this.replyItem({
+      tool: item.tool, sessionId: item.sessionId, text, cwd: item.cwd, lastMessageTs: item.lastMessageTs,
+      rowId: item.rowId, projectName: item.projectName, taskTitle: item.taskTitle, priority: item.priority,
+      optionKey: reason ? 'COS' : 'AUTO', optionLabel: reason || t('幕僚长自动代答推进'),
+      action: 'reply', decidedBy: 'auto_orchestrator',
+      expectedVersion: {
+        itemId: item.itemId, eventId: item.eventId, rowId: item.rowId, lastMessageTs: item.lastMessageTs,
+        runVersion: item.automation?.updatedAt ?? item.lastMessageTs
+      }
+    })
+  }
+
+  private async autoAdvance(item: TriageQueueItem): Promise<void> {
+    const result = await this.analyzeItem({ tool: item.tool, sessionId: item.sessionId })
+    if (!result.ok || !result.analysis || !this.deps.enableBackgroundAutoAdvance) return
+    const text = result.analysis.recommendedReply
+    const sent = await this.replyToManagedQuestion(item, text)
+    if (sent.ok) {
+      this.deps.sendNotification?.({
+        title: t('幕僚长已自动代答推进'),
+        body: `${item.taskTitle}：${truncateText(text, 60)}`
+      })
+    }
+  }
+
   private scheduleBackgroundAutoAdvance(): void {
     if (this.autoAdvanceTimer) return
     this.autoAdvanceTimer = setTimeout(() => {
@@ -1608,16 +1651,11 @@ export class TriageQueueService {
       if (!hasAnalysisProvider) return
       const candidate = this.listQueue().find(
         (item) =>
-          item.category === 'questioning' &&
-          item.hasSession &&
-          item.canDirectReply &&
-          item.tool !== 'event' &&
-          !item.analysis &&
-          !item.lastReplyError &&
+          !item.analysis && this.isManagedQuestion(item) &&
           (this.autoReplyCountByKey.get(item.itemId) ?? 0) < MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION
       )
       if (!candidate || candidate.tool === 'event') return
-      void this.analyzeItem({ tool: candidate.tool, sessionId: candidate.sessionId })
+      void this.autoAdvance(candidate).catch(() => this.deps.onUpdated?.())
     }, 1_200)
     this.autoAdvanceTimer.unref?.()
   }

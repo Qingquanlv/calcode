@@ -4,6 +4,7 @@ import type { AppCacheDb } from '../db/app-cache'
 import type { TagPlanRevision } from '../db/tag-plan-repository'
 import { isSubtaskClosed } from '../../shared/calendar-events'
 import { detectDependencyCycle } from '../../shared/task-dependencies'
+import { isTaskPriority, type AgentLauncherTool, type TagRecord } from '../../shared/types'
 import type { Breakdown } from '../../shared/workbench'
 import { t } from '../../shared/i18n'
 import { CHAT_AGENT_PARAMETER, parseTimestampArg, resolveChatAgent } from './tools/tool-context'
@@ -19,7 +20,7 @@ export interface TagGoalGuardrails {
   budgetUsd: number | null
 }
 
-const DEFAULT_MAX_STEPS_PER_DRAFT = 10
+export const DEFAULT_MAX_STEPS_PER_DRAFT = 10
 const DEFAULT_MAX_DAG_DEPTH = 4
 
 export const proposePlanTool: OpenAiToolDefinition = {
@@ -46,6 +47,7 @@ export const proposePlanTool: OpenAiToolDefinition = {
               startAt: { type: 'string', description: '未来的 ISO 8601 时间，含时区' },
               endAt: { type: 'string' },
               agentTool: CHAT_AGENT_PARAMETER,
+              priority: { type: 'string', enum: ['P0', 'P1', 'P2'] },
               gate: {
                 type: 'string',
                 enum: ['auto', 'human'],
@@ -67,67 +69,71 @@ export const proposePlanTool: OpenAiToolDefinition = {
 function validateAndNormalizeSteps(
   steps: unknown,
   now: number,
-  maxSteps: number,
-  maxDagDepth: number,
-  handoffMode: 'managed' | 'step_review' = 'managed'
+  handoffMode: 'managed' | 'step_review',
+  defaultAgent?: AgentLauncherTool
 ): Breakdown['steps'] {
   const invalid = () => new Error(t('请检查拆解任务的标题、验收标准、未来时段和前置依赖'))
   if (!Array.isArray(steps) || !steps.length) throw invalid()
-  if (steps.length > maxSteps) {
-    throw new Error(t('单次拆解步骤不能超过 {0} 项', maxSteps))
+  if (steps.length > DEFAULT_MAX_STEPS_PER_DRAFT) {
+    throw new Error(t('单次拆解步骤不能超过 {0} 项', DEFAULT_MAX_STEPS_PER_DRAFT))
   }
   const normalized: Breakdown['steps'] = []
-  for (let idx = 0; idx < steps.length; idx++) {
-    const step = steps[idx] as Record<string, unknown> | null | undefined
-    const startAt = parseTimestampArg(step?.startAt)
-    const endAt = parseTimestampArg(step?.endAt)
-    const rawAfter = step?.after ?? []
+  for (const raw of steps) {
+    const step = raw as Record<string, unknown> | null
+    if (!step || typeof step.title !== 'string' || typeof step.criteria !== 'string') throw invalid()
+    const title = step.title.trim()
+    const criteria = step.criteria.trim()
+    const deps = step.after === undefined ? [] : step.after
     if (
-      !startAt ||
-      !endAt ||
-      startAt <= now ||
-      endAt <= startAt ||
-      typeof step?.title !== 'string' ||
-      !step.title.trim() ||
-      step.title.length > 160 ||
-      typeof step?.criteria !== 'string' ||
-      !step.criteria.trim() ||
-      step.criteria.length > 2000 ||
-      !Array.isArray(rawAfter)
-    ) {
-      throw invalid()
+      !title || title.length > 160 || !criteria || criteria.length > 2000 ||
+      !Array.isArray(deps) || normalized.some(s => s.title === title) ||
+      (step.priority !== undefined && !isTaskPriority(step.priority)) ||
+      (step.gate !== undefined && step.gate !== 'auto' && step.gate !== 'human')
+    ) throw invalid()
+
+    const after = [...new Set<number>(deps)]
+    if (after.some(n => !Number.isInteger(n) || n < 1 || n > normalized.length)) throw invalid()
+    const readyAt = Math.max(0, ...after.map(n => normalized[n - 1].endAt))
+    let startAt = parseTimestampArg(step.startAt)
+    let endAt = parseTimestampArg(step.endAt)
+    if (defaultAgent) {
+      const minutes = step.durationMin ?? 45
+      if (typeof minutes !== 'number' || !Number.isFinite(minutes) || minutes <= 0) throw invalid()
+      startAt = after.length ? readyAt + 5 * 60_000 : now + 60_000
+      endAt = startAt + Math.max(15, Math.min(240, Math.round(minutes))) * 60_000
     }
-    const after = [...new Set<number>(rawAfter as number[])]
-    if (
-      after.some(
-        (n) => !Number.isInteger(n) || n <= 0 || n > normalized.length || normalized[n - 1].endAt > startAt
-      ) ||
-      normalized.some((s) => s.title === (step.title as string).trim())
-    ) {
-      throw invalid()
-    }
-    const defaultGate: 'auto' | 'human' =
-      handoffMode === 'step_review' ? 'human' : idx === steps.length - 1 ? 'human' : 'auto'
-    const gate: 'auto' | 'human' =
-      step.gate === 'auto' || step.gate === 'human' ? step.gate : defaultGate
+    if (!startAt || !endAt || startAt <= now || startAt < readyAt || endAt <= startAt) throw invalid()
+    const defaultGate = handoffMode === 'step_review' || normalized.length === steps.length - 1 ? 'human' : 'auto'
     normalized.push({
-      title: (step.title as string).trim(),
-      criteria: (step.criteria as string).trim(),
-      startAt,
-      endAt,
-      after,
-      agentTool: resolveChatAgent(step.agentTool),
-      gate
+      title, criteria, startAt, endAt, after,
+      agentTool: resolveChatAgent(step.agentTool) ?? defaultAgent ?? null,
+      gate: defaultAgent && handoffMode === 'step_review' ? 'human' : step.gate ?? defaultGate,
+      priority: step.priority ?? 'P1',
+      ...(defaultAgent ? { relativeTime: true } : {})
     })
   }
   const dag = detectDependencyCycle(normalized)
-  if (dag.hasCycle) {
-    throw new Error(t('拆解步骤存在循环依赖，请重新调整'))
-  }
-  if (dag.maxDepth > maxDagDepth) {
-    throw new Error(t('拆解依赖层级不能超过 {0} 层', maxDagDepth))
+  if (dag.hasCycle) throw new Error(t('拆解步骤存在循环依赖，请重新调整'))
+  if (dag.maxDepth > DEFAULT_MAX_DAG_DEPTH) {
+    throw new Error(t('拆解依赖层级不能超过 {0} 层', DEFAULT_MAX_DAG_DEPTH))
   }
   return normalized
+}
+
+function requireOpenTag(cache: AppCacheDb, id: string): TagRecord {
+  const tag = cache.getTag(id)
+  if (!tag || tag.closedAt != null || tag.orchestrationState === 'closed') {
+    throw new Error(t('项目或标签已失效'))
+  }
+  return tag
+}
+
+function checkCapacity(cache: AppCacheDb, tag: TagRecord, count: number) {
+  const max = tag.maxActiveTasks ?? 12
+  const open = cache.listCalendarAutomationsForTag(tag.id).filter(a => !isSubtaskClosed(a))
+  if (open.length + count > max) {
+    throw new Error(t('活跃任务数将超过该标签上限（{0} 项），请精简步骤或先收口', max))
+  }
 }
 
 export function proposePlanRevision(
@@ -138,153 +144,126 @@ export function proposePlanRevision(
     steps: unknown
     now: number
     sourceMessageId?: string | null
+    /** Only the global delegation tool supplies duration-based steps. */
+    defaultAgent?: AgentLauncherTool
   }
 ): TagPlanRevision {
-  const tag = cache.getTag(input.tagId)
-  if (!tag) throw new Error(t('未找到指定的标签'))
-
-  const maxRevisions = tag.maxRevisions ?? 5
-  const maxActiveTasks = tag.maxActiveTasks ?? 12
-  const currentRevisions = cache.countTagPlanRevisions(input.tagId)
-  if (currentRevisions >= maxRevisions) {
-    throw new Error(t('已达单标签拆解修订上限（{0} 次），请先收口现有任务', maxRevisions))
-  }
-
-  const normalized = validateAndNormalizeSteps(
-    input.steps,
-    input.now,
-    DEFAULT_MAX_STEPS_PER_DRAFT,
-    DEFAULT_MAX_DAG_DEPTH,
-    tag.handoffMode ?? 'managed'
-  )
-
-  const openCount = cache
-    .listCalendarAutomationsForTag(input.tagId)
-    .filter((a) => !isSubtaskClosed(a)).length
-  if (openCount + normalized.length > maxActiveTasks) {
-    throw new Error(t('活跃任务数将超过该标签上限（{0} 项），请精简步骤或先收口', maxActiveTasks))
-  }
-
-  const revision = cache.createTagPlanDraftRevision({
-    id: randomUUID(),
-    tagId: input.tagId,
-    projectId: tag.projectId,
-    revision: currentRevisions + 1,
-    summary: input.summary?.trim() || null,
-    steps: normalized,
-    sourceMessageId: input.sourceMessageId ?? null,
-    createdAt: input.now
+  return cache.runInTransaction(() => {
+    const tag = requireOpenTag(cache, input.tagId)
+    const max = tag.maxRevisions ?? 5
+    const count = cache.countTagPlanRevisions(tag.id)
+    if (count >= max) {
+      throw new Error(t('已达单标签拆解修订上限（{0} 次），请先收口现有任务', max))
+    }
+    const steps = validateAndNormalizeSteps(input.steps, input.now, tag.handoffMode ?? 'managed', input.defaultAgent)
+    checkCapacity(cache, tag, steps.length)
+    const revision = cache.createTagPlanDraftRevision({
+      id: randomUUID(), tagId: tag.id, projectId: tag.projectId, revision: count + 1,
+      summary: input.summary?.trim() || null, steps,
+      sourceMessageId: input.sourceMessageId ?? null, createdAt: input.now
+    })
+    cache.updateTagGoalState(tag.id, { orchestrationState: 'plan_pending' })
+    const legacyPlan: Breakdown = { id: revision.id, tagId: tag.id, projectId: tag.projectId, steps }
+    cache.setSetting(`plan:${tag.id}`, JSON.stringify(legacyPlan))
+    return revision
   })
-  cache.updateTagGoalState(input.tagId, { orchestrationState: 'plan_pending' })
-  // Keep legacy setting pointer in sync for existing consumers
-  const legacyPlan: Breakdown = {
-    id: revision.id,
-    tagId: revision.tagId,
-    projectId: revision.projectId,
-    steps: revision.steps
+}
+
+interface PlanDecision {
+  tagId: string
+  planId: string
+  action: 'schedule' | 'discard' | 'launch'
+  selectedStepIndices?: number[]
+  idempotencyKey?: string
+}
+
+function selectSteps(plan: Breakdown, indices?: number[]) {
+  if (indices !== undefined && (!Array.isArray(indices) ||
+    indices.some(i => !Number.isInteger(i) || i < 0 || i >= plan.steps.length))) {
+    throw new Error(t('草案已变更或已处理，请刷新'))
   }
-  cache.setSetting(`plan:${input.tagId}`, JSON.stringify(legacyPlan))
-  return revision
+  const chosen = plan.steps.map((_, idx) => idx).filter(idx => !indices || indices.includes(idx))
+  if (!chosen.length) throw new Error(t('请至少勾选一项要排期的步骤'))
+  for (const idx of chosen) {
+    if (plan.steps[idx].after.some(n => !chosen.includes(n - 1) || n > idx || n < 1)) {
+      throw new Error(t('所选步骤依赖了未勾选的前置任务，请同时勾选或调整顺序'))
+    }
+  }
+  return chosen
 }
 
 export function confirmPlanRevision(
   cache: AppCacheDb,
-  input: {
-    tagId: string
-    planId: string
-    action: 'schedule' | 'discard' | 'launch'
-    selectedStepIndices?: number[]
-    idempotencyKey?: string
-  },
+  input: PlanDecision,
   calendarName: string,
   now: number,
-  baseBranch: string | null = null
+  baseBranch: string | null = null,
+  immediate?: { service: WorkTaskService }
 ): { status: 'confirmed' | 'discarded' | 'already_confirmed'; eventIds: string[] } {
-  const tasks = new WorkTaskService({ cache, now: () => now })
+  const tasks = immediate?.service ?? new WorkTaskService({ cache, now: () => now })
   return cache.runInTransaction(() => {
-    const rev = cache.getTagPlanRevision(input.planId)
-    const tag = cache.getTag(input.tagId)
-    if (!rev || rev.tagId !== input.tagId || !tag || rev.projectId !== tag.projectId) {
+    const tag = requireOpenTag(cache, input.tagId)
+    const revision = cache.getTagPlanRevision(input.planId)
+    // Setting-only drafts use the same selection, dependency and capacity checks.
+    const plan = revision ?? getPlan(cache, tag.id)
+    if (!plan || plan.id !== input.planId || plan.tagId !== tag.id || plan.projectId !== tag.projectId ||
+        !['schedule', 'discard', 'launch'].includes(input.action)) {
       throw new Error(t('草案已变更或已处理，请刷新'))
     }
-    if (rev.status === 'confirmed') {
-      return { status: 'already_confirmed', eventIds: rev.createdEventIds }
+    if (revision?.status === 'confirmed') {
+      return { status: 'already_confirmed', eventIds: revision.createdEventIds }
     }
-    if (rev.status !== 'draft' || !['schedule', 'discard', 'launch'].includes(input.action)) {
-      throw new Error(t('草案已变更或已处理，请刷新'))
-    }
+    if (revision && revision.status !== 'draft') throw new Error(t('草案已变更或已处理，请刷新'))
 
-    cache.setSetting(`plan:${input.tagId}`, '')
+    cache.setSetting(`plan:${tag.id}`, '')
     if (input.action === 'discard') {
-      cache.markTagPlanRevisionDecided(rev.id, 'discarded', now, [])
-      const hasOpen = cache
-        .listCalendarAutomationsForTag(input.tagId)
-        .some((a) => !isSubtaskClosed(a))
-      cache.updateTagGoalState(input.tagId, { orchestrationState: hasOpen ? 'active' : 'idle' })
+      if (revision) cache.markTagPlanRevisionDecided(plan.id, 'discarded', now)
+      const hasOpen = cache.listCalendarAutomationsForTag(tag.id).some(a => !isSubtaskClosed(a))
+      cache.updateTagGoalState(tag.id, { orchestrationState: hasOpen ? 'active' : 'idle' })
       return { status: 'discarded', eventIds: [] }
     }
 
-    const selectedSet = input.selectedStepIndices
-      ? new Set(input.selectedStepIndices.filter((i) => Number.isInteger(i) && i >= 0 && i < rev.steps.length))
-      : null
-    const chosenIndices = rev.steps
-      .map((_, idx) => idx)
-      .filter((idx) => (selectedSet ? selectedSet.has(idx) : true))
-    if (chosenIndices.length === 0) {
-      throw new Error(t('请至少勾选一项要排期的步骤'))
-    }
-
-    const chosenSet = new Set(chosenIndices)
-    for (const stepIdx of chosenIndices) {
-      const step = rev.steps[stepIdx]
-      const missingDep = step.after.some((n) => !chosenSet.has(n - 1))
-      if (missingDep) {
-        throw new Error(t('所选步骤依赖了未勾选的前置任务，请同时勾选或调整顺序'))
-      }
-    }
-
+    const chosen = selectSteps(plan, input.selectedStepIndices)
+    checkCapacity(cache, tag, chosen.length)
     const project = tag.projectId ? cache.getProjectById(tag.projectId) : null
-    const existing = new Set(cache.listCalendarAutomationsForTag(input.tagId).map((a) => a.eventId))
-    const events = cache.getEffectiveCalendarEvents().filter((e) => existing.has(e.eventId))
-    const indexToEventId = new Map<number, string>()
-    const createdIds: string[] = []
-
-    for (const stepIdx of chosenIndices) {
-      const step = rev.steps[stepIdx]
-      const { startAt, endAt, title, criteria, agentTool } = step
-      if (startAt <= now || events.some((e) => e.title === title && e.startAt < endAt && startAt < e.endAt)) {
+    if (tag.projectId && !project) throw new Error(t('项目或标签已失效'))
+    // Shift a late duration-based plan as one unit. Never move a specified wall-clock time.
+    const shift = revision && plan.steps.every(s => s.relativeTime) && plan.steps.some(s => s.startAt <= now)
+      ? Math.max(0, now - revision.createdAt) : 0
+    const existing = new Set(cache.listCalendarAutomationsForTag(tag.id).map(a => a.eventId))
+    const events = cache.getEffectiveCalendarEvents(existing)
+    const created = new Map<number, string>()
+    for (const idx of chosen) {
+      const step = plan.steps[idx]
+      const { title, criteria, agentTool } = step
+      const startAt = step.startAt + shift
+      const endAt = step.endAt + shift
+      if (startAt <= now || events.some(e => e.title === title && e.startAt < endAt && startAt < e.endAt)) {
         throw new Error(t('时段已过或存在重复任务，请重新拆解'))
       }
       if (input.action === 'launch' && project && agentTool && !baseBranch) {
         throw new Error(t('未找到可用源分支，请仅排入日历并检查项目配置'))
       }
-      const mappedDeps = step.after
-        .map((n) => indexToEventId.get(n - 1))
-        .filter((id): id is string => Boolean(id))
-      const gateTag = step.gate === 'human' ? `[${t('关键节点·需人工确认')}]` : `[${t('托管串联·主会话自动放行')}]`
+      const dependsOnEventIds = step.after.map(n => created.get(n - 1)!)
+      const gate = step.gate === 'auto' ? 'auto' : 'human'
+      const marker = gate === 'auto' ? t('托管串联·主会话自动放行') : t('关键节点·需人工确认')
       const { event } = tasks.createScheduledTask({
-        title,
-        startAt,
-        endAt,
-        description: `${gateTag}\n${criteria}`,
-        calendarName,
-        projectId: tag.projectId,
-        tagId: input.tagId,
-        agentTool,
-        dependsOnEventIds: mappedDeps,
+        title, startAt, endAt, calendarName,
+        description: `[${marker}]\n${criteria}`,
+        projectId: tag.projectId, tagId: tag.id, priority: step.priority, agentTool, dependsOnEventIds,
         autoCreateSession: input.action === 'launch' && !!agentTool,
-        launchMode: 'scheduled',
+        launchMode: immediate && !dependsOnEventIds.length ? 'immediate' : 'scheduled',
         createWorktree: !!project && !!agentTool && !!baseBranch,
         baseBranch: project && agentTool ? baseBranch : null,
         deliveryMode: 'local_only'
-      })
-      indexToEventId.set(stepIdx, event.eventId)
-      createdIds.push(event.eventId)
+      }, gate)
+      created.set(idx, event.eventId)
     }
 
-    cache.markTagPlanRevisionDecided(rev.id, 'confirmed', now, createdIds)
-    cache.updateTagGoalState(input.tagId, { orchestrationState: 'active' })
-    return { status: 'confirmed', eventIds: createdIds }
+    const eventIds = [...created.values()]
+    if (revision) cache.markTagPlanRevisionDecided(plan.id, 'confirmed', now, eventIds)
+    cache.updateTagGoalState(tag.id, { orchestrationState: 'active' })
+    return { status: 'confirmed', eventIds }
   })
 }
 
@@ -297,7 +276,8 @@ export function proposePlan(cache: AppCacheDb, tagId: string, steps: unknown, no
 }
 
 export function getPlan(cache: AppCacheDb, tagId: string): Breakdown | null {
-  if (!cache.getTag(tagId)) return null
+  const tag = cache.getTag(tagId)
+  if (!tag || tag.closedAt != null || tag.orchestrationState === 'closed') return null
   const draft = cache.getLatestTagPlanDraft(tagId)
   if (draft) {
     return {
@@ -312,87 +292,14 @@ export function getPlan(cache: AppCacheDb, tagId: string): Breakdown | null {
 
 export function confirmPlan(
   cache: AppCacheDb,
-  input: {
-    tagId: string
-    id: string
-    action: 'schedule' | 'discard' | 'launch'
-    selectedStepIndices?: number[]
-    idempotencyKey?: string
-  },
+  input: Omit<PlanDecision, 'planId'> & { id: string },
   calendarName: string,
   now: number,
   baseBranch: string | null = null
 ) {
-  const rev = cache.getTagPlanRevision(input.id)
-  if (rev) {
-    if (rev.status === 'confirmed' && input.idempotencyKey) {
-      return rev.createdEventIds
-    }
-    if (rev.status !== 'draft') {
-      throw new Error(t('草案已变更或已处理，请刷新'))
-    }
-    const res = confirmPlanRevision(
-      cache,
-      {
-        tagId: input.tagId,
-        planId: input.id,
-        action: input.action,
-        selectedStepIndices: input.selectedStepIndices,
-        idempotencyKey: input.idempotencyKey
-      },
-      calendarName,
-      now,
-      baseBranch
-    )
-    return res.eventIds
+  const { id, ...decision } = input
+  if (!input.idempotencyKey && cache.getTagPlanRevision(id)?.status === 'confirmed') {
+    throw new Error(t('草案已变更或已处理，请刷新'))
   }
-  // Fallback for legacy setting-only drafts
-  const tasks = new WorkTaskService({ cache, now: () => now })
-  return cache.runInTransaction(() => {
-    const { tagId, id, action } = input
-    const plan = getPlan(cache, tagId)
-    const tag = cache.getTag(tagId)
-    if (
-      !plan ||
-      plan.id !== id ||
-      !tag ||
-      plan.projectId !== tag.projectId ||
-      !['schedule', 'discard', 'launch'].includes(action)
-    ) {
-      throw new Error(t('草案已变更或已处理，请刷新'))
-    }
-    cache.setSetting(`plan:${tagId}`, '')
-    const ids: string[] = []
-    if (action === 'discard') return ids
-    const project = tag.projectId ? cache.getProjectById(tag.projectId) : null
-    const existing = new Set(cache.listCalendarAutomationsForTag(tagId).map((a) => a.eventId))
-    const events = cache.getEffectiveCalendarEvents().filter((e) => existing.has(e.eventId))
-    for (const step of plan.steps) {
-      const { startAt, endAt, title, criteria, agentTool } = step
-      if (startAt <= now || events.some((e) => e.title === title && e.startAt < endAt && startAt < e.endAt)) {
-        throw new Error(t('时段已过或存在重复任务，请重新拆解'))
-      }
-      if (action === 'launch' && project && agentTool && !baseBranch) {
-        throw new Error(t('未找到可用源分支，请仅排入日历并检查项目配置'))
-      }
-      const { event } = tasks.createScheduledTask({
-        title,
-        startAt,
-        endAt,
-        description: criteria,
-        calendarName,
-        projectId: tag.projectId,
-        tagId,
-        agentTool,
-        dependsOnEventIds: step.after.map((n) => ids[n - 1]),
-        autoCreateSession: action === 'launch' && !!agentTool,
-        launchMode: 'scheduled',
-        createWorktree: !!project && !!agentTool && !!baseBranch,
-        baseBranch: project && agentTool ? baseBranch : null,
-        deliveryMode: 'local_only'
-      })
-      ids.push(event.eventId)
-    }
-    return ids
-  })
+  return confirmPlanRevision(cache, { ...decision, planId: id }, calendarName, now, baseBranch).eventIds
 }

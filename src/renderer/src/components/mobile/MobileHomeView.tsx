@@ -18,6 +18,8 @@ import { t } from '../../../../shared/i18n'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import { estimateHumanReviewRange } from '../../../../shared/workbench'
 import { mobilePreviewText } from './MobileTaskSummary'
+import { BriefingControls } from '../BriefingCard'
+import type { BriefingPeriod } from '../../hooks/useChiefOfStaff'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileQuotaStrip } from './MobileQuotaSection'
 import { MobileToday, type ProgressFilter } from './MobileToday'
@@ -52,6 +54,8 @@ export interface MobileHomeViewProps {
   onStopTask: (eventId: string) => Promise<void>
   onAcceptTask: (row: GanttRow, eventId: string | null) => Promise<boolean>
   briefing?: DeterministicBriefing | null
+  briefingPeriod?: BriefingPeriod
+  onBriefingPeriodChange?: (period: BriefingPeriod) => void
   memoryPendingCount?: number
   onOpenMemoryGovernance?: () => void
   quotaSnapshot?: QuotaSnapshot | null
@@ -561,7 +565,7 @@ export function MobileHomeView(props: MobileHomeViewProps) {
               <div className="flex items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 font-semibold text-sm" style={{ color: 'var(--m-text-primary)' }}>
                   <Sparkles size={15} style={{ color: 'var(--m-primary)' }} />
-                  {t('幕僚长今日简报')}
+                  {props.briefingPeriod === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}
                 </span>
                 {props.onOpenMemoryGovernance && (
                   <button
@@ -581,6 +585,10 @@ export function MobileHomeView(props: MobileHomeViewProps) {
                   </button>
                 )}
               </div>
+              {props.onBriefingPeriodChange && (
+                <BriefingControls briefing={props.briefing} period={props.briefingPeriod ?? 'morning'}
+                  onChange={props.onBriefingPeriodChange} />
+              )}
               <p className="text-xs leading-relaxed" style={{ color: 'var(--m-text-secondary)' }}>
                 {props.briefing.headline}
               </p>

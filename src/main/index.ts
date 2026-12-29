@@ -29,10 +29,11 @@ import { createDesktopQuotaService } from './services/provider-quota-service'
 import { AnalyticsService } from './services/analytics-service'
 import { AutomationOutboxService } from './services/automation-outbox-service'
 import { BoardOrchestrator } from './services/board-orchestrator'
+import { createDispatchBudgetReader } from './services/tag-budget-guard'
 import { CalendarSessionScheduler } from './services/calendar-session-scheduler'
 import { createChatStreamSender } from './services/chat-stream-sender'
 import { ChatAttachmentStore } from './services/chat-attachment-store'
-import { ChiefOfStaffService } from './services/chief-of-staff-service'
+import { briefingFlowEfficiency, ChiefOfStaffService } from './services/chief-of-staff-service'
 import { createDeterministicTriggerDispatcher } from './services/deterministic-trigger-dispatcher'
 import { DetachedCliRunner } from './services/detached-cli-runner'
 import { GithubAutomationService } from './services/github-automation-service'
@@ -292,6 +293,8 @@ app.whenReady().then(async () => {
   function focusMainWindow() {
     if (!mainWindow || mainWindow.isDestroyed()) {
       mainWindow = createMainWindow(watcher, notificationsEnabled)
+      mainWindow.on('show', checkExternalChanges)
+      mainWindow.on('focus', checkExternalChanges)
     }
     if (mainWindow.isMinimized()) mainWindow.restore()
     mainWindow.show()
@@ -350,8 +353,23 @@ app.whenReady().then(async () => {
 
   let triageQueueService: TriageQueueService | null = null
 
+  const externalChanges = cache.trackExternalChanges()
+  function checkExternalChanges() {
+    if (quitting) return
+    try {
+      if (!externalChanges()) return
+      // Another CalCode connection can create tasks and bindings without
+      // going through this process's IPC mutation handlers.
+      orchestrator.invalidateSessionIndex()
+      calendarMutated()
+    } catch {
+      console.warn('[calcode] Could not check for external calendar changes.')
+    }
+  }
+
   async function syncUnlinkedTasks() {
     if (quitting) return
+    checkExternalChanges()
     try {
       const snapshot = await orchestrator.syncUnlinkedTasks()
       if (snapshot) {
@@ -509,7 +527,7 @@ app.whenReady().then(async () => {
     listTriageQueue: () => triageQueueService?.listQueue() ?? [],
     onProgress: streams.progress,
     onState: (thread, state) => send('onTaskChatState', thread, state),
-    onChatUpdated: () => send('onTaskChatUpdated'),
+    onChatUpdated: threadId => send('onTaskChatUpdated', threadId),
     onAutomationSaved: calendarMutated,
     onReplyCompleted: payload => {
       const isFocused = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused())
@@ -673,9 +691,10 @@ app.whenReady().then(async () => {
       triageQueueService?.notifyBoardUpdated()
       send('onCalendarAutomationUpdated', automation)
     },
-    onChainAdvanced: () => {
+    onChainAdvanced: tagId => {
       calendarSessionSchedulerRef?.requestTick(200)
       triageQueueService?.notifyBoardUpdated()
+      send('onTaskChatUpdated', `tag:${tagId}`)
       send('onAutomationUpdated')
     }
   })
@@ -698,6 +717,7 @@ app.whenReady().then(async () => {
 
   const calendarSessionScheduler = new CalendarSessionScheduler({
     cache,
+    getBudgetSpent: createDispatchBudgetReader(cache, (tool, id) => orchestrator.getSessionRuntimeState(tool, id)),
     detachedRunner,
     launchSession: input => agentLauncher.launchSession(input),
     attachRun: input => agentLauncher.attachRun(input),
@@ -765,6 +785,8 @@ app.whenReady().then(async () => {
 
   const chiefOfStaffService = new ChiefOfStaffService({
     cache,
+    getChatStates: () => taskChatService.getChatStates(),
+    getFlowEfficiencyPct: (now, kind) => briefingFlowEfficiency(orchestrator.getTriageRows(), now, kind),
     listTriageItems: () => triageQueueService?.listQueue() ?? []
   })
 

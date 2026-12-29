@@ -1,8 +1,30 @@
+import type { TaskChatState } from '../../shared/types'
 import type { AppCacheDb } from '../db/app-cache'
 import { t } from '../../shared/i18n'
 import { inScope, type WorkProfile, type WorkScope, type WorkSnapshot } from '../../shared/workbench'
 import { listTagSharedFiles } from './tag-shared-dir'
 import { clipText, formatLocalIso } from './tools/tool-context'
+
+// Only committed replies and outstanding drafts survive a host restart.
+export function settledChatState(cache: AppCacheDb, key: string): TaskChatState {
+  if (key.startsWith('tag:') && cache.getSetting(`plan:${key.slice(4)}`)) return 'plan'
+  const state = cache.getSetting(`chat:reply:${key}`)
+  return state === 'question' || state === 'answered' || state === 'stopped' || state === 'error'
+    ? state : 'idle'
+}
+
+export function workChatStates(
+  cache: AppCacheDb, tags = cache.listTags(), live?: ReadonlyMap<string, TaskChatState>
+): Record<string, TaskChatState> {
+  const keys = ['main', ...tags.map(tag => `tag:${tag.id}`)]
+  return Object.fromEntries(keys.map(key => {
+    const current = live?.get(key)
+    const saved = settledChatState(cache, key)
+    // A global delegation can create a draft without opening the tag conversation.
+    const state = !current || current === 'plan' || saved === 'plan' ? saved : current
+    return [key, state]
+  }))
+}
 
 export function validScope(cache: AppCacheDb, scope: string) {
   return (
@@ -72,6 +94,8 @@ export function workSnapshot(cache: AppCacheDb): WorkSnapshot {
     tasks.push({
       eventId,
       title,
+      ...(task.handoffGate ? { handoffGate: task.handoffGate } : {}),
+      ...(status === 'queued' && task.lastError && !closedAt ? { queueReason: task.lastError } : {}),
       endAt,
       projectId,
       tagId,
@@ -84,7 +108,8 @@ export function workSnapshot(cache: AppCacheDb): WorkSnapshot {
       closedAt
     })
   }
-  return { tags, projects, profiles, events, tasks }
+  const completedManualEventIds = [...cache.listCompletedManualEventIds()]
+  return { tags, projects, profiles, events, tasks, completedManualEventIds }
 }
 
 export function scopedProfile(cache: AppCacheDb, tagId?: string | null, projectId?: string | null) {

@@ -2,6 +2,7 @@ import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../..
 import { AGENT_DEFAULT_MODEL_ID, parseAgentProviderId, supportsCli, toAgentProviderId, type CliAgentTool } from '../../../shared/agents'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { parseChatControl, type CHAT_SKILLS } from '../../../shared/chat-commands'
+import { BriefingCard } from './BriefingCard'
 import { ChatHistory, useDraftRecovery } from './ChatHistory'
 import { useSettingsStore } from '../stores/settings-store'
 import { useChatGuide, type ChatGuide } from './WorkspaceTips'
@@ -414,7 +415,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     }).catch(() => {
       if (request === historyRequest.current) setError(t('暂时无法读取历史消息'))
     })
-  }, [])
+  }, [threadId])
 
   const handleLoadOlderMessages = useCallback(async () => {
     const poolLength = showIgnoredReceipts
@@ -452,7 +453,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     } finally {
       setLoadingOlder(false)
     }
-  }, [hasOlderInDb, loadingOlder, messages, renderLimit, showIgnoredReceipts])
+  }, [hasOlderInDb, loadingOlder, messages, renderLimit, showIgnoredReceipts, threadId])
 
   const settingsRevision = useSettingsStore((s) => s.settingsRevision)
 
@@ -569,7 +570,9 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         streamBuffer.reset()
       }
     })
-    const unsubUpdated = threadId ? undefined : window.api.onTaskChatUpdated?.(refreshHistory)
+    const unsubUpdated = window.api.onTaskChatUpdated?.(changedThread => {
+      if ((changedThread ?? undefined) === threadId) refreshHistory()
+    })
     return () => {
       streamBuffer.dispose()
       if (streamBufferRef.current === streamBuffer) {
@@ -578,7 +581,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       unsub?.()
       unsubUpdated?.()
     }
-  }, [refreshHistory])
+  }, [refreshHistory, threadId])
 
   const executeSendTurn = async (options: {
     overrideText?: string
@@ -1058,6 +1061,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
 
   return (
     <section className={!isSectionHidden ? 'flex-1 min-h-0 w-full bg-white flex flex-col relative select-none overflow-clip' : 'hidden'}>
+      {!threadId && !isSectionHidden && activeMessagePool.length > 0 && <BriefingCard compact />}
       {/* Chat Messages */}
       <ChatHistory
         active={visible}

@@ -61,6 +61,7 @@ export const IPC_REQUESTS = {
   upsertTag: 'tags:upsert',
   deleteTag: 'tags:delete',
   getWorkbench: 'workbench:getWorkbench',
+  approveDailyBudgetOnce: 'workbench:approveDailyBudgetOnce',
   getTaskChatStates: 'task-chat:states',
   saveWorkProfile: 'workbench:saveWorkProfile',
   getTagPlan: 'workbench:getTagPlan',

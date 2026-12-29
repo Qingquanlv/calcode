@@ -1,31 +1,20 @@
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { LAUNCHER_TOOLS } from '../../../shared/agents'
 import { t } from '../../../shared/i18n'
-import { detectDependencyCycle } from '../../../shared/task-dependencies'
-import {
-  isTaskPriority,
-  type AgentLauncherTool,
-  type TagHandoffMode,
-  type TaskPriority
-} from '../../../shared/types'
+import type { AgentLauncherTool } from '../../../shared/types'
 import type { OpenAiToolDefinition } from '../openai-client'
-import { proposePlanRevision } from '../tag-plan'
+import { confirmPlanRevision, DEFAULT_MAX_STEPS_PER_DRAFT, getPlan, proposePlanRevision } from '../tag-plan'
 import { saveProfile } from '../workbench'
-import { HIGH_RISK_AUTO_REPLY_PATTERN } from '../triage-queue-service'
 import { WorkTaskService } from '../work-task-service'
 import {
   CHAT_AGENT_PARAMETER,
   clipText,
-  formatLocalIso,
   formatShortRange,
   notifyAutomationSaved,
-  resolveChatAgent,
   resolveChatProject,
   type ToolExecutionContext
 } from './tool-context'
-
-const MAX_DELEGATED_STEPS = 10
-const MAX_DELEGATED_DAG_DEPTH = 6
 
 export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
   {
@@ -33,7 +22,7 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
     function: {
       name: 'delegate_tag_goal',
       description:
-        '幕僚长立项并推进目标：一步创建目标标签（Tag）、写入目标与验收标准、按托管串联（默认 managed）拆分带前置依赖的步骤，并可立即启动入口子任务执行（中间 gate=auto 步骤完成后自动放行下游，最终 gate=human 步骤留给人工验收）。',
+        '幕僚长立项并推进目标：创建标签、目标与验收标准，按托管串联（默认 managed）拆分步骤。gate=auto 自动放行下游，gate=human 留给人工验收。成功仅表示加入调度队列，实际开始取决于预算、并发和前置任务。',
       parameters: {
         type: 'object',
         required: ['tagName', 'goal', 'steps'],
@@ -66,12 +55,12 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
           autoLaunch: {
             type: 'boolean',
             description:
-              '默认 true：直接创建排期并立即启动无前置的入口步骤；目标模糊或高风险时设 false 仅生成待确认草案'
+              '默认 true：直接创建排期并将无前置的入口步骤立即入队。目标模糊或高风险时设 false 仅生成待确认草案'
           },
           steps: {
             type: 'array',
             minItems: 1,
-            maxItems: MAX_DELEGATED_STEPS,
+            maxItems: DEFAULT_MAX_STEPS_PER_DRAFT,
             items: {
               type: 'object',
               required: ['title', 'criteria'],
@@ -103,7 +92,7 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
     function: {
       name: 'advance_pending_subsessions',
       description:
-        '查看当前待决策/反问中的子会话列表（list），或直接向可直连的子会话发送明确答复推进执行（reply）。仅对低风险常规反问或用户明确授权的指示代答，高风险拍板必须交回用户确认。',
+        '查看当前待决策/反问中的子会话列表（list），或直接向可直连的子会话发送明确答复推进执行（reply）。仅允许原样发送托管步骤已评估为低风险的推荐答复，其他决策必须由用户在决策卡确认。',
       parameters: {
         type: 'object',
         required: ['action'],
@@ -128,10 +117,6 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
           reason: {
             type: 'string',
             description: '可选，一句说明为何可由幕僚长直接代答推进'
-          },
-          confirmedByUser: {
-            type: 'boolean',
-            description: '仅当用户在当前对话中明确批准了高风险操作时传 true，默认 false'
           }
         }
       }
@@ -167,6 +152,9 @@ export async function executeChiefOfStaffTool(
   args: Record<string, unknown>,
   ctx: ToolExecutionContext
 ): Promise<{ ok: boolean; result: unknown }> {
+  if (ctx.tagId || ctx.previewOnly) {
+    return { ok: false, result: { error: t('该操作仅允许在全局主会话中使用') } }
+  }
   if (name === 'delegate_tag_goal') {
     return executeDelegateTagGoal(args, ctx)
   }
@@ -174,18 +162,6 @@ export async function executeChiefOfStaffTool(
     return executeAdvancePendingSubsessions(args, ctx)
   }
   return { ok: false, result: { error: `Unknown chief-of-staff tool: ${name}` } }
-}
-
-interface ParsedDelegatedStep {
-  title: string
-  criteria: string
-  agentTool: AgentLauncherTool
-  durationMin: number
-  priority: TaskPriority
-  gate: 'auto' | 'human'
-  after: number[]
-  startAt: number
-  endAt: number
 }
 
 function resolveDelegationProject(args: Record<string, unknown>, ctx: ToolExecutionContext) {
@@ -198,225 +174,99 @@ function resolveDelegationProject(args: Record<string, unknown>, ctx: ToolExecut
     if (byName.length === 1) normalized.projectId = byName[0].id
   }
   const projectId = resolveChatProject(ctx.cache, normalized, true)
-  return projectId ? ctx.cache.getProjectById(projectId) : null
+  const project = projectId ? ctx.cache.getProjectById(projectId) : null
+  if (!project && (args.projectName != null || args.projectId != null)) {
+    throw new Error(t('项目 ID 无效或与项目名不符，请先查询项目列表。'))
+  }
+  return project
 }
 
-function parseDelegatedSteps(
-  rawSteps: unknown,
-  handoffMode: TagHandoffMode,
-  fallbackAgent: AgentLauncherTool,
-  nowMs: number
-): { ok: true; steps: ParsedDelegatedStep[] } | { ok: false; error: string } {
-  if (!Array.isArray(rawSteps) || rawSteps.length === 0) {
-    return { ok: false, error: t('请提供至少 1 个拆解步骤') }
-  }
-  if (rawSteps.length > MAX_DELEGATED_STEPS) {
-    return { ok: false, error: t('单次拆解步骤不能超过 {0} 项', MAX_DELEGATED_STEPS) }
-  }
-
-  const steps: ParsedDelegatedStep[] = []
-  const baseStart = nowMs + 60_000
-  for (let idx = 0; idx < rawSteps.length; idx++) {
-    const raw = rawSteps[idx] as Record<string, unknown> | null | undefined
-    const title = typeof raw?.title === 'string' ? raw.title.trim().slice(0, 160) : ''
-    const criteria = typeof raw?.criteria === 'string' ? raw.criteria.trim().slice(0, 2000) : ''
-    if (!title || !criteria) {
-      return { ok: false, error: t('请检查拆解任务的标题、验收标准、未来时段和前置依赖') }
-    }
-    const rawAfter = Array.isArray(raw?.after) ? raw.after : []
-    const after = [
-      ...new Set<number>(
-        rawAfter
-          .map((n) => (typeof n === 'string' && /^\d+$/.test(n.trim()) ? Number(n.trim()) : n))
-          .filter((n): n is number => Number.isInteger(n))
-      )
-    ]
-    if (after.some((n) => n <= 0 || n > idx)) {
-      return { ok: false, error: t('拆解步骤的前置编号无效，只能依赖前面的步骤') }
-    }
-    const durationMin =
-      typeof raw?.durationMin === 'number' && Number.isFinite(raw.durationMin)
-        ? Math.min(240, Math.max(15, Math.round(raw.durationMin)))
-        : 45
-    const defaultGate: 'auto' | 'human' =
-      handoffMode === 'step_review' ? 'human' : idx === rawSteps.length - 1 ? 'human' : 'auto'
-    const gate: 'auto' | 'human' =
-      handoffMode === 'step_review'
-        ? 'human'
-        : raw?.gate === 'auto' || raw?.gate === 'human'
-          ? raw.gate
-          : defaultGate
-    const startAt =
-      after.length > 0 ? Math.max(...after.map((n) => steps[n - 1].endAt)) + 5 * 60_000 : baseStart
-    steps.push({
-      title,
-      criteria,
-      agentTool: resolveChatAgent(raw?.agentTool) ?? fallbackAgent,
-      durationMin,
-      priority: isTaskPriority(raw?.priority) ? raw.priority : 'P1',
-      gate,
-      after,
-      startAt,
-      endAt: startAt + durationMin * 60_000
-    })
-  }
-
-  const dag = detectDependencyCycle(steps)
-  if (dag.hasCycle) return { ok: false, error: t('拆解步骤存在循环依赖，请重新调整') }
-  if (dag.maxDepth > MAX_DELEGATED_DAG_DEPTH) {
-    return { ok: false, error: t('拆解依赖层级不能超过 {0} 层', MAX_DELEGATED_DAG_DEPTH) }
-  }
-  return { ok: true, steps }
-}
-
-function launchDelegatedTasks(
-  ctx: ToolExecutionContext,
-  tag: { id: string; name: string },
-  project: { id: string; name: string } | null,
-  steps: ParsedDelegatedStep[],
-  handoffMode: TagHandoffMode
-) {
-  const workTasks = ctx.workTaskService ?? new WorkTaskService({ cache: ctx.cache, now: () => ctx.nowMs })
-  const calendarName =
-    ctx.settingsStore.getDefaultWriteCalendar() ||
-    ctx.cache.getLocalCalendarCache().defaultCalendarName ||
-    'Work'
-  const baseBranch = project
-    ? ctx.cache.listGithubBindings().find((b) => b.projectId === project.id)?.defaultBranch ?? 'main'
-    : null
-
-  const eventIds: string[] = []
-  const summaries = steps.map((step, i) => {
-    const dependsOn = step.after.map((n) => eventIds[n - 1]).filter((id): id is string => Boolean(id))
-    const gateTag =
-      step.gate === 'human' ? `[${t('关键节点·需人工确认')}]` : `[${t('托管串联·主会话自动放行')}]`
-    const launchMode: 'immediate' | 'scheduled' = dependsOn.length === 0 ? 'immediate' : 'scheduled'
-    const { event } = workTasks.createScheduledTask({
-      title: step.title,
-      startAt: step.startAt,
-      endAt: step.endAt,
-      description: `${gateTag}\n${step.criteria}`,
-      calendarName,
-      projectId: project?.id ?? null,
-      tagId: tag.id,
-      priority: step.priority,
-      agentTool: step.agentTool,
-      dependsOnEventIds: dependsOn,
-      autoCreateSession: true,
-      launchMode,
-      createWorktree: Boolean(project),
-      baseBranch,
-      deliveryMode: 'local_only'
-    })
-    eventIds.push(event.eventId)
-    ctx.createdCalendarEventIds?.push(event.eventId)
-    ctx.calendarActions.push({
-      kind: 'create',
-      summary: t('新增「{0}」({1})', event.title, formatShortRange(event.startAt, event.endAt, false)),
-      eventId: event.eventId,
-      projectName: project?.name ?? null,
-      title: event.title,
-      startAt: event.startAt,
-      endAt: event.endAt,
-      ok: true
-    })
-    ctx.undoEntries.push({ kind: 'delete_created', eventId: event.eventId })
-    return { step: i + 1, eventId: event.eventId, title: event.title, agentTool: step.agentTool, gate: step.gate, launchMode, dependsOn }
-  })
-
-  ctx.cache.updateTagGoalState(tag.id, { orchestrationState: 'active' })
-  ctx.cache.saveTaskChatMessage({
-    id: `delegate-${randomUUID()}`,
-    role: 'assistant',
-    content: t(
-      '[幕僚长立项] 目标「{0}」已拆解为 {1} 步（{2}），入口任务已立即入队启动。',
-      tag.name,
-      summaries.length,
-      handoffMode === 'managed' ? t('托管串联') : t('逐项人工确认')
-    ),
-    threadId: `tag:${tag.id}`,
-    createdAt: ctx.nowMs
-  })
-  notifyAutomationSaved(ctx)
-  ctx.calendarSessionScheduler?.requestTick(150)
-
-  return {
-    mode: 'launched' as const,
-    tagId: tag.id,
-    tagName: tag.name,
-    projectId: project?.id ?? null,
-    projectName: project?.name ?? null,
-    handoffMode,
-    eventIds,
-    steps: summaries
-  }
-}
-
-function executeDelegateTagGoal(
-  args: Record<string, unknown>,
-  ctx: ToolExecutionContext
-): { ok: boolean; result: unknown } {
+function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolExecutionContext) {
   const tagName = typeof args.tagName === 'string' ? args.tagName.trim().slice(0, 80) : ''
   const goal = typeof args.goal === 'string' ? args.goal.trim().slice(0, 2000) : ''
   const criteria = typeof args.criteria === 'string' ? args.criteria.trim().slice(0, 2000) : ''
-  if (!tagName) return { ok: false, result: { error: t('目标标签名称不能为空') } }
-  if (!goal) return { ok: false, result: { error: t('目标描述不能为空') } }
-
-  const handoffMode: TagHandoffMode = args.handoffMode === 'step_review' ? 'step_review' : 'managed'
-  const parsed = parseDelegatedSteps(args.steps, handoffMode, resolveDefaultLauncherAgent(ctx), ctx.nowMs)
-  if (!parsed.ok) return { ok: false, result: { error: parsed.error } }
-
-  const project = resolveDelegationProject(args, ctx)
-  const existingTag = ctx.cache
-    .listTags()
-    .find(
-      (item) =>
-        item.name.trim().toLowerCase() === tagName.toLowerCase() &&
-        (item.projectId ?? null) === (project?.id ?? null) &&
-        item.orchestrationState !== 'closed'
-    )
-  const tag = ctx.cache.upsertTag({
-    id: existingTag?.id,
-    name: tagName,
-    projectId: project?.id ?? null,
-    goal,
-    acceptanceCriteria: criteria || null,
-    handoffMode
-  })
-  saveProfile(ctx.cache, `tag:${tag.id}`, { context: goal, ...(criteria ? { criteria } : {}) })
-
-  if (args.autoLaunch === false) {
-    const rev = proposePlanRevision(ctx.cache, {
-      tagId: tag.id,
-      now: ctx.nowMs,
-      summary: goal,
-      steps: parsed.steps.map((s) => ({
-        title: s.title,
-        criteria: s.criteria,
-        startAt: formatLocalIso(s.startAt),
-        endAt: formatLocalIso(s.endAt),
-        agentTool: s.agentTool,
-        gate: s.gate,
-        after: s.after
-      }))
-    })
-    notifyAutomationSaved(ctx)
-    return {
-      ok: true,
-      result: {
-        mode: 'draft',
-        tagId: tag.id,
-        tagName: tag.name,
-        projectId: project?.id ?? null,
-        projectName: project?.name ?? null,
-        handoffMode,
-        planId: rev.id,
-        stepCount: rev.steps.length
-      }
-    }
+  if (!tagName) throw new Error(t('目标标签名称不能为空'))
+  if (!goal) throw new Error(t('目标描述不能为空'))
+  if (args.autoLaunch !== undefined && typeof args.autoLaunch !== 'boolean') {
+    throw new Error(t('参数 {0} 必须是布尔值。', 'autoLaunch'))
+  }
+  if (args.handoffMode !== undefined && args.handoffMode !== 'managed' && args.handoffMode !== 'step_review') {
+    throw new Error(t('请检查拆解任务的标题、验收标准、未来时段和前置依赖'))
   }
 
-  return { ok: true, result: launchDelegatedTasks(ctx, tag, project, parsed.steps, handoffMode) }
+  const { cache, nowMs: now } = ctx
+  const project = resolveDelegationProject(args, ctx)
+  const projectId = project?.id ?? null
+  const projectName = project?.name ?? null
+  const autoLaunch = args.autoLaunch !== false
+  // A transport retry may reorder JSON properties. The cache is local to this user turn.
+  const request = { projectId, tagName, goal, criteria, handoffMode: args.handoffMode, autoLaunch, steps: args.steps }
+  const previous = ctx.delegationResults?.find(entry => isDeepStrictEqual(entry.request, request))
+  if (previous) return { ok: true, result: previous.result }
+
+  const result = cache.runInTransaction(() => {
+    const existing = cache.findDuplicateTag(tagName, projectId)
+    if (existing && (existing.orchestrationState === 'closed' || existing.closedAt != null)) {
+      throw new Error(t('项目或标签已失效'))
+    }
+    if (existing && autoLaunch && getPlan(cache, existing.id)) {
+      throw new Error(t('请先确认或丢弃该标签的现有草案'))
+    }
+    // A model cannot relax an existing human approval policy.
+    const handoffMode = existing?.handoffMode === 'step_review' || args.handoffMode === 'step_review'
+      ? 'step_review' : 'managed'
+    const tag = cache.upsertTag({
+      id: existing?.id, name: tagName, projectId, goal, handoffMode,
+      acceptanceCriteria: criteria || existing?.acceptanceCriteria || null
+    })
+    saveProfile(cache, `tag:${tag.id}`, { context: goal, ...(criteria ? { criteria } : {}) })
+    const rev = proposePlanRevision(cache, {
+      tagId: tag.id, steps: args.steps, now, summary: goal,
+      sourceMessageId: ctx.userMessage?.id, defaultAgent: resolveDefaultLauncherAgent(ctx)
+    })
+    const common = { tagId: tag.id, tagName: tag.name, projectId, projectName, handoffMode }
+    cache.afterCommit(() => ctx.onTagPlanChanged?.(tag.id))
+    if (!autoLaunch) {
+      return { ...common, mode: 'draft' as const, planId: rev.id, stepCount: rev.steps.length }
+    }
+
+    const calendar = ctx.settingsStore.getDefaultWriteCalendar() || cache.getLocalCalendarCache().defaultCalendarName || 'Work'
+    const base = project ? cache.listGithubBindings().find(b => b.projectId === project.id)?.defaultBranch ?? 'main' : null
+    const service = ctx.workTaskService ?? new WorkTaskService({ cache, now: () => now })
+    const { eventIds } = confirmPlanRevision(cache, {
+      tagId: tag.id, planId: rev.id, action: 'launch'
+    }, calendar, now, base, { service })
+    const steps = rev.steps.map((step, idx) => ({
+      step: idx + 1, eventId: eventIds[idx], title: step.title, gate: step.gate, agentTool: step.agentTool,
+      dispatchState: step.after.length ? 'waiting_dependency' : 'queued',
+      launchMode: step.after.length ? 'scheduled' : 'immediate', dependsOn: step.after.map(n => eventIds[n - 1])
+    }))
+    cache.saveTaskChatMessage({
+      id: `delegate-${randomUUID()}`, role: 'assistant', threadId: `tag:${tag.id}`, createdAt: now,
+      content: t(
+        '[幕僚长立项] 目标「{0}」已拆解为 {1} 步（{2}），入口任务已入队，等待调度。',
+        tag.name, steps.length, handoffMode === 'managed' ? t('托管串联') : t('逐项人工确认')
+      )
+    })
+    return { ...common, mode: 'launched' as const, eventIds, steps }
+  })
+
+  ctx.delegationResults ??= []
+  ctx.delegationResults.push({ request, result })
+  if (result.mode === 'launched') {
+    for (const event of cache.getEffectiveCalendarEvents(new Set(result.eventIds))) {
+      ctx.createdCalendarEventIds?.push(event.eventId)
+      ctx.calendarActions.push({
+        kind: 'create', eventId: event.eventId, title: event.title, projectName,
+        summary: t('新增「{0}」({1})', event.title, formatShortRange(event.startAt, event.endAt, false)),
+        startAt: event.startAt, endAt: event.endAt, ok: true
+      })
+      ctx.undoEntries.push({ kind: 'delete_created', eventId: event.eventId })
+    }
+    ctx.calendarSessionScheduler?.requestTick(150)
+  }
+  notifyAutomationSaved(ctx)
+  return { ok: true, result }
 }
 
 async function executeAdvancePendingSubsessions(
@@ -456,14 +306,16 @@ async function executeAdvancePendingSubsessions(
   const itemId = typeof args.itemId === 'string' ? args.itemId.trim() : ''
   const sessionId = typeof args.sessionId === 'string' ? args.sessionId.trim() : ''
   const replyText = typeof args.replyText === 'string' ? args.replyText.trim() : ''
-  const confirmedByUser = args.confirmedByUser === true
+  if (args.action !== 'reply' || args.confirmedByUser !== undefined) {
+    return { ok: false, result: { error: t('仅可代答已评估为低风险的托管步骤，请在决策卡确认其他操作') } }
+  }
 
   if (!replyText) {
     return { ok: false, result: { error: t('回复内容不能为空') } }
   }
-  const target = queue.find(
-    (item) => (itemId && item.itemId === itemId) || (sessionId && item.sessionId === sessionId)
-  )
+  const matches = queue.filter(item =>
+    (itemId || sessionId) && (!itemId || item.itemId === itemId) && (!sessionId || item.sessionId === sessionId))
+  const target = matches.length === 1 ? matches[0] : null
   if (!target) {
     return { ok: false, result: { error: t('未找到对应的待处理子会话，可能已被处理') } }
   }
@@ -473,36 +325,10 @@ async function executeAdvancePendingSubsessions(
       result: { error: t('该任务不支持后台直发回复，请在待决策卡片或原客户端中操作') }
     }
   }
-  if (!confirmedByUser && HIGH_RISK_AUTO_REPLY_PATTERN.test(replyText)) {
-    return {
-      ok: false,
-      result: { error: t('回复内容涉及高风险操作，需用户明确确认后再发送') }
-    }
-  }
-  if (!confirmedByUser && target.analysis?.riskLevel === 'high') {
-    return {
-      ok: false,
-      result: { error: t('该条目为高风险决策，请交由用户在上方决策卡确认') }
-    }
-  }
-
-  const res = await triage.replyItem({
-    tool: target.tool,
-    sessionId: target.sessionId,
-    text: replyText,
-    cwd: target.cwd,
-    lastMessageTs: target.lastMessageTs,
-    rowId: target.rowId,
-    projectName: target.projectName,
-    taskTitle: target.taskTitle,
-    priority: target.priority,
-    optionKey: 'COS',
-    optionLabel: typeof args.reason === 'string' && args.reason.trim()
-      ? t('幕僚长代答：{0}', clipText(args.reason.trim(), 24))
-      : t('幕僚长代答推进'),
-    action: 'reply',
-    decidedBy: 'auto_orchestrator'
-  })
+  const reason = typeof args.reason === 'string' && args.reason.trim()
+    ? t('幕僚长代答：{0}', clipText(args.reason.trim(), 24))
+    : t('幕僚长代答推进')
+  const res = await triage.replyToManagedQuestion(target, replyText, reason)
 
   if (!res.ok) {
     return { ok: false, result: { error: res.error || t('发送回复失败') } }

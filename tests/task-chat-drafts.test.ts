@@ -375,6 +375,38 @@ async function mountChatHarness(options: {
 }
 
 describe('main chat drafts (#100)', () => {
+  it('reloads the matching tag audit after automatic handoff without clearing the composer', async () => {
+    let changed!: (thread?: string) => void
+    const unsubscribe = vi.fn()
+    const history = vi.fn(async () => [])
+    const harness = await mountChatHarness({
+      initialProps: { visible: true, rows: [], threadId: 'tag:one', windowStart: 0, windowEnd: 10,
+        onSelectRowById: vi.fn(), onOpenSettings: vi.fn() },
+      windowMock: {
+        addEventListener: vi.fn(), removeEventListener: vi.fn(),
+        api: {
+          getTaskChatHistory: history, getTaskChatMemoryStatus: async () => null,
+          getSettings: async () => ({ llmProviders: [] }), getAgentLaunchOptions: async () => [],
+          onTaskChatUpdated: (callback: typeof changed) => { changed = callback; return unsubscribe },
+          onTaskChatProgress: () => () => {}, onVoiceInputEvent: () => () => {}
+        }
+      }
+    })
+    try {
+      const input = harness.mount().find(el => el.type === 'textarea')!
+      input.props.onChange!({ target: { value: 'unsent notes' } })
+      harness.flush()
+      history.mockClear()
+      changed()
+      changed('tag:other')
+      expect(history).not.toHaveBeenCalled()
+      changed('tag:one')
+      expect(history).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ threadId: 'tag:one' }))
+      expect(harness.flush().find(el => el.type === 'textarea')!.props.value).toBe('unsent notes')
+    } finally { harness.unmount() }
+    expect(unsubscribe).toHaveBeenCalled()
+  })
+
   it('removes side-thread controls from main chat and appends injected drafts directly into the main composer', async () => {
     const baseProps = {
       visible: true,

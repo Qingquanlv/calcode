@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { autoAdvanceBlock } from './tag-chaining-coordinator'
 import { existsSync } from 'node:fs'
 import { t } from '../../shared/i18n'
 import { BACKLOG_PREFIX, canReturnToBacklog, isScheduleTime, isSubtaskClosed } from '../../shared/calendar-events'
@@ -164,15 +165,20 @@ export class WorkTaskService {
    * Atomically creates a calendar task block + automation row (optionally attached to a lightweight Tag).
    * The calendar block enters `pendingOps` so the user pushes to macOS Calendar via 「同步到 Mac」.
    */
-  createScheduledTask(input: CreateScheduledTaskInput): CreateScheduledTaskResult {
+  createScheduledTask(
+    input: CreateScheduledTaskInput,
+    handoffGate?: CalendarEventAutomation['handoffGate']
+  ): CreateScheduledTaskResult {
     const { cache } = this.deps
     const nowMs = this.now()
     const cleanTitle = input.title.trim()
     if (!cleanTitle) {
       throw new Error(t('任务标题不能为空'))
     }
-    const project = input.projectId ? cache.getProjectById(input.projectId) : null
-    const projectId = project?.id ?? input.projectId ?? null
+    const namedTag = input.tagId ? cache.getTag(input.tagId) : null
+    const projectId = input.projectId ?? namedTag?.projectId ?? null
+    const project = projectId ? cache.getProjectById(projectId) : null
+    if (projectId && !project) throw new Error(t('项目或标签已失效'))
     const projectName = project?.name ?? input.projectName?.trim() ?? null
     const priority: TaskPriority = input.priority ?? 'P1'
     const launchMode: CalendarLaunchMode = input.launchMode ?? 'immediate'
@@ -208,9 +214,8 @@ export class WorkTaskService {
     const result = cache.runInTransaction(() => {
       let tag: TagRecord | null = null
       if (input.tagId) {
-        const existing = cache.getTag(input.tagId)
-        if (!existing) throw new Error(t('未找到指定的标签'))
-        tag = existing
+        if (!namedTag) throw new Error(t('未找到指定的标签'))
+        tag = namedTag
       } else if (input.tagName?.trim()) {
         const existingDup = cache.findDuplicateTag(input.tagName.trim(), projectId)
         tag =
@@ -221,6 +226,9 @@ export class WorkTaskService {
             projectName
           })
       }
+
+      if (tag && (tag.closedAt != null || tag.orchestrationState === 'closed' ||
+          (tag.projectId && tag.projectId !== projectId))) throw new Error(t('项目或标签已失效'))
 
       // Standalone tasks have no project, tag or agent for the calendar index to infer a task from.
       const standaloneKey = !projectName && !tag && !input.agentTool
@@ -236,6 +244,10 @@ export class WorkTaskService {
         calendarName
       }, standaloneKey)
 
+      // Pre-versioned host callers passed only the exact marker. IPC and model tools
+      // pass null explicitly. Editing notes or descriptions cannot grant a gate.
+      const legacyAuto = handoffGate === undefined && input.tagId && !input.notes && !input.sourceKind &&
+        (input.description === '[托管串联·主会话自动放行]' || input.description === '[Managed chaining · Auto-advance]')
       let automation = cache.upsertCalendarAutomation(event.eventId, {
         projectId,
         projectName,
@@ -258,7 +270,7 @@ export class WorkTaskService {
         bindingId: input.bindingId ?? null,
         preRunPrompt,
         deliveryMode
-      })
+      }, legacyAuto ? 'auto' : handoffGate)
 
       if (autoCreateSession) {
         automation =
@@ -270,8 +282,10 @@ export class WorkTaskService {
       return { tag, event, automation }
     })
 
-    this.deps.onAutomationUpdated?.(result.automation)
-    this.deps.onAutomationMutated?.()
+    cache.afterCommit(() => {
+      this.deps.onAutomationUpdated?.(result.automation)
+      this.deps.onAutomationMutated?.()
+    })
     return result
   }
 
@@ -549,17 +563,23 @@ export class WorkTaskService {
     let worktreePreservedReason: string | null = null
     let worktreeCleanedAt = existing.worktreeCleanedAt ?? null
 
+    const automatic = input.closedReason === 'auto_chain_advance'
+    let sessionRuntimeState: SessionRuntimeState | null = null
+    if (existing.agentTool && existing.createdSessionId && this.deps.getSessionRuntimeState) {
+      try {
+        sessionRuntimeState = await this.deps.getSessionRuntimeState(existing.agentTool, existing.createdSessionId)
+      } catch {
+        if (automatic) return { ok: false, error: t('无法核实子会话状态，请人工验收') }
+      }
+    }
     const sessionIsBusy = Boolean(
       existing.agentTool &&
         existing.createdSessionId &&
         this.deps.isSessionBusy?.(existing.agentTool, existing.createdSessionId)
     )
-    const sessionRuntimeState =
-      existing.agentTool && existing.createdSessionId && this.deps.getSessionRuntimeState
-        ? await this.deps
-            .getSessionRuntimeState(existing.agentTool, existing.createdSessionId)
-            .catch(() => null)
-        : null
+    if (automatic && sessionRuntimeState && !['answered', 'completed'].includes(sessionRuntimeState.status)) {
+      return { ok: false, error: t('请先处理子会话中的待决问题或错误') }
+    }
     const sessionIsAnswering = sessionRuntimeState?.status === 'answering'
     const automationPreparingOrLaunching =
       !isSubtaskClosed(existing) &&
@@ -677,7 +697,8 @@ export class WorkTaskService {
           ? (existing.createdSessionId ? 'created' : 'pending')
           : undefined
 
-    const { automation } = cache.runInTransaction(() => {
+    const committed = cache.runInTransaction(() => {
+      if (automatic && autoAdvanceBlock(cache, existing)) return null
       const taskKey = cache.getTaskKeyForEvent(input.eventId)
       if (taskKey && approvedSessions) {
         // Dashboard approvals cover only the sessions verified by the IPC handler.
@@ -700,6 +721,8 @@ export class WorkTaskService {
       })
       return { automation: nextAuto }
     })
+    if (!committed) return { ok: false, error: t('该待决策项已更新，请刷新后核对再提交') }
+    const { automation } = committed
 
     if (automation) this.deps.onAutomationUpdated?.(automation)
     this.deps.onAutomationMutated?.()
@@ -1105,6 +1128,24 @@ export class WorkTaskService {
       }
     }
 
+    // Recheck after asynchronous inspection. Invalidate every outstanding confirmation
+    // before cleanup yields control to another request.
+    const nowMs = this.now()
+    const closed = cache.runInTransaction(() => {
+      const current = cache.getTag(tag.id)
+      if (!current || current.projectId !== tag.projectId ||
+          cache.listCalendarAutomationsForTag(tag.id).some(task => !isSubtaskClosed(task))) return false
+      const draft = cache.getLatestTagPlanDraft(tag.id)
+      if (draft) cache.markTagPlanRevisionDecided(draft.id, 'discarded', nowMs)
+      cache.setSetting(`plan:${tag.id}`, '')
+      cache.updateTagGoalState(tag.id, { orchestrationState: 'closed', closedAt: current.closedAt ?? nowMs })
+      return true
+    })
+    if (!closed) {
+      return { ok: false, cleanedWorktrees: 0, preservedDirtyWorktrees: preview.dirtyWorktrees.length,
+        error: t('仍有 {0} 项未完成任务，请先验收闭环后再关闭目标', cache.listCalendarAutomationsForTag(tag.id).filter(a => !isSubtaskClosed(a)).length) }
+    }
+
     let cleanedWorktrees = 0
     const project = tag.projectId ? cache.getProjectById(tag.projectId) : null
     if (input.cleanCleanWorktrees && project?.rootPath) {
@@ -1123,11 +1164,6 @@ export class WorkTaskService {
       }
     }
 
-    const nowMs = this.now()
-    cache.updateTagGoalState(input.tagId, {
-      orchestrationState: 'closed',
-      closedAt: nowMs
-    })
     this.deps.onBoardChanged?.()
     return {
       ok: true,

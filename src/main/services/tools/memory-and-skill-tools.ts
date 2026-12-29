@@ -78,14 +78,15 @@ export const MEMORY_AND_SKILL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             enum: ['memory', 'user', 'daily'],
             description: '目标记忆文件'
           },
+          title: { type: 'string', description: '可选的单行记忆标题' },
           content: {
             type: 'string',
-            description: '精炼的 Markdown 内容'
+            description: '精炼的 Markdown 内容。长期记忆先交用户审批，明确要求记住的原文可直接保存。'
           },
           mode: {
             type: 'string',
             enum: ['append', 'replace'],
-            description: '默认 append（追加去重）。replace 会覆盖全文，须先读完整原文。'
+            description: '默认 append（追加去重）。仅 daily 支持 replace，须先读完整原文。'
           },
           dateStr: {
             type: 'string',
@@ -126,27 +127,40 @@ export function formatMemoryAndSkillToolLabel(name: string, args: Record<string,
   }
 }
 
+// A tool call cannot supply its own evidence of consent. Only an unambiguous,
+// verbatim command in this turn may bypass review, including the proposed title.
+function confirmedMemoryText(message: string | undefined, title: string, content: string): boolean {
+  if (!message) return false
+  const command = message.trim().match(/^(?:请?(?:记住|记下|保存到长期记忆)|(?:please\s+)?remember\b)\s*[:：]?\s*(.+)$/iu)
+  if (!command) return false
+  const literal = command[1].trim().replace(/[。.]$/, '')
+  if (/[?？]/.test(literal)) return false
+  const value = content.replace(/[。.]$/, '')
+  return literal === value || (title !== '' && (literal === `${title}: ${value}` || literal === `${title}：${value}`))
+}
+
 function executeMemoryTool(
   name: string,
   args: Record<string, unknown>,
   store: MemoryStore,
-  nowMs: number
+  nowMs: number,
+  message: ToolExecutionContext['userMessage']
 ): { ok: boolean; result: unknown } {
   const fail = (error: string) => ({ ok: false, result: { error } })
   if (name === 'memory_search') {
     const query = String(args.query ?? '')
-    const hits = store.searchMemory(query, Number(args.limit) || 10)
+    const hits = store.searchMemory(query, Number(args.limit) || 10, nowMs)
     return { ok: true, result: { query, total: hits.length, hits } }
   }
 
   if (name === 'memory_get') {
     if (typeof args.path !== 'string') return fail('请指定要读取的记忆文件')
-    const result = store.readMemoryFile(args.path)
+    const result = store.readMemoryFile(args.path, nowMs)
     return { ok: result.ok, result }
   }
 
   if (name !== 'memory_write') return fail('不支持此记忆工具')
-  const { target, content, mode, dateStr, title, explicitUserCommand, userQuote } = args
+  const { target, content, mode, dateStr } = args
   if (target !== 'memory' && target !== 'user' && target !== 'daily') {
     return fail('target 必须为 memory、user 或 daily 之一')
   }
@@ -155,15 +169,25 @@ function executeMemoryTool(
   if (dateStr !== undefined && (typeof dateStr !== 'string' || target !== 'daily')) {
     return fail('仅 daily 可指定 YYYY-MM-DD 格式的日期')
   }
-  if (store.hasMetadataCache() && (target === 'memory' || target === 'user')) {
+  if (target === 'memory' || target === 'user') {
+    if (mode === 'replace') return fail(t('请在记忆编辑器中确认全文替换'))
+    const title = typeof args.title === 'string' ? args.title.trim() : ''
+    const confirmed = confirmedMemoryText(message?.content, title, content.trim())
+    if (!store.hasMetadataCache()) {
+      if (!confirmed) return fail(t('未初始化记忆元数据存储'))
+      const result = store.writeMemory({ target, content, mode, nowMs })
+      return { ok: result.ok, result }
+    }
     try {
       const tracked = store.proposeOrWriteTrackedMemory({
         target,
-        title: typeof title === 'string' && title.trim() ? title.trim() : content.trim().slice(0, 24),
+        title: title && (!confirmed || message?.content.includes(title)) ? title : content.trim().split('\n')[0].slice(0, 24),
         content: content.trim(),
-        provenance: explicitUserCommand === true ? 'user_confirmed' : 'agent_candidate',
-        explicitUserCommand: explicitUserCommand === true,
-        userQuote: typeof userQuote === 'string' ? userQuote : null,
+        provenance: confirmed ? 'user_confirmed' : 'agent_candidate',
+        explicitUserCommand: confirmed,
+        userQuote: confirmed ? message?.content : null,
+        sourceMessageId: message?.id,
+        sourceThreadId: message?.threadId,
         nowMs
       })
       return { ok: tracked.ok, result: tracked }
@@ -206,7 +230,7 @@ export function executeMemoryAndSkillTool(
 
   if (name === 'memory_search' || name === 'memory_get' || name === 'memory_write') {
     if (!ctx.memoryStore) return { ok: false, result: { error: '当前未启用本地长期记忆存储' } }
-    return executeMemoryTool(name, rawArgs, ctx.memoryStore, ctx.nowMs)
+    return executeMemoryTool(name, rawArgs, ctx.memoryStore, ctx.nowMs, ctx.userMessage)
   }
 
   return { ok: false, result: { error: `未知记忆/技能工具: ${name}` } }

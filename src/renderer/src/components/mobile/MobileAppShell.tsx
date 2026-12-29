@@ -35,7 +35,6 @@ import type {
   AttachedCalendarEventRef,
   CalendarEventAutomation,
   CalendarEventItem,
-  DeterministicBriefing,
   GanttRow,
   MemoryEntryMeta,
   ProjectRecord,
@@ -53,6 +52,7 @@ import { MobileCalendarView } from './MobileCalendarView'
 import { MobileChatView } from './MobileChatView'
 import { MobileGanttView } from './MobileGanttView'
 import { useHomeAction } from './useHomeAction'
+import { useBriefing } from '../../hooks/useChiefOfStaff'
 import { buildHomeOverview, MobileHomeView } from './MobileHomeView'
 import { MobileOnboardingView } from './MobileOnboardingView'
 import { MobileProfileView } from './MobileProfileView'
@@ -136,7 +136,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [focusKey, setFocusKey] = useState(0)
   const [mainChat, setMainChat] = useState(false)
   const [activeTagChatId, setActiveTagChatId] = useState<string | null>(null)
-  const [briefing, setBriefing] = useState<DeterministicBriefing | null>(null)
+  const { briefing, period, setPeriod } = useBriefing(
+    snapshot.status === 'connected' && activeTab === 'home' ? snapshot.activeHost?.id ?? null : null
+  )
   const [memoryMeta, setMemoryMeta] = useState<MemoryEntryMeta[]>([])
   const [memorySheetOpen, setMemorySheetOpen] = useState(false)
   const quota = useQuotaSnapshot({
@@ -316,7 +318,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setAttachedEvents([])
     setMainChat(false)
     setActiveTagChatId(null)
-    setBriefing(null)
     setMemoryMeta([])
     setMemorySheetOpen(false)
     setSelectedSessionRowId(null)
@@ -335,7 +336,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     const hostIdAtStart = activeHostIdRef.current
     setIsLoading(true)
     try {
-      const [boardRes, triageRes, calCacheRes, autoRes, projRes, tagRes, agentRes, briefingRes, memoryMetaRes] = await Promise.allSettled(
+      const [boardRes, triageRes, calCacheRes, autoRes, projRes, tagRes, agentRes, memoryMetaRes] = await Promise.allSettled(
         [
           window.api.getBoard(windowStart, windowEnd, { background: true }),
           window.api.listTriageQueue(),
@@ -344,7 +345,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
           window.api.listProjects({ metadataOnly: true }),
           window.api.listTags(),
           window.api.getAgentLaunchOptions(),
-          window.api.getChiefOfStaffBriefing?.({ kind: 'morning' }) ?? Promise.resolve(null),
           window.api.listMemoryEntriesMeta?.() ?? Promise.resolve([])
         ]
       )
@@ -366,7 +366,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       if (projRes.status === 'fulfilled' && Array.isArray(projRes.value)) setProjects(projRes.value)
       if (tagRes.status === 'fulfilled' && Array.isArray(tagRes.value)) setTags(tagRes.value)
       if (agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)) setAgentOptions(agentRes.value)
-      if (briefingRes.status === 'fulfilled') setBriefing(briefingRes.value ?? null)
       if (memoryMetaRes.status === 'fulfilled' && Array.isArray(memoryMetaRes.value)) {
         setMemoryMeta(memoryMetaRes.value)
       }
@@ -852,6 +851,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     try {
       const res = await window.api.approveCandidateMemory?.(id)
       if (!res?.ok) {
+        void loadWorkspaceData()
         showToast(res?.error || t('更新记忆状态失败'), 'error')
         return
       }
@@ -868,7 +868,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     try {
       const res = await window.api.resolveMemoryConflict?.({ entryId, resolution })
       if (!res?.ok) {
-        showToast(t('更新记忆状态失败'), 'error')
+        void loadWorkspaceData()
+        showToast(res?.error || t('更新记忆状态失败'), 'error')
         return
       }
       showToast(
@@ -920,6 +921,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             onStopTask={handleStopTask}
             onAcceptTask={handleAcceptTask}
             briefing={briefing}
+            briefingPeriod={period}
+            onBriefingPeriodChange={setPeriod}
             memoryPendingCount={memoryPendingCount}
             onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
             quotaSnapshot={quota.snapshot ?? null}

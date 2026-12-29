@@ -38,6 +38,47 @@ describe('TagSharedDirStrip async safety and error feedback', () => {
     vi.unstubAllGlobals()
   })
 
+  it('refreshes only its own task handoffs, updates open previews and removes subscriptions', async () => {
+    const { TagSharedDirStrip } = await vi.importActual<{
+      TagSharedDirStrip: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/TagSharedDirStrip')
+    let change!: (task: { tagId: string }) => void
+    const unsubscribe = vi.fn()
+    let version = 0
+    const listTagSharedFiles = vi.fn(async () => ({
+      dirPath: '/tmp/shared/one',
+      files: version ? [{ name: 'delivery.txt', sizeBytes: 12, updatedAt: version, isMarkdown: false }] : []
+    }))
+    window.api = {
+      listTagSharedFiles,
+      readTagSharedFile: async () => ({ ok: true, content: 'version-' + version }),
+      onCalendarAutomationUpdated: (cb: typeof change) => { change = cb; return unsubscribe }
+    }
+    await act(async () => root.render(createElement(TagSharedDirStrip, { tagId: 'one' })))
+    const toggle = host.querySelector('button') as HTMLButtonElement
+    await act(async () => toggle.click())
+    version++
+    await act(async () => change({ tagId: 'other' }))
+    expect(listTagSharedFiles).toHaveBeenCalledTimes(1)
+    await act(async () => change({ tagId: 'one' }))
+    expect(host.textContent).toContain('delivery.txt')
+    const file = Array.from(host.querySelectorAll('button')).find(b => b.textContent === 'delivery.txt')!
+    await act(async () => file.click())
+    expect(host.textContent).toContain('version-1')
+    version++
+    await act(async () => change({ tagId: 'one' }))
+    expect(host.textContent).toContain('version-2')
+    version = 0
+    await act(async () => { window.dispatchEvent(new window.Event('focus')) })
+    expect(host.textContent).not.toContain('delivery.txt')
+    expect(host.textContent).not.toContain('version-2')
+    await act(async () => root.render(null))
+    expect(unsubscribe).toHaveBeenCalledTimes(1)
+    const calls = listTagSharedFiles.mock.calls.length
+    window.dispatchEvent(new window.Event('focus'))
+    expect(listTagSharedFiles).toHaveBeenCalledTimes(calls)
+  })
+
   it('ignores stale listTagSharedFiles and readTagSharedFile responses and displays openTagSharedDir errors', async () => {
     const { TagSharedDirStrip } = await vi.importActual<{
       TagSharedDirStrip: ComponentType<Record<string, unknown>>

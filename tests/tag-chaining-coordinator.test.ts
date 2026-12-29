@@ -316,6 +316,7 @@ describe('TagChainingCoordinator (managed chaining auto-advance)', () => {
 
     const scheduler = new CalendarSessionScheduler({
       cache: db,
+      tagSharedBaseDir: join(tempDirs.at(-1)!, 'shared'),
       now: () => runNow,
       onAutomationUpdated: (automation) => {
         if (automation.eventId === step2Id && automation.createdSessionId === 'sess-chain-2') {

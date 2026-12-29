@@ -26,12 +26,21 @@ export type WorkTask = Pick<
   | 'dependsOnEventIds'
   | 'runState'
   | 'status'
+  | 'handoffGate'
   | 'autoCreateSession'
   | 'closedAt'
-> & { title: string; endAt: number }
+> & { title: string; endAt: number; queueReason?: string }
+export interface DailyBudgetReview {
+  tagId: string
+  key: string
+  titles: string[]
+  reason: string
+}
 export interface WorkSnapshot {
+  dailyBudgetReviews?: DailyBudgetReview[]
   events: WorkEvent[]
   tasks: WorkTask[]
+  completedManualEventIds?: string[]
   tags: TagRecord[]
   projects?: Array<{ id: string; name: string }>
   profiles: Partial<Record<WorkScope, WorkProfile>>
@@ -85,7 +94,7 @@ export function inScope(scope: string | null | undefined, task: Pick<ReviewEntry
 
 const minute = 60_000
 export function buildReviewAgenda(
-  { events, tasks, tags }: WorkSnapshot,
+  { events, tasks, tags, completedManualEventIds = [] }: WorkSnapshot,
   items: TriageQueueItem[],
   now: number,
   chatStates: Readonly<Record<string, TaskChatState>> = {}
@@ -101,7 +110,8 @@ export function buildReviewAgenda(
         used: 0,
         available: 0,
         capacity,
-        bufferMinutes: Math.max(0, Math.round(capacity * 0.2))
+        // The smallest review takes five minutes. Keep shorter windows usable.
+        bufferMinutes: capacity >= 25 ? Math.round(capacity * 0.2) : 0
       }
     })
   const taskMap = new Map(tasks.map((task) => [task.eventId, task]))
@@ -109,9 +119,19 @@ export function buildReviewAgenda(
   const impact = new Map<string, number>()
   const closed = (task?: WorkTask) =>
     task?.closedAt || ['cancelled', 'completed', 'dropped'].includes(task?.runState ?? '')
+  const completed = new Set(completedManualEventIds)
   for (const task of tasks) {
-    if (!closed(task))
-      for (const id of task.dependsOnEventIds ?? []) impact.set(id, (impact.get(id) ?? 0) + 1)
+    if (task.runState === 'completed') completed.add(task.eventId)
+    else if (closed(task) || task.runState === 'failed' || task.status === 'failed' || task.status === 'interrupted') {
+      completed.delete(task.eventId)
+    }
+  }
+  for (const task of tasks) {
+    if (closed(task) || !task.dependsOnEventIds?.length) continue
+    const remaining = [...new Set(task.dependsOnEventIds)].filter(id => !completed.has(id))
+    if (remaining.length !== 1) continue
+    const [id] = remaining
+    impact.set(id, (impact.get(id) ?? 0) + 1)
   }
   const latest = new Map<string, TriageQueueItem>()
   for (const item of items) {
@@ -219,7 +239,7 @@ export function buildReviewAgenda(
   for (const entry of queue) {
     const duration = entry.minutes * minute
     const slot = windows.find((w) => {
-      if (w.used + entry.minutes > w.capacity || !inScope(w.reviewScope, entry)) return false
+      if (w.used + entry.minutes > w.capacity - (w.bufferMinutes ?? 0) || !inScope(w.reviewScope, entry)) return false
       let at = Math.max(w.startAt, Math.ceil(entry.readyAt / minute) * minute)
       let index = firstBusyAfter(at)
       while (index < occupied.length && occupied[index].at < at + duration) {
@@ -298,6 +318,9 @@ export interface Breakdown {
     after: number[]
     agentTool: CalendarEventAutomation['agentTool']
     gate?: 'auto' | 'human'
+    priority?: CalendarEventAutomation['priority']
+    /** Generated from durations. Only these steps can move when confirmation is late. */
+    relativeTime?: boolean
   }>
 }
 

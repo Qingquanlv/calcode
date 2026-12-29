@@ -96,11 +96,15 @@ async function bounded<T>(read: (signal: AbortSignal) => Promise<T>, parent?: Ab
   }
 }
 
+function hasQuotaData(item: QuotaItem): boolean {
+  return item.usedPct !== null || Boolean(item.groups?.length || item.prepaidBalance) || item.localUsage?.tokens7d != null
+}
+
 function failed(item: QuotaItem, error: unknown): QuotaItem {
   const code = (error as NodeJS.ErrnoException | null)?.code
   const unavailableReason = error === 'timeout' ? 'timeout'
     : code === 'EACCES' || code === 'EPERM' ? 'permission_denied' : 'read_failed'
-  return { ...item, status: item.usedPct !== null || item.localUsage?.tokens7d != null ? 'stale' : 'error',
+  return { ...item, status: hasQuotaData(item) ? 'stale' : 'error',
     unavailableReason }
 }
 
@@ -169,7 +173,7 @@ export class ProviderQuotaService {
     const items = tools.map(tool => empty('agent', tool, tool === 'codex' ? 'no_sample' : 'unsupported'))
     const applyFallback = (item: QuotaItem, error: unknown, requirePriorData: boolean) => {
       const prior = previousItems?.find(row => row.id === item.id)
-      const hasPriorData = Boolean(prior && (prior.usedPct !== null || prior.groups?.length || prior.prepaidBalance))
+      const hasPriorData = prior && hasQuotaData(prior)
       if (requirePriorData && !hasPriorData) return
       const fallback = failed(hasPriorData && prior ? currentQuota(prior, Date.now()) : item, error)
       Object.assign(item, fallback, { localUsage: item.localUsage })

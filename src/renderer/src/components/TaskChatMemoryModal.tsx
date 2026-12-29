@@ -111,6 +111,7 @@ export const TaskChatMemoryModal = memo(function TaskChatMemoryModal({
     try {
       const res = await window.api.approveCandidateMemory?.(id)
       if (!res?.ok) {
+        await refreshMetaEntries()
         setMemoryFeedback(res?.error || t('更新记忆状态失败'))
         return
       }
@@ -125,7 +126,8 @@ export const TaskChatMemoryModal = memo(function TaskChatMemoryModal({
     try {
       const res = await window.api.resolveMemoryConflict?.({ entryId: id, resolution: choice })
       if (!res?.ok) {
-        setMemoryFeedback(t('更新记忆状态失败'))
+        await refreshMetaEntries()
+        setMemoryFeedback(res?.error || t('更新记忆状态失败'))
         return
       }
       await reloadMemoryAndMeta(choice === 'keep_new' ? t('已采纳新记忆并替换冲突项') : t('已保留原记忆并关闭冲突'))

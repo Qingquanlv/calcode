@@ -6,9 +6,6 @@ import type { CalendarEventAutomation } from '../../shared/types'
 import type { AppCacheDb } from '../db/app-cache'
 import type { WorkTaskService } from './work-task-service'
 
-const AUTO_GATE_MARKERS = ['[托管串联·主会话自动放行]', '[Managed chaining · Auto-advance]']
-const HUMAN_GATE_MARKERS = ['[关键节点·需人工确认]', '[Key gate · Human review]']
-
 export interface TagChainAdvanceResult {
   advanced: boolean
   reason:
@@ -33,10 +30,26 @@ export interface TagChainingCoordinatorDeps {
   now?: () => number
 }
 
-export function isManagedAutoGateDescription(description: string | null | undefined): boolean {
-  if (!description) return false
-  if (HUMAN_GATE_MARKERS.some((marker) => description.includes(marker))) return false
-  return AUTO_GATE_MARKERS.some((marker) => description.includes(marker))
+// Also called inside WorkTaskService's completion transaction, after the asynchronous
+// runtime probe. Two branches finishing together must leave one task for final review.
+export function autoAdvanceBlock(
+  cache: AppCacheDb,
+  expected: CalendarEventAutomation
+): TagChainAdvanceResult['reason'] | null {
+  const current = cache.getCalendarAutomation(expected.eventId)
+  if (!current || current.updatedAt !== expected.updatedAt || current.tagId !== expected.tagId ||
+      current.createdSessionId !== expected.createdSessionId || current.runState !== 'ready' ||
+      current.lastError || isSubtaskClosed(current)) return 'not_ready'
+  const tag = current.tagId ? cache.getTag(current.tagId) : null
+  if (!tag || tag.projectId !== current.projectId) return 'no_tag'
+  if (tag.orchestrationState === 'closed' || tag.closedAt != null) return 'tag_closed'
+  if (tag.handoffMode !== 'managed') return 'step_review_mode'
+  if (current.handoffGate !== 'auto') return 'human_gate'
+  if (cache.listGithubTriggerEvents().some(ev =>
+    ev.status === 'observing' && ev.calendarEventIds.includes(current.eventId))) return 'has_pending_comments'
+  if (!cache.listCalendarAutomationsForTag(tag.id).some(task =>
+    task.eventId !== current.eventId && !isSubtaskClosed(task))) return 'final_open_task'
+  return null
 }
 
 /**
@@ -55,53 +68,9 @@ export class TagChainingCoordinator {
 
   async tryAutoAdvance(automation: CalendarEventAutomation): Promise<TagChainAdvanceResult> {
     const { cache, workTaskService } = this.deps
-    if (
-      automation.runState !== 'ready' ||
-      Boolean(automation.lastError) ||
-      isSubtaskClosed(automation)
-    ) {
-      return { advanced: false, reason: 'not_ready', unlockedEventIds: [] }
-    }
-
-    const hasPendingComments = cache
-      .listGithubTriggerEvents()
-      .some((ev) => ev.status === 'observing' && ev.calendarEventIds.includes(automation.eventId))
-    if (hasPendingComments) {
-      return { advanced: false, reason: 'has_pending_comments', unlockedEventIds: [] }
-    }
-
-    if (!automation.tagId) {
-      return { advanced: false, reason: 'no_tag', unlockedEventIds: [] }
-    }
-
-    const tag = cache.getTag(automation.tagId)
-    if (!tag) {
-      return { advanced: false, reason: 'no_tag', unlockedEventIds: [] }
-    }
-    if (tag.orchestrationState === 'closed' || Boolean(tag.closedAt)) {
-      return { advanced: false, reason: 'tag_closed', tagId: tag.id, unlockedEventIds: [] }
-    }
-    if (tag.handoffMode === 'step_review') {
-      return { advanced: false, reason: 'step_review_mode', tagId: tag.id, unlockedEventIds: [] }
-    }
-
-    const allTagTasks = cache.listCalendarAutomationsForTag(tag.id)
-    const eventIds = new Set(allTagTasks.map((task) => task.eventId))
-    eventIds.add(automation.eventId)
-    const events = cache.getEffectiveCalendarEvents(eventIds)
-    const eventsById = new Map(events.map((ev) => [ev.eventId, ev]))
-    const currentEvent = eventsById.get(automation.eventId)
-
-    if (!isManagedAutoGateDescription(currentEvent?.notes)) {
-      return { advanced: false, reason: 'human_gate', tagId: tag.id, unlockedEventIds: [] }
-    }
-
-    const otherOpenTasks = allTagTasks.filter(
-      (task) => task.eventId !== automation.eventId && !isSubtaskClosed(task)
-    )
-    if (otherOpenTasks.length === 0) {
-      return { advanced: false, reason: 'final_open_task', tagId: tag.id, unlockedEventIds: [] }
-    }
+    const blocked = autoAdvanceBlock(cache, automation)
+    if (blocked) return { advanced: false, reason: blocked, tagId: automation.tagId ?? undefined, unlockedEventIds: [] }
+    const tagId = automation.tagId!
 
     const completed = await workTaskService.completeSubtask({
       eventId: automation.eventId,
@@ -109,11 +78,15 @@ export class TagChainingCoordinator {
       autoCleanIfClean: false
     })
     if (!completed.ok) {
-      return { advanced: false, reason: 'complete_failed', tagId: tag.id, unlockedEventIds: [] }
+      return { advanced: false, reason: 'complete_failed', tagId, unlockedEventIds: [] }
     }
 
     // Re-read tag tasks after completion to evaluate newly unlocked downstream dependents.
-    const refreshedTagTasks = cache.listCalendarAutomationsForTag(tag.id)
+    const refreshedTagTasks = cache.listCalendarAutomationsForTag(tagId)
+    const events = cache.getEffectiveCalendarEvents(new Set(refreshedTagTasks.map(task => task.eventId)))
+    const eventsById = new Map(events.map(event => [event.eventId, event]))
+    const currentEvent = eventsById.get(automation.eventId)
+    const otherOpenTasks = refreshedTagTasks.filter(task => !isSubtaskClosed(task))
     const depCtx = {
       automationsByEventId: new Map(refreshedTagTasks.map((task) => [task.eventId, task])),
       eventsById,
@@ -157,15 +130,15 @@ export class TagChainingCoordinator {
       id: `chain-${randomUUID()}`,
       role: 'assistant',
       content: auditContent,
-      threadId: `tag:${tag.id}`,
+      threadId: `tag:${tagId}`,
       createdAt: nowMs
     })
 
-    this.deps.onChainAdvanced?.(tag.id, unlockedEventIds)
+    this.deps.onChainAdvanced?.(tagId, unlockedEventIds)
     return {
       advanced: true,
       reason: 'advanced',
-      tagId: tag.id,
+      tagId,
       unlockedEventIds
     }
   }

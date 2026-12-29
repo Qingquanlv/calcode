@@ -315,6 +315,15 @@ export class TaskDeliveryVerifier {
       return this.commitRunState(eventId, 'failed', outcome.resultError)
     }
 
+    // A successful process exit cannot override an explicit failure or a review request.
+    if (report && (report.status !== 'ready' || report.verifyPassed === false || report.needsHumanReason)) {
+      const state = report.status === 'ready'
+        ? (report.verifyPassed === false ? 'failed' : 'waiting_human')
+        : report.status
+      const reason = report.needsHumanReason || report.summary || t('执行报告未通过验收，请人工核查')
+      return this.commitRunState(eventId, state, state === 'in_review' ? null : reason)
+    }
+
     // Interactive manual chat turns in SessionDetailDrawer never auto-push or auto-create PRs.
     if (turnOrigin === 'manual_chat') {
       const targetState: SubtaskRunState = automation.prNumber ? 'in_review' : 'ready'
@@ -328,8 +337,16 @@ export class TaskDeliveryVerifier {
     const workDir = automation.worktreePath || project?.rootPath || automation.projectPath || ''
     if (workDir) {
       const inspectWt = this.deps.getWorktreeSummary ?? getWorktreeSummary
-      const wt = await inspectWt(workDir, automation.baseBranch ?? binding?.defaultBranch)
-      if (wt.exists && wt.aheadCount === 0 && wt.dirtyFiles === 0) {
+      const wt = await inspectWt(workDir, automation.baseBranch ?? binding?.defaultBranch).catch(() => null)
+      // A completed probe belongs to the run that started it. Never publish or
+      // approve an earlier result over a failure, cancellation, or a newer run.
+      if (this.stopped || cache.isClosed) return null
+      const current = cache.getCalendarAutomation(eventId)
+      if (!current || current.updatedAt !== automation.updatedAt || current.runState !== automation.runState ||
+          current.activeRunId !== automation.activeRunId || current.createdSessionId !== automation.createdSessionId ||
+          current.status !== automation.status || isSubtaskClosed(current)) return current
+      if (!wt?.exists) return this.commitRunState(eventId, 'waiting_human', t('无法检查工作目录，请人工核查交付结果'))
+      if (wt.aheadCount === 0 && wt.dirtyFiles === 0) {
         return this.commitRunState(
           eventId,
           'waiting_human',
@@ -390,42 +407,37 @@ export class TaskDeliveryVerifier {
             t('自动推送分支失败：{0}', pushRes.error || t('操作失败'))
           )
         }
-        const committed = this.commitRunState(eventId, automation.prNumber ? 'in_review' : 'ready', null)
-        if (committed && committed.runState === 'ready') {
-          await this.deps.onAutomationReady?.(committed)
-        }
-        return cache.getCalendarAutomation(eventId) ?? committed
-      }
-
-      // deliveryMode === 'create_pr' and no PR yet
-      const creating = cache.updateCalendarAutomationRuntime(eventId, {
-        runState: 'running',
-        lastError: t('正在推送并创建 PR/MR…')
-      })
-      if (creating) this.deps.onAutomationUpdated?.(creating)
-
-      const prRes = await this.executePublishAction({
-        eventId,
-        action: 'create_pr',
-        prBody: report?.summary || undefined
-      })
-      const stoppedAfterPr = finalizeStoppingIfRequested()
-      if (stoppedAfterPr) return stoppedAfterPr
-      if (!prRes.ok) {
-        return this.commitRunState(
-          eventId,
-          'waiting_human',
-          t('自动创建 PR/MR 失败：{0}', prRes.error || t('操作失败'))
-        )
-      }
-      const updatedAuto = prRes.automation ?? cache.getCalendarAutomation(eventId)
-      if (prRes.prNumber && !prRes.existed) {
-        this.deps.sendNotification?.({
-          title: t('已自动创建 PR #{0}', prRes.prNumber),
-          body: prRes.prUrl || t('已提交改动并创建远端 PR/MR，等待人工确认关闭任务')
+      } else {
+        // deliveryMode === 'create_pr' and no PR yet
+        const creating = cache.updateCalendarAutomationRuntime(eventId, {
+          runState: 'running',
+          lastError: t('正在推送并创建 PR/MR…')
         })
+        if (creating) this.deps.onAutomationUpdated?.(creating)
+
+        const prRes = await this.executePublishAction({
+          eventId,
+          action: 'create_pr',
+          prBody: report?.summary || undefined
+        })
+        const stoppedAfterPr = finalizeStoppingIfRequested()
+        if (stoppedAfterPr) return stoppedAfterPr
+        if (!prRes.ok) {
+          return this.commitRunState(
+            eventId,
+            'waiting_human',
+            t('自动创建 PR/MR 失败：{0}', prRes.error || t('操作失败'))
+          )
+        }
+        const updatedAuto = prRes.automation ?? cache.getCalendarAutomation(eventId)
+        if (prRes.prNumber && !prRes.existed) {
+          this.deps.sendNotification?.({
+            title: t('已自动创建 PR #{0}', prRes.prNumber),
+            body: prRes.prUrl || t('已提交改动并创建远端 PR/MR，等待人工确认关闭任务')
+          })
+        }
+        return updatedAuto
       }
-      return updatedAuto
     } catch (err) {
       const stoppedOnErr = finalizeStoppingIfRequested()
       if (stoppedOnErr) return stoppedOnErr
@@ -438,6 +450,11 @@ export class TaskDeliveryVerifier {
     } finally {
       this.deliveringEventIds.delete(eventId)
     }
+
+    // The commit is now complete. Release the delivery lock before attempting managed handoff.
+    const committed = this.commitRunState(eventId, automation.prNumber ? 'in_review' : 'ready', null)
+    if (committed?.runState === 'ready') await this.deps.onAutomationReady?.(committed)
+    return cache.getCalendarAutomation(eventId) ?? committed
   }
 
   /**

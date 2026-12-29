@@ -16,7 +16,9 @@ export const TagSharedDirStrip = memo(function TagSharedDirStrip({ tagId, tagNam
   const [dirPath, setDirPath] = useState('')
   const [loading, setLoading] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [activeFileName, setActiveFileName] = useState<string | null>(null)
+  const [selection, setSelection] = useState<{ tagId: string; name: string } | null>(null)
+  const activeFileName = selection && selection.tagId === tagId ? selection.name : null
+  const activeFile = files.find(file => file.name === activeFileName)
   const [previewContent, setPreviewContent] = useState<string | null>(null)
   const [previewTruncated, setPreviewTruncated] = useState(false)
   const [previewError, setPreviewError] = useState<string | null>(null)
@@ -25,7 +27,6 @@ export const TagSharedDirStrip = memo(function TagSharedDirStrip({ tagId, tagNam
 
   const mountedRef = useRef(true)
   const listReqIdRef = useRef(0)
-  const previewReqIdRef = useRef(0)
 
   useEffect(() => {
     mountedRef.current = true
@@ -55,21 +56,54 @@ export const TagSharedDirStrip = memo(function TagSharedDirStrip({ tagId, tagNam
 
   useEffect(() => {
     listReqIdRef.current += 1
-    previewReqIdRef.current += 1
     setExpanded(false)
-    setActiveFileName(null)
+    setFiles([])
+    setDirPath('')
+    setSelection(null)
     setPreviewContent(null)
     setPreviewError(null)
     setLoadingPreview(false)
     setOpenError(null)
     if (!tagId) {
-      setFiles([])
-      setDirPath('')
       setLoading(false)
       return
     }
     void refreshFiles()
+    const unsubscribe = window.api?.onCalendarAutomationUpdated?.(task => {
+      if (task.tagId === tagId) void refreshFiles()
+    })
+    window.addEventListener('focus', refreshFiles)
+    return () => {
+      unsubscribe?.()
+      window.removeEventListener('focus', refreshFiles)
+    }
   }, [tagId, refreshFiles])
+
+  useEffect(() => {
+    setPreviewContent(null)
+    setPreviewError(null)
+    if (!tagId || !selection || !activeFileName || !activeFile) {
+      setLoadingPreview(false)
+      if (selection) setSelection(null)
+      return
+    }
+    let cancelled = false
+    setLoadingPreview(true)
+    void window.api.readTagSharedFile({ tagId, fileName: activeFileName }).then(res => {
+      if (cancelled) return
+      if (res.ok) {
+        setPreviewContent(res.content ?? '')
+        setPreviewTruncated(Boolean(res.truncated))
+      } else {
+        setPreviewError(res.error || t('共享文件不存在或无法读取'))
+      }
+    }).catch(err => {
+      if (!cancelled) setPreviewError(err instanceof Error ? err.message : t('共享文件不存在或无法读取'))
+    }).finally(() => {
+      if (!cancelled) setLoadingPreview(false)
+    })
+    return () => { cancelled = true }
+  }, [tagId, selection, activeFileName, activeFile?.updatedAt, activeFile?.sizeBytes])
 
   if (!tagId) return null
 
@@ -91,37 +125,8 @@ export const TagSharedDirStrip = memo(function TagSharedDirStrip({ tagId, tagNam
     }
   }
 
-  const handleSelectFile = async (fileName: string) => {
-    if (activeFileName === fileName && previewContent !== null) {
-      previewReqIdRef.current += 1
-      setActiveFileName(null)
-      setPreviewContent(null)
-      setPreviewError(null)
-      setLoadingPreview(false)
-      return
-    }
-    const reqId = ++previewReqIdRef.current
-    setActiveFileName(fileName)
-    setPreviewError(null)
-    setPreviewContent(null)
-    setLoadingPreview(true)
-    try {
-      const res = await window.api.readTagSharedFile({ tagId, fileName })
-      if (!mountedRef.current || previewReqIdRef.current !== reqId) return
-      if (res.ok) {
-        setPreviewContent(res.content ?? '')
-        setPreviewTruncated(Boolean(res.truncated))
-      } else {
-        setPreviewError(res.error || t('共享文件不存在或无法读取'))
-      }
-    } catch (err) {
-      if (!mountedRef.current || previewReqIdRef.current !== reqId) return
-      setPreviewError(err instanceof Error ? err.message : t('共享文件不存在或无法读取'))
-    } finally {
-      if (mountedRef.current && previewReqIdRef.current === reqId) {
-        setLoadingPreview(false)
-      }
-    }
+  const handleSelectFile = (name: string) => {
+    setSelection(activeFileName === name && !previewError ? null : { tagId, name })
   }
 
   const shortDir = dirPath ? dirPath.replace(/^\/Users\/[^/]+/, '~') : `~/.calcode/shared/${tagId}`
@@ -219,13 +224,7 @@ export const TagSharedDirStrip = memo(function TagSharedDirStrip({ tagId, tagNam
                 <span className="text-[11px] font-medium text-[#1F2329] truncate">{activeFileName}</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    previewReqIdRef.current += 1
-                    setActiveFileName(null)
-                    setPreviewContent(null)
-                    setPreviewError(null)
-                    setLoadingPreview(false)
-                  }}
+                  onClick={() => setSelection(null)}
                   aria-label={t('关闭预览')}
                   className="size-5 rounded inline-flex items-center justify-center text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F5F6F7] cursor-pointer"
                 >

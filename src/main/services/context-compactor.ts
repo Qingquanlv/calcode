@@ -110,6 +110,7 @@ export function extractCriticalIdentifiers(
   const reads: ChatTranscriptEntry[] = []
   for (let i = entries.length - 1; i >= 0; i -= 1) {
     const e = entries[i]
+    if (e.role === 'tool' && (e.toolName === 'memory_get' || e.toolName === 'memory_search')) continue
     if (e.role === 'tool' && e.toolName && /^(list_|get_|search_|inspect_)/.test(e.toolName)) {
       reads.push(e)
       continue
@@ -167,6 +168,7 @@ export function excerpt(text: string, limit: number): string {
 function formatEntriesForCompaction(entries: ReadonlyArray<ChatTranscriptEntry>, maxChars: number): string {
   const lines: string[] = []
   for (const e of entries) {
+    if (e.role === 'tool' && (e.toolName === 'memory_get' || e.toolName === 'memory_search')) continue
     if (e.role === 'user') {
       lines.push(`[用户] ${excerpt((e.content ?? '').trim(), 1400)}`)
     } else if (e.role === 'assistant') {

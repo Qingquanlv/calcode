@@ -10,6 +10,7 @@ import {
   MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION,
   TriageQueueService
 } from '../src/main/services/triage-queue-service'
+import { WorkTaskService } from '../src/main/services/work-task-service'
 import { readProfile } from '../src/main/services/workbench'
 import { setLanguagePreference } from '../src/shared/i18n'
 import type { GanttRow } from '../src/shared/types'
@@ -81,7 +82,18 @@ function makeQuestioningRow(now: number, overrides: Partial<GanttRow> = {}): Gan
   }
 }
 
+function linkManagedStep(db: AppCacheDb, row: GanttRow, now: number) {
+  const tag = db.upsertTag({ name: 'Managed', projectId: null, handoffMode: 'managed', orchestrationState: 'active' })
+  const { event } = new WorkTaskService({ cache: db, now: () => now }).createScheduledTask({
+    tagId: tag.id, title: row.taskTitle, agentTool: 'codex', startAt: now - 60_000, endAt: now + 60_000
+  }, 'auto')
+  db.updateCalendarAutomationRuntime(event.eventId, {
+    status: 'created', runState: 'ready', createdSessionId: row.sessionId
+  })
+}
+
 afterEach(() => {
+  vi.useRealTimers()
   setLanguagePreference('system')
   for (const dir of tempDirs.splice(0, tempDirs.length)) {
     rmSync(dir, { recursive: true, force: true })
@@ -89,13 +101,15 @@ afterEach(() => {
 })
 
 describe('Chief of Staff execution tools & low-risk auto-reply', () => {
-  it('delegate_tag_goal creates a managed Tag, splits a 3-step DAG, launches entry step immediately, and logs kickoff note', async () => {
+  it('delegate_tag_goal creates a managed Tag and reports queue admission without claiming a session started', async () => {
     setLanguagePreference('zh-CN')
     const db = createDb()
     const requestTick = vi.fn()
     const onAutomationSaved = vi.fn()
+    const onTagPlanChanged = vi.fn()
     const ctx = makeToolCtx(db, {
       calendarSessionScheduler: { requestTick } as unknown as ToolExecutionContext['calendarSessionScheduler'],
+      onTagPlanChanged,
       onAutomationSaved
     })
 
@@ -145,6 +159,10 @@ describe('Chief of Staff execution tools & low-risk auto-reply', () => {
       steps: Array<{ launchMode: string; gate: string; dependsOn: string[] }>
     }
     expect(payload.mode).toBe('launched')
+    expect(res.result).toMatchObject({
+      steps: [{ dispatchState: 'queued' }, { dispatchState: 'waiting_dependency' }, { dispatchState: 'waiting_dependency' }]
+    })
+    expect(onTagPlanChanged).toHaveBeenCalledExactlyOnceWith(payload.tagId)
     expect(payload.eventIds).toHaveLength(3)
     expect(payload.steps[0].launchMode).toBe('immediate')
     expect(payload.steps[0].gate).toBe('auto')
@@ -178,6 +196,7 @@ describe('Chief of Staff execution tools & low-risk auto-reply', () => {
 
     const tagHistory = db.listTaskChatMessages({ limit: 5, threadId: `tag:${tag.id}` })
     expect(tagHistory.some((m) => m.content.includes('[幕僚长立项]'))).toBe(true)
+    expect(tagHistory[0].content).toContain('等待调度')
 
     db.close()
   })
@@ -188,6 +207,7 @@ describe('Chief of Staff execution tools & low-risk auto-reply', () => {
     const now = new Date('2026-12-29T15:00:00+08:00').getTime()
     const settingsStore = new SettingsStore(db)
     const row = makeQuestioningRow(now)
+    linkManagedStep(db, row, now)
     const sendSessionMessage = vi.fn().mockReturnValue({ ok: true })
     const recordMainChatReceipt = vi.fn().mockReturnValue({ ok: true, messageId: 'rcpt-1' })
 
@@ -207,7 +227,12 @@ describe('Chief of Staff execution tools & low-risk auto-reply', () => {
     const listed = listRes.result as { count: number; items: Array<{ itemId: string }> }
     expect(listed.count).toBe(1)
 
-    // Dangerous reply is blocked unless confirmedByUser=true
+    const suggested = '先按现有 Provider 列表补齐 5h 与周配额字段并继续补单测，不用停。'
+    db.saveTriageAnalysis('codex', 'sess-q-1', triage.listQueue()[0].lastMessageTs, {
+      blockerSummary: '等待回复', riskLevel: 'low', riskReason: '本地验证', recommendedReply: suggested,
+      quickOptions: [], analyzedAt: now
+    })
+    // Only the evaluated low-risk recommendation can be relayed.
     const blockedRes = await executeCalCodeTool(
       'advance_pending_subsessions',
       {
@@ -226,7 +251,7 @@ describe('Chief of Staff execution tools & low-risk auto-reply', () => {
       {
         action: 'reply',
         itemId: listed.items[0].itemId,
-        replyText: '先按现有 Provider 列表补齐 5h 与周配额字段并继续补单测，不用停。',
+        replyText: suggested,
         reason: '低风险常规确认'
       },
       ctx
@@ -279,7 +304,7 @@ describe('Chief of Staff execution tools & low-risk auto-reply', () => {
       ).reason
     ).toBe('cap_reached')
 
-    // Integration test with TriageQueueService.analyzeItem -> auto-reply dispatch
+    // A background board update, not a user-requested analysis, triggers auto-reply.
     const db = createDb()
     const now = new Date('2026-12-29T15:00:00+08:00').getTime()
     const settingsStore = new SettingsStore(db, {
@@ -293,6 +318,7 @@ describe('Chief of Staff execution tools & low-risk auto-reply', () => {
       apiKey: 'sk-test-key'
     })
     const row = makeQuestioningRow(now)
+    linkManagedStep(db, row, now)
     const sendSessionMessage = vi.fn().mockReturnValue({ ok: true })
     const sendNotification = vi.fn()
     const recordMainChatReceipt = vi.fn().mockReturnValue({ ok: true, messageId: 'auto-rcpt-1' })
@@ -336,8 +362,10 @@ describe('Chief of Staff execution tools & low-risk auto-reply', () => {
       now: () => now
     })
 
-    const res = await triage.analyzeItem({ tool: 'codex', sessionId: 'sess-q-1' })
-    expect(res.ok).toBe(true)
+    vi.useFakeTimers()
+    triage.notifyBoardUpdated()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(fetchFn).toHaveBeenCalledOnce()
     expect(sendSessionMessage).toHaveBeenCalledWith(
       expect.objectContaining({
         tool: 'codex',

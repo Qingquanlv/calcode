@@ -1,23 +1,73 @@
 import { randomUUID } from 'node:crypto'
 import { t } from '../../shared/i18n'
+import { computeActiveMsInWindow } from '../../shared/active-time'
+import { sessionKey } from '../../shared/agents'
+import { localMidnight } from '../../shared/day-range'
+import { computeWaitDurations } from './analytics/time-math'
 import type {
   ChiefOfStaffProactivity,
   DeterministicBriefing,
   DeterministicBriefingAction,
+  GanttRow,
+  TaskChatState,
   TriageQueueItem
 } from '../../shared/types'
-import { buildReviewAgenda } from '../../shared/workbench'
+import { buildReviewAgenda, type ReviewEntry } from '../../shared/workbench'
 import type { AppCacheDb } from '../db/app-cache'
 import { computeLogicalDayBucket } from './memory-store'
-import { workSnapshot } from './workbench'
+import { workChatStates, workSnapshot } from './workbench'
 
 const BALANCED_COOLDOWN_MS = 45 * 60_000
 const PROACTIVE_COOLDOWN_MS = 15 * 60_000
 
+type BriefingRequest = { kind: DeterministicBriefing['kind']; nowMs: number }
+
 export interface ChiefOfStaffServiceDeps {
   cache: AppCacheDb
   listTriageItems: () => TriageQueueItem[]
-  getFlowEfficiencyPct?: () => number | null
+  getChatStates?: () => Record<string, TaskChatState>
+  getFlowEfficiencyPct?: (nowMs: number, kind: DeterministicBriefing['kind']) => number | null
+}
+
+/** Use the board cache and analytics time rules. Opening a briefing must not scan repositories. */
+export function briefingFlowEfficiency(
+  rows: readonly GanttRow[], nowMs: number, kind: DeterministicBriefing['kind']
+): number | null {
+  const start = localMidnight(nowMs, kind === 'weekly' ? -6 : 0)
+  const seen = new Set<string>()
+  let active = 0
+  let waiting = 0
+  for (const row of rows) {
+    if (!row.turns.length) continue
+    if (row.tool && row.sessionId) {
+      const key = sessionKey(row.tool, row.sessionId)
+      if (seen.has(key)) continue
+      seen.add(key)
+    }
+    active += computeActiveMsInWindow(row.turns, start, nowMs, nowMs, {
+      lastActivityAt: row.lastMessageTs ?? row.endedAt
+    })
+    const waits = computeWaitDurations(row.turns, row.status, start, nowMs, nowMs)
+    waiting += waits.waitMs + waits.askMs
+  }
+  return active + waiting ? Math.round(100 * active / (active + waiting)) : null
+}
+
+function actionReason(entry: ReviewEntry): string {
+  if (entry.chat?.reason === 'plan') return t('拆解草案待确认后落盘')
+  if (entry.chat?.reason === 'error') return t('主会话出错，请查看详情')
+  switch (entry.item?.category) {
+    case 'error': return t('子会话出错，请查看详情')
+    case 'missed': return t('已错过启动时间，请重新排期')
+    case 'interrupted': return t('子会话已中断，请确认是否继续')
+    case 'waiting_human': return t('待人工介入')
+    case 'ready_review':
+    case 'answered':
+      return entry.impact > 0
+        ? t('拍板后立即解锁 {0} 项下游任务', entry.impact)
+        : t('子会话已完成，待验收收口')
+    default: return t('子会话等待人工答复')
+  }
 }
 
 export class ChiefOfStaffService {
@@ -36,18 +86,20 @@ export class ChiefOfStaffService {
     )
   }
 
-  async buildDeterministicBriefing(input: {
-    kind: DeterministicBriefing['kind']
-    nowMs: number
-  }): Promise<DeterministicBriefing> {
+  async buildDeterministicBriefing(input: BriefingRequest): Promise<DeterministicBriefing> {
+    return this.composeBriefing(input)
+  }
+
+  private composeBriefing(input: BriefingRequest): DeterministicBriefing {
     const { cache } = this.deps
     const items = this.deps.listTriageItems()
     const snap = workSnapshot(cache)
-    const agenda = buildReviewAgenda(snap, items, input.nowMs)
+    const chats = this.deps.getChatStates?.() ?? workChatStates(cache, snap.tags)
+    const agenda = buildReviewAgenda(snap, items, input.nowMs, chats)
     const activeWindow = agenda.windows[0]
-    const activeConcurrency = cache
-      .listCalendarAutomations()
-      .filter((a) => !a.closedAt && (a.runState === 'running' || a.status === 'running')).length
+    const automations = cache.listCalendarAutomations()
+    const activeConcurrency = automations.filter(a =>
+      !a.closedAt && (a.runState === 'running' || a.status === 'running')).length
     const pendingMemories = cache.countPendingMemoryReviews()
 
     const topActions: DeterministicBriefingAction[] = []
@@ -61,27 +113,28 @@ export class ChiefOfStaffService {
               entry.chat?.reason === 'question'
             ? 'unblock'
             : 'review'
-      const reason =
-        entry.impact > 0
-          ? t('拍板后立即解锁 {0} 项下游任务', entry.impact)
-          : kind === 'unblock'
-            ? t('子会话等待人工答复')
-            : kind === 'plan'
-              ? t('拆解草案待确认后落盘')
-              : t('子会话已完成，待验收收口')
       topActions.push({
         rank,
         kind,
         title: entry.title,
-        reason,
+        reason: actionReason(entry),
         targetKey: entry.key
       })
     }
 
-    const headline =
-      agenda.attention.length > 0
-        ? t('当前有 {0} 项待处理，优先处理最高杠杆阻塞项', agenda.attention.length)
-        : t('当前无阻塞待决项，可按计划专注推进')
+    const waiting = agenda.attention.length
+    let headline = waiting > 0
+      ? t('当前有 {0} 项待处理，优先处理最高杠杆阻塞项', waiting)
+      : t('当前无阻塞待决项，可按计划专注推进')
+    if (input.kind === 'evening' || input.kind === 'weekly') {
+      const start = localMidnight(input.nowMs, input.kind === 'weekly' ? -6 : 0)
+      const completed = automations.filter(task =>
+        task.runState === 'completed' && task.closedAt != null && task.closedAt >= start && task.closedAt <= input.nowMs
+      ).length
+      headline = input.kind === 'weekly'
+        ? t('近 7 天已完成 {0} 项，当前待处理 {1} 项', completed, waiting)
+        : t('今日已完成 {0} 项，当前待处理 {1} 项', completed, waiting)
+    }
 
     return {
       kind: input.kind,
@@ -92,7 +145,7 @@ export class ChiefOfStaffService {
         waitingCount: agenda.attention.length,
         windowUsedMin: activeWindow?.used ?? 0,
         windowTotalMin: activeWindow?.capacity ?? 0,
-        flowEfficiencyPct: this.deps.getFlowEfficiencyPct?.() ?? null,
+        flowEfficiencyPct: this.deps.getFlowEfficiencyPct?.(input.nowMs, input.kind) ?? null,
         activeConcurrency,
         pendingMemories
       },
@@ -109,7 +162,7 @@ export class ChiefOfStaffService {
     suppressedReason?: 'silent_mode' | 'focus_block' | 'cooldown' | 'no_high_leverage'
     briefing?: DeterministicBriefing
   }> {
-    if (input.proactivity === 'silent' || input.proactivity === 'briefings_only') {
+    if (input.proactivity !== 'balanced' && input.proactivity !== 'proactive') {
       return { action: 'NO_ACTION', suppressedReason: 'silent_mode' }
     }
     if (input.proactivity === 'balanced' && this.isInPersonalFocusBlock(input.nowMs)) {
@@ -123,7 +176,8 @@ export class ChiefOfStaffService {
       return { action: 'NO_ACTION', suppressedReason: 'cooldown' }
     }
 
-    const briefing = await this.buildDeterministicBriefing({ kind: 'nudge', nowMs: input.nowMs })
+    // Do not yield between the cooldown check and recording delivery in the main process.
+    const briefing = this.composeBriefing({ kind: 'nudge', nowMs: input.nowMs })
     if (briefing.topActions.length === 0) {
       return { action: 'NO_ACTION', suppressedReason: 'no_high_leverage' }
     }

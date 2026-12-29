@@ -583,7 +583,7 @@ describe('main chat request boundaries', () => {
   it('reports a committed memory change when the next model call fails', async () => {
     fetchFn.mockResolvedValueOnce(tools(call('memory_write', { target: 'user', content: '使用中文' })))
       .mockRejectedValueOnce(new Error('offline'))
-    const { assistantMessage } = await service.sendMessage(prompt)
+    const { assistantMessage } = await service.sendMessage({ ...prompt, text: '请记住使用中文' })
     expect(assistantMessage.content).toContain('已保存 1 项记忆更改')
     expect(service.getHistory()).toHaveLength(2)
     expect(memoryStore.getUserMd()).toContain('使用中文')
