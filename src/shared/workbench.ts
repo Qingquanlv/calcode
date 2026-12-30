@@ -1,6 +1,5 @@
 import { t } from './i18n'
 import type {
-  AgentEffortLevel,
   CalendarEventAutomation,
   CalendarEventItem,
   GanttRow,
@@ -9,12 +8,6 @@ import type {
   TriageQueueItem
 } from './types'
 
-export interface WorkProfile {
-  context?: string
-  criteria?: string
-  model?: { provider: string; name: string; effort?: AgentEffortLevel } | null
-}
-export type WorkScope = `tag:${string}` | `project:${string}`
 export type WorkEvent = Pick<CalendarEventItem, 'eventId' | 'title' | 'startAt' | 'endAt' | 'reviewScope'>
 export type WorkTask = Pick<
   CalendarEventAutomation,
@@ -27,24 +20,15 @@ export type WorkTask = Pick<
   | 'dependsOnEventIds'
   | 'runState'
   | 'status'
-  | 'handoffGate'
   | 'autoCreateSession'
   | 'closedAt'
 > & { title: string; endAt: number; queueReason?: string }
-export interface DailyBudgetReview {
-  tagId: string
-  key: string
-  titles: string[]
-  reason: string
-}
 export interface WorkSnapshot {
-  dailyBudgetReviews?: DailyBudgetReview[]
   events: WorkEvent[]
   tasks: WorkTask[]
   completedManualEventIds?: string[]
   tags: TagRecord[]
   projects?: Array<{ id: string; name: string }>
-  profiles: Partial<Record<WorkScope, WorkProfile>>
 }
 export interface ReviewEntry {
   key: string
@@ -53,7 +37,7 @@ export interface ReviewEntry {
   tagName?: string | null
   projectId?: string | null
   item?: TriageQueueItem
-  chat?: { thread: 'main' | `tag:${string}`; reason: 'question' | 'plan' | 'error' }
+  chat?: { thread: 'main'; reason: 'question' | 'error' }
   at?: number
   windowId?: string
   minutes: number
@@ -67,7 +51,6 @@ export function needsAttention(entry: ReviewEntry) {
 
 export function reviewReason(entry: ReviewEntry) {
   if (entry.chat) {
-    if (entry.chat.reason === 'plan') return t('待确认')
     return entry.chat.reason === 'question' ? t('待答复') : t('已报错')
   }
   if (!entry.item) return t('预计')
@@ -140,24 +123,18 @@ export function buildReviewAgenda(
     if (!latest.has(key) || latest.get(key)!.lastMessageTs < item.lastMessageTs) latest.set(key, item)
   }
   const queue: ReviewEntry[] = []
-  function addChat(thread: 'main' | `tag:${string}`, tag?: TagRecord) {
-    const reason = chatStates[thread]
-    if (reason !== 'question' && reason !== 'plan' && reason !== 'error') return
+  const mainReason = chatStates.main
+  if (mainReason === 'question' || mainReason === 'error') {
     queue.push({
-      key: `chat:${thread}`,
-      chat: { thread, reason },
-      title: tag ? t('{0} · 主会话', tag.name) : t('全局主会话'),
-      tagId: tag?.id,
-      tagName: tag?.name,
-      projectId: tag?.projectId,
-      minutes: reason === 'question' ? 5 : 10,
-      range: estimateHumanReviewRange({ kind: reason === 'plan' ? 'plan_draft' : 'question' }),
+      key: 'chat:main',
+      chat: { thread: 'main', reason: mainReason },
+      title: t('全局主会话'),
+      minutes: mainReason === 'question' ? 5 : 10,
+      range: estimateHumanReviewRange({ kind: 'question' }),
       impact: 0,
       readyAt: now
     })
   }
-  addChat('main')
-  for (const tag of tags) addChat(`tag:${tag.id}`, tag)
   for (const [key, item] of latest) {
     const task = taskMap.get(key)
     if (closed(task) || ['cancelled', 'completed', 'dropped'].includes(item.automation?.runState ?? ''))
@@ -305,26 +282,6 @@ export function indexAttention(entries: ReviewEntry[], rows: GanttRow[]) {
     }
   }
   return { byTag, byProject, byRow, standalone, tagProgress }
-}
-
-export interface Breakdown {
-  id: string
-  tagId: string
-  projectId: string | null
-  steps: Array<{
-    title: string
-    criteria: string
-    startAt: number
-    endAt: number
-    after: number[]
-    agentTool: CalendarEventAutomation['agentTool']
-    agentModel?: string | null
-    agentEffort?: AgentEffortLevel | null
-    gate?: 'auto' | 'human'
-    priority?: CalendarEventAutomation['priority']
-    /** Generated from durations. Only these steps can move when confirmation is late. */
-    relativeTime?: boolean
-  }>
 }
 
 export interface ReviewVersionToken {
@@ -480,12 +437,9 @@ export function estimateHumanReviewRange(
 }
 
 export type TagRollupStatus =
-  | 'closed'
-  | 'plan_pending'
   | 'waiting_reply'
   | 'error'
   | 'waiting_review'
-  | 'ready_to_close'
   | 'running'
   | 'idle'
 
@@ -496,17 +450,9 @@ export interface TagChildTaskLike {
 }
 
 export function deriveTagRollupStatus(
-  tag: Pick<TagRecord, 'orchestrationState' | 'closedAt'>,
   childTasks: ReadonlyArray<TagChildTaskLike>,
   pendingAsks: ReadonlyArray<ReviewEntry>
 ): TagRollupStatus {
-  if (tag.orchestrationState === 'closed' || tag.closedAt) return 'closed'
-  if (
-    tag.orchestrationState === 'plan_pending' ||
-    pendingAsks.some((a) => a.chat?.reason === 'plan')
-  ) {
-    return 'plan_pending'
-  }
   const hasWaitingReply =
     childTasks.some((t) => !t.closedAt && t.runState === 'waiting_human') ||
     pendingAsks.some(
@@ -526,9 +472,6 @@ export function deriveTagRollupStatus(
     pendingAsks.some((a) => a.item?.category === 'ready_review' || a.item?.category === 'answered')
   if (hasReview) return 'waiting_review'
 
-  if (childTasks.length > 0 && childTasks.every((t) => Boolean(t.closedAt) || t.runState === 'completed')) {
-    return 'ready_to_close'
-  }
   if (childTasks.some((t) => !t.closedAt && (t.runState === 'running' || t.status === 'running'))) {
     return 'running'
   }

@@ -11,7 +11,6 @@ import { SettingsStore } from '../src/main/services/settings-store'
 import { WorkTaskService } from '../src/main/services/work-task-service'
 import type { TriageQueueItem } from '../src/shared/types'
 import { TaskChatService } from '../src/main/services/task-chat-service'
-import { confirmPlan, getPlan } from '../src/main/services/tag-plan'
 import { CHAT_SKILLS, parseChatControl } from '../src/shared/chat-commands'
 import { parseExplicitSlashSkill } from '../src/main/services/calcode-skills'
 
@@ -58,34 +57,23 @@ describe('main chat request boundaries', () => {
   })
 
   const body = (i: number) => JSON.parse(String(fetchFn.mock.calls[i][1]?.body))
-  it('keeps questions and drafts on their own thread after restart, and clears them on resolution', async () => {
-    const tag = cache.upsertTag({ name: 'Review' })
-    const threadId = `tag:${tag.id}`
-    expect(service.getChatStates()).toEqual({ main: 'idle', [threadId]: 'idle' })
+  it('keeps main chat question state across restart, and clears it on reply or reset', async () => {
+    expect(service.getChatStates()).toEqual({ main: 'idle' })
     fetchFn.mockResolvedValueOnce(completion('我整理了方案 A 和方案 B。\n\n你更倾向哪种方案？'))
     await service.sendMessage(prompt)
-    fetchFn.mockResolvedValueOnce(tools(call('propose_tag_plan', { steps: [
-      { title: 'Review', criteria: 'Notes', startAt: now + 60000, endAt: now + 120000 }
-    ] }))).mockResolvedValueOnce(completion('请确认草案，是否排期？'))
-    await service.sendMessage({ ...prompt, threadId, text: '/拆解 Review' })
-    expect(service.getChatStates()).toEqual({ main: 'question', [threadId]: 'plan' })
+    expect(service.getChatStates()).toEqual({ main: 'question' })
     const restored = new TaskChatService({
       cache, settingsStore, memoryStore, nowFn: () => now, fetchFn,
       getBoard: vi.fn(), getSessionDetail: vi.fn(), searchSessions: vi.fn()
     })
-    expect(restored.getChatStates()).toEqual(service.getChatStates())
-    const plan = getPlan(cache, tag.id)!
-    confirmPlan(cache, { tagId: tag.id, id: plan.id, action: 'discard' }, 'Local', now)
-    restored.planResolved(tag.id)
-    expect(restored.getChatStates()).toEqual({ main: 'question', [threadId]: 'answered' })
+    expect(restored.getChatStates()).toEqual({ main: 'question' })
     await restored.sendMessage({ ...prompt, text: '/context' })
     expect(restored.getChatStates().main).toBe('question')
     fetchFn.mockResolvedValueOnce(completion('采用 A。'))
     await restored.sendMessage({ ...prompt, text: 'A' })
     expect(restored.getChatStates().main).toBe('answered')
-    await restored.sendMessage({ ...prompt, threadId, text: '/new' })
     restored.clearHistory()
-    expect(restored.getChatStates()).toEqual({ main: 'idle', [threadId]: 'idle' })
+    expect(restored.getChatStates()).toEqual({ main: 'idle' })
   })
 
   it('reports a failed turn until retry and never exposes a temporary thread as the main chat', async () => {
@@ -100,70 +88,29 @@ describe('main chat request boundaries', () => {
     expect(service.getChatStates()).toEqual({ main: 'answered' })
   })
 
-  it('isolates tag history and proposes before scheduling, without changing the global session', async () => {
-    const tag = cache.upsertTag({ name:'Alpha' })
-    const threadId = `tag:${tag.id}`
-    fetchFn.mockResolvedValueOnce(tools(call('propose_tag_plan',{steps:[
-      {title:'Audit',criteria:'Evidence',startAt:now+60000,endAt:now+3600000}
-    ]}))).mockResolvedValueOnce(completion('草案已生成'))
-    await service.sendMessage({...prompt,threadId,text:'/拆解 审查项目'})
-    expect(body(0).messages.at(-1).content).toContain('Alpha')
-    expect(body(0).tools.some((tool: {function:{name:string}}) => tool.function.name === 'propose_tag_plan')).toBe(true)
+  it('rejects sends to retired tag:* threads without mutating main chat or calendar', async () => {
+    const tag = cache.upsertTag({ name: 'Alpha' })
+    await expect(service.sendMessage({ ...prompt, threadId: `tag:${tag.id}` })).rejects.toThrow('不支持的会话线程')
+    await expect(service.sendMessage({ ...prompt, threadId: 'tag:missing' })).rejects.toThrow('不支持的会话线程')
     expect(service.getHistory()).toEqual([])
-    expect(cache.getSetting(`plan:${tag.id}`)).toContain('Evidence')
     expect(cache.getEffectiveCalendarEvents()).toHaveLength(0)
-    expect(service.getHistory({threadId}).map(m=>m.content)).toEqual(['/拆解 审查项目','草案已生成'])
-    expect(cache.searchChatTranscript('审查项目')).toEqual([])
-    expect(cache.searchChatTranscript('审查项目',{tagId:tag.id})).toHaveLength(1)
-    const old = cache.getActiveChatSession(threadId)?.sessionId
-    await service.sendMessage({...prompt,threadId,text:'/new'})
-    expect(cache.getActiveChatSession(threadId)?.sessionId).not.toBe(old)
     expect(cache.getActiveChatSession()?.sessionId).toBe(session.sessionId)
-    await expect(service.sendMessage({...prompt,threadId:'tag:missing'})).rejects.toThrow()
   })
 
-  it('binds new tag chat tasks without turning a batch review into a worker', async () => {
-    const tag = cache.upsertTag({ name:'Alpha' })
-    const threadId = `tag:${tag.id}`
-    const times = {startAt:now+60000,endAt:now+3600000}
-    fetchFn.mockResolvedValueOnce(tools(call('create_calendar_event',{title:'Audit',...times})))
-      .mockResolvedValueOnce(tools({...call('create_calendar_event',{title:'Review',reviewScope:'all',...times}),id:'review'}))
-      .mockResolvedValueOnce(completion('Created'))
-    await service.sendMessage({...prompt,threadId})
-    expect(cache.listCalendarAutomations()).toMatchObject([{tagId:tag.id}])
-    expect(cache.getEffectiveCalendarEvents().find(e=>e.title==='Review')?.reviewScope).toEqual('all')
-  })
-
-  it('blocks a direct calendar write during tag breakdown and preserves the tag when clearing global history', async()=>{
-    const tag=cache.upsertTag({name:'Draft only'})
-    const threadId=`tag:${tag.id}`
-    fetchFn.mockResolvedValueOnce(tools(call('create_calendar_event',{
-      title:'Unapproved',startAt:now+60000,endAt:now+3600000,autoCreateSession:true,agentTool:'codex'
-    }))).mockResolvedValueOnce(completion('Waiting for confirmation'))
-    await service.sendMessage({...prompt,text:'/拆解 Draft only',threadId})
-    expect(cache.getLocalCalendarCache().pendingOps).toHaveLength(0)
-    expect(cache.listCalendarAutomations()).toEqual([])
-    service.clearHistory()
-    expect(service.getHistory({threadId})).toHaveLength(2)
-  })
-
-  it('can cancel a queued tag turn without stopping the global request',async()=>{
-    const tag=cache.upsertTag({name:'Queue'})
-    const threadId=`tag:${tag.id}`
-    let finish!:(value:Response)=>void
-    fetchFn.mockImplementationOnce(()=>new Promise(resolve=>{finish=resolve}))
-    const globalTurn=service.sendMessage(prompt)
-    await vi.waitFor(()=>expect(fetchFn).toHaveBeenCalledOnce())
-    const scopedTurn=service.sendMessage({...prompt,threadId})
-    expect(service.getChatStates()).toEqual({ main:'thinking', [threadId]:'queued' })
-    expect(service.cancelActive(threadId)).toEqual({ok:true})
+  it('can cancel a queued ephemeral turn without stopping the global request', async () => {
+    const threadId = 'ephemeral:queue'
+    let finish!: (value: Response) => void
+    fetchFn.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    const globalTurn = service.sendMessage(prompt)
+    await vi.waitFor(() => expect(fetchFn).toHaveBeenCalledOnce())
+    const scopedTurn = service.sendMessage({ ...prompt, threadId })
+    expect(service.getChatStates()).toEqual({ main: 'thinking' })
+    expect(service.cancelActive(threadId)).toEqual({ ok: true })
     await expect(scopedTurn).rejects.toThrow()
-    expect(service.getChatStates()).toEqual({ main:'thinking', [threadId]:'stopped' })
     expect(fetchFn.mock.calls[0][1]?.signal?.aborted).toBe(false)
     finish(completion('global success'))
     expect((await globalTurn).assistantMessage.content).toBe('global success')
-    expect(service.getChatStates()).toEqual({ main:'answered', [threadId]:'stopped' })
-    expect(service.getHistory({threadId})).toEqual([])
+    expect(service.getChatStates()).toEqual({ main: 'answered' })
   })
 
   it('binds option letters to the viewed card revision and warns when that revision is stale',async()=>{

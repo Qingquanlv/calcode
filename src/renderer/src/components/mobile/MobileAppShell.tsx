@@ -121,7 +121,6 @@ const SENSITIVE_LABELS: Record<string, string> = {
   [IPC_REQUESTS.approveOutboxItem]: '确认批准并发送该外发评论/回复？',
   [IPC_REQUESTS.withdrawOutboxItem]: '确认撤回该外发草稿？',
   [IPC_REQUESTS.discardTaskChatThread]: '确认清空当前主会话线程？',
-  [IPC_REQUESTS.closeTagGoal]: '确认收口该标签目标并清理干净 Worktree？',
   [IPC_REQUESTS.submitSingleRunApproval]: '确认执行本次单次授权？'
 }
 
@@ -137,7 +136,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [focusId, setFocusId] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState(0)
   const [mainChat, setMainChat] = useState(false)
-  const [activeTagChatId, setActiveTagChatId] = useState<string | null>(null)
   const [dashboard, setDashboard] = useState<MobileDashboardSection | null>(null)
   const [chatDraft, setChatDraft] = useState<{ text: string; nonce: number } | null>(null)
   const mainChatReturnRef = useRef<{ tab: MobileNavTab; dashboard?: MobileDashboardSection } | null>(null)
@@ -283,11 +281,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         setDashboard(null)
         return true
       }
-      if (activeTab === 'chat' && (selectedSessionRowId || mainChat || activeTagChatId)) {
+      if (activeTab === 'chat' && (selectedSessionRowId || mainChat)) {
         const ret = mainChat ? mainChatReturnRef.current : null
         mainChatReturnRef.current = null
         setMainChat(false)
-        setActiveTagChatId(null)
         setSelectedSessionRowId(null)
         if (ret) {
           if (ret.tab !== 'chat') setActiveTab(ret.tab)
@@ -304,7 +301,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     return () => {
       delete window.__calcodeHandleAndroidBack
     }
-  }, [showPairFlow, snapshot.hosts.length, dashboard, activeTab, selectedSessionRowId, mainChat, activeTagChatId])
+  }, [showPairFlow, snapshot.hosts.length, dashboard, activeTab, selectedSessionRowId, mainChat])
 
   const anchor = localDay(calendarJumpDateMs ?? nowMs)
   const today = localDay(nowMs)
@@ -332,7 +329,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setAttachedRows([])
     setAttachedEvents([])
     setMainChat(false)
-    setActiveTagChatId(null)
     setDashboard(null)
     setChatDraft(null)
     mainChatReturnRef.current = null
@@ -924,7 +920,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     mainChatReturnRef.current = opts?.returnTo ?? null
     setDashboard(null)
     setSelectedSessionRowId(null)
-    setActiveTagChatId(null)
     setMainChat(true)
     setActiveTab('chat')
     if (opts?.draftText) {
@@ -944,7 +939,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   // The toolbar scrolls with each workspace. Keep connection errors and chat details pinned.
   const toolbar = snapshot.status === 'connected' ? renderHeader() : null
   const inConversation =
-    activeTab === 'chat' && (mainChat || Boolean(activeTagChatId) || rows.some((row) => row.rowId === selectedSessionRowId))
+    activeTab === 'chat' && (mainChat || rows.some((row) => row.rowId === selectedSessionRowId))
   return (
     <div className="mobile-root mobile-safe-top flex flex-col overflow-hidden" data-mobile-shell="">
       {!dashboard && activeTab !== 'chat' && !toolbar && renderHeader()}
@@ -1094,7 +1089,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             onMainChat={(open) => {
               if (open) {
                 mainChatReturnRef.current = null
-                setActiveTagChatId(null)
                 setMainChat(true)
                 return
               }
@@ -1105,15 +1099,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
                 if (ret.tab !== 'chat') setActiveTab(ret.tab)
                 if (ret.dashboard) setDashboard(ret.dashboard)
               }
-            }}
-            tags={tags}
-            activeTagId={activeTagChatId}
-            onSelectTagId={(tagId) => {
-              if (tagId) {
-                mainChatReturnRef.current = null
-                setMainChat(false)
-              }
-              setActiveTagChatId(tagId)
             }}
             memoryPendingCount={memoryPendingCount}
             onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
@@ -1258,7 +1243,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
                 mainChatReturnRef.current = null
                 setSelectedSessionRowId(null)
                 setMainChat(false)
-                setActiveTagChatId(null)
                 setActiveTab('chat')
               }}
             />

@@ -169,8 +169,7 @@ describe('Task 2: review version verification, safe queue advance, and ETR range
           }
         ],
         tasks: [],
-        tags: [],
-        profiles: {}
+        tags: []
       },
       [],
       now,

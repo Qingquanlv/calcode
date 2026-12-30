@@ -359,6 +359,7 @@ export interface CreateScheduledTaskInput {
   agentModel?: string | null
   agentEffort?: AgentEffortLevel | null
   autoCreateSession?: boolean
+  allowEarlyStart?: boolean
   createWorktree?: boolean
   baseBranch?: string | null
   launchMode?: CalendarLaunchMode

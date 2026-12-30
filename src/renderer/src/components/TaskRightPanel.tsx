@@ -1,6 +1,6 @@
 import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
 import { memo, useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react'
-import { Copy, Sparkles, Tag, X } from 'lucide-react'
+import { Copy, Sparkles, X } from 'lucide-react'
 import type {
   AppSection,
   AttachedCalendarEventRef,
@@ -20,7 +20,6 @@ import { clampPanelWidth, createInitialPanelState, reducePanel } from '../utils/
 import { SessionDetailDrawer } from './SessionDetailDrawer'
 import { TaskChatPanel } from './TaskChatPanel'
 import { clockTime, shortDate, useTriageDockBinding, type Workbench } from './Workbench'
-import { TagChat } from './TagChat'
 import { ChatStateBadge } from './ChatStateBadge'
 import { reviewReason } from '../../../shared/workbench'
 import type { ChatGuide } from './WorkspaceTips'
@@ -128,10 +127,6 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   const viewed = lastViewed.current
   const decisionRef = viewed ? { itemId:viewed.itemId, eventId:viewed.eventId, lastMessageTs:viewed.lastMessageTs } : undefined
   const triageDock = useTriageDockBinding(workbench, onSelectTriageItem)
-  const openedTags = useMemo(() => {
-    if (!workbench) return []
-    return workbench.snapshot.tags.filter((tag) => workbench.opened.includes(`tag:${tag.id}`))
-  }, [workbench])
   const automationsByEventId = useMemo(
     () => new Map((workbench?.snapshot.tasks ?? []).map((task) => [task.eventId, task])),
     [workbench?.snapshot.tasks]
@@ -383,43 +378,6 @@ export const TaskRightPanel = memo(function TaskRightPanel({
           )}
         </button>
 
-        {/* On-demand Closable Tag Main Session Tabs (only shown when opened from Gantt / card) */}
-        {workbench && openedTags.map((tag) => {
-          const isActive = activeTabId === 'main' && panel === `tag:${tag.id}`
-          return (
-            <div
-              key={tag.id}
-              data-tag-tab={tag.id}
-              title={tag.name}
-              className={`group h-[34px] max-w-[min(168px,100%)] pl-2.5 pr-1.5 rounded-t-lg text-xs inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer border border-b-0 ${
-                isActive
-                  ? 'bg-white text-[#1F2329] font-semibold border-[#E2E4E8] -mb-px pb-px'
-                  : 'bg-transparent text-[#646A73] hover:text-[#1F2329] hover:bg-[#EAECEF] border-transparent'
-              }`}
-            >
-              <button
-                type="button"
-                aria-pressed={isActive}
-                className="inline-flex items-center gap-1.5 min-w-0 h-full cursor-pointer"
-                onClick={() => workbench.open(`tag:${tag.id}`)}
-              >
-                <Tag className="w-3 h-3 text-[#245BDB] shrink-0" />
-                <span className="truncate flex-1">{tag.name}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => workbench.closeTag(tag.id)}
-                aria-label={t('关闭 {0}', tag.name)}
-                className={`p-0.5 rounded hover:bg-[#E2E4E8] text-[#8F959E] hover:text-[#1F2329] transition-opacity cursor-pointer shrink-0 ${
-                  isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
-                }`}
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          )
-        })}
-
         {/* Dynamic Task Session Tabs */}
         <div className="min-w-max flex items-end gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
           {openTaskTabs.map((tabRow) => {
@@ -538,29 +496,6 @@ export const TaskRightPanel = memo(function TaskRightPanel({
             onToast={onToast}
           />
         ))}
-        {workbench && openedTags.map((tag) => {
-          const active = activeTabId === 'main' && panel === `tag:${tag.id}`
-          return (
-            <TagChat
-              decisionRef={viewed?.tagId === tag.id ? decisionRef : undefined}
-              key={tag.id}
-              tag={tag}
-              work={workbench}
-              visible={visible && active}
-              tabHidden={!active}
-              activeSection={activeSection}
-              rows={rows}
-              windowStart={windowStart}
-              windowEnd={windowEnd}
-              maxAttachments={maxAttachments}
-              onBoardChanged={onBoardChanged}
-              onToast={onToast}
-              onSelectRowById={onSelectRowById}
-              onCalendarMutated={onCalendarMutated}
-              onOpenSettings={onOpenSettings}
-            />
-          )
-        })}
         <TaskChatPanel
           decisionRef={decisionRef}
           threadTitle={t('全局主会话')}

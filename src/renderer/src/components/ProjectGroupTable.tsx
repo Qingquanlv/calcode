@@ -219,11 +219,10 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
   const count = !group.isUnassigned && completed > 0
     ? t('{0}/{1} 完成', completed, total)
     : t('{0} 项', total)
-  const withChat = Boolean(workbench && tagId)
+  const hasTagRollup = Boolean(workbench && tagId)
   const waiting = tagId ? workbench?.index.byTag.get(tagId) : undefined
-  const tagRecord = tagId ? workbench?.snapshot.tags.find((item) => item.id === tagId) : undefined
   const rollupBadge = (() => {
-    if (!withChat) return null
+    if (!hasTagRollup) return null
     const childTasks = group.rows.map((r) => ({
       status: r.status === 'answering' ? 'running' : r.status === 'error' ? 'failed' : r.status,
       runState:
@@ -239,7 +238,6 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
       closedAt: r.completion ? 1 : null
     }))
     const rollup: TagRollupStatus = deriveTagRollupStatus(
-      tagRecord ?? {},
       childTasks,
       waiting ?? []
     )
@@ -252,26 +250,6 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
       if (tagId && workbench) workbench.openTriage({ tagId })
     }
     switch (rollup) {
-      case 'closed':
-        return (
-          <span data-tag-rollup-status="closed" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-[#646A73]">
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-[#8F959E]" />
-            {t('已收口')}
-          </span>
-        )
-      case 'plan_pending':
-        return (
-          <button
-            type="button"
-            data-tag-rollup-status="plan_pending"
-            title={waitingTitle}
-            onClick={handleOpenTagTriage}
-            className="inline-flex items-center gap-1 shrink-0 px-1.5 py-0.5 rounded hover:bg-amber-100/80 text-[11px] font-medium text-amber-700 cursor-pointer transition-colors"
-          >
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-amber-500" />
-            {t('草案待确认')}
-          </button>
-        )
       case 'waiting_reply':
       case 'waiting_review':
         return (
@@ -298,13 +276,6 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
             <span aria-hidden="true" className="size-1.5 rounded-full bg-red-500" />
             {waitingCount > 0 ? t('{0} 项待处理', waitingCount) : t('已报错')}
           </button>
-        )
-      case 'ready_to_close':
-        return (
-          <span data-tag-rollup-status="ready_to_close" className="inline-flex items-center gap-1 shrink-0 text-[11px] text-emerald-700">
-            <span aria-hidden="true" className="size-1.5 rounded-full bg-emerald-500" />
-            {t('待整单收口')}
-          </span>
         )
       case 'running':
         return (
@@ -340,8 +311,8 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
       <button
         type="button"
         data-gantt-group-kind={isTagGroup ? 'tag' : 'project'}
-        title={withChat ? t('点击打开「{0}」主会话（右键更多操作）', group.projectName) : group.projectName}
-        onClick={() => (withChat && tagId ? workbench!.open(`tag:${tagId}`) : onToggle(group.groupKey))}
+        title={group.projectName}
+        onClick={() => onToggle(group.groupKey)}
         className="min-w-0 flex-1 h-full flex items-center gap-1.5 hover:bg-black/5 rounded px-1 transition-colors cursor-pointer text-left focus-visible:-outline-offset-2 focus-visible:outline-primary"
       >
         <Icon aria-hidden="true" className="size-4 shrink-0" style={{ color: group.pillStyle.text }} />
@@ -405,9 +376,6 @@ export function ProjectGroupTable({
   const tableId = useId()
   const snapshot = workbench?.snapshot
   const tasks = useMemo(() => new Map(snapshot?.tasks?.map(task => [task.eventId, task])), [snapshot?.tasks])
-  const managed = useMemo(() => new Set(
-    snapshot?.tags?.filter(tag => tag.handoffMode === 'managed').map(tag => tag.id)
-  ), [snapshot?.tags])
   const visible = rowWindow ?? ganttWindow(layoutGanttGroups(groups, collapsedProjects))
   const rowClick = useTaskRowClick({
     autoAttachOnClick,
@@ -471,19 +439,6 @@ export function ProjectGroupTable({
           style={{ left, top }}
           className="fixed z-50 w-[196px] bg-white border border-[#DEE0E3] rounded-xl shadow-xl py-1.5 px-1 text-xs select-none"
         >
-          {workbench && (
-            <button
-              type="button"
-              onClick={() => {
-                setContextMenu(null)
-                workbench.open(`tag:${tagId}`)
-              }}
-              className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center gap-2 text-[#1F2329] cursor-pointer"
-            >
-              <MessageSquareText className="w-3.5 h-3.5 text-[#646A73]" />
-              <span>{t('打开标签主会话')}</span>
-            </button>
-          )}
           <button
             type="button"
             onClick={() => {
@@ -618,7 +573,7 @@ export function ProjectGroupTable({
                   data-collapsed-group={group.groupKey}
                   title={group.projectName}
                   aria-label={group.projectName}
-                  onClick={() => (workbench && tagId ? workbench.open(`tag:${tagId}`) : onToggleProject(group.groupKey))}
+                  onClick={() => onToggleProject(group.groupKey)}
                   onContextMenu={tagId ? (e) => openGroupMenu(e, group, tagId) : undefined}
                   style={{ height: GROUP_HEADER_HEIGHT }}
                   className="w-full bg-[#F6F8FC] hover:bg-black/5 flex items-center justify-center cursor-pointer transition-colors"
@@ -717,7 +672,6 @@ export function ProjectGroupTable({
                 const affected = workbench && row.plannedBlocks.some(b=>workbench.affected.has(b.eventId))
                 const task = row.plannedBlocks.length === 1 ? tasks.get(row.plannedBlocks[0].eventId) : undefined
                 const dispatch = task && !row.sessionId && !row.completion && dispatchLabel(task)
-                const managedTask = task?.handoffGate && task.tagId && managed.has(task.tagId)
                 const isLinked = row.tool !== null && row.sessionId !== null
                 const project = rowProjectName(row)
                 const isTagGroup = group.groupKind === 'tag' || group.groupKey.startsWith('task:')
@@ -839,7 +793,7 @@ export function ProjectGroupTable({
                             {priority}
                           </span>
                           <span data-task-source={source} title={t('任务来源：{0}', TASK_SOURCE_META[source].label)} className="shrink-0">
-                            {managedTask ? t('托管串联') : TASK_SOURCE_META[source].shortLabel}
+                            {TASK_SOURCE_META[source].shortLabel}
                           </span>
                           {toolMeta && (
                             <span title={toolMeta.label} className="inline-flex min-w-0 items-center gap-1">

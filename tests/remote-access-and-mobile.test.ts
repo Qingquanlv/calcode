@@ -758,8 +758,10 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       expect(getRemoteChannelPolicy(channel)).toBeNull()
     }
     expect(getRemoteChannelPolicy(IPC_REQUESTS.saveCalendarDrafts)).toBeNull()
-    expect(getRemoteChannelPolicy(IPC_REQUESTS.approveDailyBudgetOnce)).toBeNull()
     expect(getRemoteChannelPolicy(IPC_REQUESTS.getSettings)).toBeNull()
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.listExecutionSkills)).toMatchObject({
+      scope: 'read', sensitive: false
+    })
     expect(getRemoteChannelPolicy(IPC_REQUESTS.saveLlmProvider)).toBeNull()
     expect(getRemoteChannelPolicy(IPC_REQUESTS.pickTaskChatImages)).toBeNull()
     expect(getRemoteChannelPolicy(IPC_REQUESTS.revokeAllRemoteDevices)).toBeNull()

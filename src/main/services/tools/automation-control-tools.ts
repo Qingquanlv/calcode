@@ -529,7 +529,7 @@ export async function executeAutomationControlTool(
       ...(explicitStartAt !== null && explicitEndAt !== null
         ? { startAt: explicitStartAt, endAt: explicitEndAt }
         : {})
-    }, null)
+    })
 
     ctx.createdCalendarEventIds?.push(created.event.eventId)
     const displayTitle = created.event.projectName

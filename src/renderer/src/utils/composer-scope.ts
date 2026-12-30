@@ -41,26 +41,16 @@ export function resolveComposerScope(input: {
   sharedFileCount?: number
 }): ComposerScopeMeta {
   const cleanTitle = input.title.trim() || t('全局主会话')
-  const isTag = input.threadId.startsWith('tag:')
   const isTask = input.threadId.startsWith('task:')
   const targetLabel = input.hasPendingDecision
     ? t('发往：{0} · 仅讨论或追问，聊天不会触发上方审批', cleanTitle)
-    : isTag
-      ? t('发往：{0}（标签主会话）', cleanTitle)
-      : isTask
-        ? t('发往：{0}（执行子会话）', cleanTitle)
-        : t('发往：{0}（全局幕僚长）', cleanTitle)
-
-  const contextSummary =
-    isTag && (input.sharedFileCount ?? 0) > 0
-      ? t('已挂载标签目标与 {0} 个共享文件', input.sharedFileCount!)
-      : isTag
-        ? t('已挂载标签目标与子会话状态')
-        : t('跨项目只读上下文')
+    : isTask
+      ? t('发往：{0}（执行子会话）', cleanTitle)
+      : t('发往：{0}（全局幕僚长）', cleanTitle)
 
   return {
     targetLabel,
-    contextSummary,
+    contextSummary: t('跨项目只读上下文'),
     cautionApprovalIsolated: input.hasPendingDecision
   }
 }

@@ -1,4 +1,3 @@
-import { scopedProfile } from './workbench'
 import { randomUUID } from 'node:crypto'
 import { t } from '../../shared/i18n'
 import { sessionKey, TOOL_LABELS, type AgentLauncherTool, type ToolType } from '../../shared/agents'
@@ -36,8 +35,6 @@ import {
 } from './project-git-service'
 import { ensureTagSharedDir, listTagSharedFiles } from './tag-shared-dir'
 import { evaluateTagAndDailyBudget, type DispatchSpend } from './tag-budget-guard'
-import { DailyBudgetApprovals } from './daily-budget-approvals'
-import type { DailyBudgetReview } from '../../shared/workbench'
 
 export const MISSED_GRACE_WINDOW_MS = 15 * 60_000
 const DEFAULT_TICK_INTERVAL_MS = 15_000
@@ -95,7 +92,6 @@ export interface CalendarSessionSchedulerDeps {
  */
 export class CalendarSessionScheduler {
   private readonly deps: CalendarSessionSchedulerDeps
-  private readonly dailyApprovals: DailyBudgetApprovals
   private stopped = false
   private timer: NodeJS.Timeout | null = null
   private pendingCheck: NodeJS.Timeout | null = null
@@ -454,18 +450,6 @@ export class CalendarSessionScheduler {
 
   constructor(deps: CalendarSessionSchedulerDeps) {
     this.deps = deps
-    this.dailyApprovals = new DailyBudgetApprovals(deps.cache)
-  }
-
-  dailyBudgetReviews() {
-    return this.dailyApprovals.reviews((this.deps.now ?? Date.now)())
-  }
-
-  approveDailyBudgetOnce(input: Pick<DailyBudgetReview, 'tagId' | 'key'>) {
-    if (this.stopped || this.deps.cache.isClosed ||
-        !this.dailyApprovals.approve(input, (this.deps.now ?? Date.now)())) return false
-    this.requestTick(0)
-    return true
   }
 
   start(): void {
@@ -498,7 +482,6 @@ export class CalendarSessionScheduler {
 
   stop(): void {
     this.stopped = true
-    this.dailyApprovals.clear()
     if (this.pendingCheck) clearTimeout(this.pendingCheck)
     this.pendingCheck = null
     if (this.timer) {
@@ -527,17 +510,17 @@ export class CalendarSessionScheduler {
       const key = workDirKeyOf(automation)
       return running.includes(key) ? t('等待同目录并发任务释放') : null
     }
-    const checkBudget = (automation: CalendarEventAutomation, dailyApproved: boolean) => {
+    const checkBudget = (automation: CalendarEventAutomation) => {
       const spent = spend?.get(automation.tagId ?? null)
       const hasLimit = automation.tagId && (this.deps.cache.getTag(automation.tagId)?.budgetUsd ?? 0) > 0
       if (hasLimit && (!spent || spent.tagSpentUsd == null || !Number.isFinite(spent.tagSpentUsd) ||
           !Number.isFinite(spent.dailySpentUsd))) {
-        return { reason: t('无法核实标签支出，等待预算数据或人工启动'), daily: false }
+        return t('无法核实标签支出，等待预算数据或人工启动')
       }
       // A tag may have joined the queue while another tag's spend was loading.
       // It must wait for its own measurement, even without a separate tag cap.
       if (this.deps.getBudgetSpent && (!spent || !Number.isFinite(spent.dailySpentUsd))) {
-        return { reason: t('无法核实今日支出，等待下一次预算检查'), daily: false }
+        return t('无法核实今日支出，等待下一次预算检查')
       }
       if (!spent) return null
       const evalRes = evaluateTagAndDailyBudget({
@@ -545,20 +528,19 @@ export class CalendarSessionScheduler {
         tagId: automation.tagId ?? null,
         tagSpentUsd: spent.tagSpentUsd ?? 0,
         dailySpentUsd: spent.dailySpentUsd,
-        dailyBudgetUsd: dailyApproved ? null : spent.dailyBudgetUsd
+        dailyBudgetUsd: spent.dailyBudgetUsd
       })
-      return evalRes.shouldBlockDispatch ? { reason: evalRes.reason, daily: evalRes.blockedBy === 'daily' } : null
+      return evalRes.shouldBlockDispatch ? evalRes.reason : null
     }
     return {
       sameDirReason,
-      wait(automation: CalendarEventAutomation, dailyApproved: boolean) {
-        if (config.dispatchPaused) return { reason: pausedReason(), daily: false }
-        const budget = checkBudget(automation, dailyApproved)
-        if (budget) return budget
-        const reason = running.length >= maxGlobal
+      wait(automation: CalendarEventAutomation) {
+        if (config.dispatchPaused) return pausedReason()
+        const budgetReason = checkBudget(automation)
+        if (budgetReason) return budgetReason
+        return running.length >= maxGlobal
           ? t('等待全局并发名额释放 ({0}/{1})', running.length, maxGlobal)
           : sameDirReason(automation)
-        return { reason, daily: false }
       },
       reserve(automation: CalendarEventAutomation) {
         running.push(workDirKeyOf(automation))
@@ -598,7 +580,6 @@ export class CalendarSessionScheduler {
       a.autoCreateSession && !a.createdSessionId && !isSubtaskClosed(a) && a.runState !== 'stopping' &&
       (a.status === 'pending' || a.status === 'queued') && !this.backgroundRepos.has(a.eventId)
     )
-    this.dailyApprovals.prune(candidates)
     if (!candidates.length) return null
     const dependencies = new Set(candidates.flatMap(a => a.dependsOnEventIds ?? []))
     const eventIds = new Set([...dependencies, ...candidates.map(a => a.eventId)])
@@ -657,11 +638,9 @@ export class CalendarSessionScheduler {
     for (const automation of candidates) {
       const ev = eventById.get(automation.eventId)
       if (!ev || ev.allDay) continue
-      const dailyApproved = this.dailyApprovals.allows(automation, ev, now)
 
       const depEval = this.evaluateDependencies(automation, depCtx)
       if (depEval.state !== 'ready') {
-        this.dailyApprovals.hold(automation, null, now)
         if (
           automation.status !== 'queued' ||
           automation.runState !== 'queued' ||
@@ -680,7 +659,6 @@ export class CalendarSessionScheduler {
       const isImmediate = automation.launchMode === 'immediate'
       const isEarly = Boolean(automation.allowEarlyStart)
       if (!isImmediate && !isEarly && now < ev.startAt) {
-        this.dailyApprovals.hold(automation, null, now)
         if (automation.status === 'queued') {
           const reset = this.deps.cache.updateCalendarAutomationRuntime(automation.eventId, {
             status: 'pending',
@@ -701,8 +679,7 @@ export class CalendarSessionScheduler {
         continue
       }
 
-      const { reason: waitReason, daily } = capacity.wait(automation, dailyApproved)
-      const holdChanged = this.dailyApprovals.hold(automation, daily ? waitReason : null, now)
+      const waitReason = capacity.wait(automation)
       if (waitReason !== null) {
         // Only the queue message is localized. Capacity and pause state decide admission.
         if (automation.status !== 'queued' || automation.lastError !== waitReason) {
@@ -712,8 +689,6 @@ export class CalendarSessionScheduler {
             lastError: waitReason
           })
           if (queued) this.deps.onAutomationUpdated?.(queued)
-        } else if (holdChanged) {
-          this.deps.onAutomationUpdated?.(automation)
         }
         continue
       }
@@ -803,7 +778,6 @@ export class CalendarSessionScheduler {
     if (!cache.claimCalendarLaunch(automation, now, manual?.confirmInterrupted ?? false)) {
       return { ok: false, error: t('任务已变更或正在启动，请刷新后查看') }
     }
-    this.dailyApprovals.consume(eventId)
     this.cancelledLaunches.delete(eventId)
     const running = cache.getCalendarAutomation(eventId)!
     const currentId = cache.trackCalendarLaunch(eventId, now)
@@ -1091,8 +1065,7 @@ export class CalendarSessionScheduler {
           worktreeBranch,
           worktreePath: worktreeBranch ? workingDir : null,
           baseBranch: automation.baseBranch,
-          preRunPrompt: [effectivePreRunPrompt,scopedProfile(cache,automation.tagId,automation.projectId).context]
-            .filter(Boolean).join('\n\n') || null,
+          preRunPrompt: effectivePreRunPrompt || null,
           executionSkill: resolvedExecutionSkill,
           deliveryMode: effectiveDeliveryMode,
           sourceTriggers,

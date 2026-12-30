@@ -1,8 +1,22 @@
 import type { DatabaseSync } from 'node:sqlite'
-import type { Breakdown } from '../../shared/workbench'
+import type { AgentEffortLevel, CalendarEventAutomation } from '../../shared/types'
 import type { RunInTransaction } from './schema'
 
 export type TagPlanRevisionStatus = 'draft' | 'confirmed' | 'discarded' | 'superseded'
+
+export interface TagPlanStep {
+  title: string
+  criteria: string
+  startAt: number
+  endAt: number
+  after: number[]
+  agentTool: CalendarEventAutomation['agentTool']
+  agentModel?: string | null
+  agentEffort?: AgentEffortLevel | null
+  gate?: 'auto' | 'human'
+  priority?: CalendarEventAutomation['priority']
+  relativeTime?: boolean
+}
 
 export interface TagPlanRevision {
   id: string
@@ -11,7 +25,7 @@ export interface TagPlanRevision {
   revision: number
   status: TagPlanRevisionStatus
   summary: string | null
-  steps: Breakdown['steps']
+  steps: TagPlanStep[]
   createdEventIds: string[]
   sourceMessageId: string | null
   createdAt: number
@@ -39,10 +53,10 @@ export class TagPlanRepository {
   ) {}
 
   private mapRow(row: TagPlanRevisionRow): TagPlanRevision {
-    let steps: Breakdown['steps'] = []
+    let steps: TagPlanStep[] = []
     let createdEventIds: string[] = []
     try {
-      steps = JSON.parse(row.steps_json) as Breakdown['steps']
+      steps = JSON.parse(row.steps_json) as TagPlanStep[]
     } catch {
       steps = []
     }
@@ -102,7 +116,7 @@ export class TagPlanRepository {
     projectId: string | null
     revision: number
     summary: string | null
-    steps: Breakdown['steps']
+    steps: TagPlanStep[]
     sourceMessageId?: string | null
     createdAt: number
   }): TagPlanRevision {

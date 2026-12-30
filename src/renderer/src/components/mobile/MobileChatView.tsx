@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   Brain,
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronUp,
   ChevronRight,
@@ -15,7 +14,6 @@ import {
   Plus,
   Search,
   MessageSquareText,
-  Tag,
   Zap
 } from 'lucide-react'
 import { t } from '../../../../shared/i18n'
@@ -23,27 +21,17 @@ import type {
   AttachedCalendarEventRef,
   CachedSummary,
   GanttRow,
-  TagClosePreview,
-  TagRecord,
   TaskChatImageAttachment,
   TriageQueueItem
 } from '../../../../shared/types'
-import { useTagPlan } from '../../hooks/useTagPlan'
 import { ProviderBrandIcon, toolToBrandPreset } from '../ProviderBrandIcon'
-import { clock, dayLabel, localDay, mobileTagRollup, tagRollupLabels, taskStyles, toolLabel } from './mobile-tasks'
+import { clock, dayLabel, localDay, taskStyles, toolLabel } from './mobile-tasks'
 import type { ThreadQueueState } from '../../utils/chat-queue'
 import { SessionDetailDrawer } from '../SessionDetailDrawer'
 import { TaskChatPanel } from '../TaskChatPanel'
 
 const THREAD_PAGE_SIZE = 5
 const lastActivity = (row: GanttRow) => row.lastMessageTs ?? row.startedAt ?? 0
-const rollupOrder: Record<string, number> = {
-  error: 0,
-  waiting_reply: 1,
-  plan_pending: 2,
-  waiting_review: 3,
-  ready_to_close: 4
-}
 
 function useThreadPage<T>(items: T[], label: string) {
   const [page, setPage] = useState(1)
@@ -76,9 +64,6 @@ export interface MobileChatViewProps {
   mainChat: boolean
   onMainChat: (open: boolean) => void
   hostId?: string
-  tags?: TagRecord[]
-  activeTagId?: string | null
-  onSelectTagId?: (tagId: string | null) => void
   memoryPendingCount?: number
   onOpenMemoryGovernance?: () => void
   onQuickCreate?: () => void
@@ -114,9 +99,6 @@ export function MobileChatView({
   mainChat,
   onMainChat,
   hostId,
-  tags,
-  activeTagId = null,
-  onSelectTagId,
   memoryPendingCount = 0,
   onOpenMemoryGovernance,
   onQuickCreate,
@@ -199,115 +181,15 @@ export function MobileChatView({
     }
   }, [baseline, storageKey, seen])
   const [searchQuery, setSearchQuery] = useState('')
-  const [showClosedTags, setShowClosedTags] = useState(false)
   const [triageDockCollapsed, setTriageDockCollapsed] = useState(true)
   const [titleExpanded, setTitleExpanded] = useState(false)
-  const [tagClosePreview, setTagClosePreview] = useState<TagClosePreview | null>(null)
-  const [tagActionBusy, setTagActionBusy] = useState(false)
   const draftsRef = useRef(new Map<string, string>())
   const queuesRef = useRef(new Map<string, ThreadQueueState>())
   const imagesRef = useRef(new Map<string, TaskChatImageAttachment[]>())
 
-  const activeTag = useMemo(
-    () => (activeTagId ? (tags?.find((item) => item.id === activeTagId) ?? null) : null),
-    [tags, activeTagId]
-  )
-
-  const {
-    plan: tagPlan, selectedStepIndices, revisionChanged, refreshPlan: refreshActiveTagPlan, clearPlan, togglePlanStep
-  } = useTagPlan(activeTag?.orchestrationState === 'closed' ? undefined : activeTag?.id, true, onToast)
-  useEffect(() => setTagClosePreview(null), [activeTag?.id])
-
-  const handleConfirmTagPlan = async (action: 'discard' | 'schedule' | 'launch') => {
-    if (!activeTag || !tagPlan || tagActionBusy || isReadOnly) return
-    setTagActionBusy(true)
-    try {
-      const ids = await window.api.confirmTagPlan({
-        tagId: activeTag.id,
-        id: tagPlan.id,
-        action,
-        selectedStepIndices: action === 'discard' ? undefined : selectedStepIndices,
-        idempotencyKey: `mobile-confirm:${activeTag.id}:${tagPlan.id}:${action}:${selectedStepIndices.join(',')}`
-      })
-      clearPlan(tagPlan.id)
-      if (ids.length) {
-        onCalendarMutated()
-        onToast(t('已排入 {0} 项任务', ids.length), 'success')
-      }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), 'error')
-      await refreshActiveTagPlan()
-    } finally {
-      setTagActionBusy(false)
-    }
-  }
-
-  const handlePreviewCloseTag = async () => {
-    if (!activeTag || tagActionBusy) return
-    if (tagClosePreview) {
-      setTagClosePreview(null)
-      return
-    }
-    setTagActionBusy(true)
-    try {
-      const preview = await window.api?.previewCloseTagGoal?.(activeTag.id)
-      if (preview) setTagClosePreview(preview)
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setTagActionBusy(false)
-    }
-  }
-
-  const handleConfirmCloseTag = async () => {
-    if (!activeTag || tagActionBusy || isReadOnly) return
-    setTagActionBusy(true)
-    try {
-      const res = await window.api?.closeTagGoal?.({
-        tagId: activeTag.id,
-        cleanCleanWorktrees: true
-      })
-      if (!res?.ok) {
-        onToast(res?.error || t('关闭目标失败'), 'error')
-        return
-      }
-      clearPlan()
-      setTagClosePreview(null)
-      onBoardChanged()
-      onCalendarMutated()
-      onToast(t('标签目标已收口'), 'success')
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : String(err), 'error')
-    } finally {
-      setTagActionBusy(false)
-    }
-  }
-
   useEffect(() => {
     setTitleExpanded(false)
   }, [selectedSessionRowId])
-
-  const tagThreads = useMemo(() => {
-    if (!tags?.length) return []
-    const byTag = new Map<string, GanttRow[]>()
-    for (const row of rows) {
-      if (!row.tagId) continue
-      const group = byTag.get(row.tagId)
-      if (group) group.push(row)
-      else byTag.set(row.tagId, [row])
-    }
-
-    return tags
-      .map(tag => {
-        const children = byTag.get(tag.id) ?? []
-        const activity = children.reduce(
-          (latest, row) => Math.max(latest, lastActivity(row)),
-          Math.max(tag.updatedAt, tag.createdAt, tag.closedAt ?? 0)
-        )
-        return { tag, count: children.length, rollup: mobileTagRollup(tag, children), activity }
-      })
-      .sort((a, b) => b.activity - a.activity || (rollupOrder[a.rollup] ?? 5) - (rollupOrder[b.rollup] ?? 5))
-  }, [tags, rows])
 
   const selectedRow = useMemo(
     () => (selectedSessionRowId ? (rows.find((r) => r.rowId === selectedSessionRowId) ?? null) : null),
@@ -322,13 +204,8 @@ export function MobileChatView({
     [rows]
   )
 
-  // Search the sorted lists before paging, including closed tags in the same result set.
   const query = searchQuery.trim().toLowerCase()
   const matches = (text?: string | null) => text?.toLowerCase().includes(query)
-  const primary = tagThreads.filter(({ tag, rollup }) =>
-    query ? matches(tag.name) || matches(tag.goal) : rollup !== 'closed'
-  )
-  const closed = query ? [] : tagThreads.filter(entry => entry.rollup === 'closed')
   const unread = (row: GanttRow) => (row.lastMessageTs ?? 0) > (seen[row.rowId] ?? baseline)
   const unreadRows = sessionRows.filter(unread)
   const unreadCount = unreadRows.length
@@ -338,9 +215,6 @@ export function MobileChatView({
         matches(row.taskTitle) || matches(row.projectName) || matches(row.sessionTitle) || matches(toolLabel(row))
       )
     : threads
-  const tagPage = useThreadPage(primary, t('标签主会话'))
-  const closedLabel = t('已收口标签 ({0})', closed.length)
-  const closedPage = useThreadPage(closed, closedLabel)
   const taskPage = useThreadPage(visible, t('任务会话'))
 
   // If a specific task sub-session is active, render full-screen mobile sub-session drawer
@@ -427,208 +301,6 @@ export function MobileChatView({
     )
   }
 
-  if (activeTag)
-    return (
-      <>
-        {renderHeader(
-          <div className="conversation-heading">
-            <button className="square" onClick={() => onSelectTagId?.(null)} aria-label={t('返回会话列表')}>
-              <ArrowLeft size={20} />
-            </button>
-            <div className="conversation-title">
-              <strong className="block text-base font-medium break-words">{activeTag.name}</strong>
-              <span className="conversation-meta">{t('标签主会话')}</span>
-            </div>
-            <button
-              type="button"
-              disabled={tagActionBusy}
-              onClick={() => void handlePreviewCloseTag()}
-              className="square"
-              aria-label={t('检查并收口目标')}
-              title={t('收口')}
-            >
-              <CheckCircle2 size={19} />
-            </button>
-          </div>
-        )}
-        <div
-          data-mobile-tag-chat={activeTag.id}
-          className={`flex-1 min-h-0 flex flex-col mobile-chat-surface overflow-hidden ${isReadOnly ? '[&_textarea]:pointer-events-none [&_textarea]:opacity-50 [&_button[type=submit]]:pointer-events-none [&_button[type=submit]]:opacity-45' : ''}`}
-          style={{ backgroundColor: 'var(--m-surface)' }}
-        >
-          {isReadOnly && (
-            <div
-              role="status"
-              className="px-3 py-1.5 text-mobile-meta flex items-center gap-1.5 shrink-0"
-              style={{ backgroundColor: 'var(--m-warn-container)', color: 'var(--m-warn)' }}
-            >
-              <Lock className="w-3.5 h-3.5 shrink-0" />
-              <span>{t('当前设备为只读权限，仅可查看主会话，无法发送消息。')}</span>
-            </div>
-          )}
-          {(activeTag.goal || tagClosePreview || tagPlan) && (
-            <div
-              className="px-3 py-2 space-y-2 text-xs shrink-0 max-h-[42%] overflow-y-auto"
-              style={{
-                backgroundColor: 'var(--m-surface-elevated)',
-                borderBottom: '1px solid var(--m-border)'
-              }}
-            >
-              {activeTag.goal && (
-                <p style={{ color: 'var(--m-text-secondary)' }}>{t('目标：{0}', activeTag.goal)}</p>
-              )}
-              {tagClosePreview?.tagId === activeTag.id && (
-                <div
-                  className="rounded-xl p-2.5 space-y-1.5"
-                  style={{ backgroundColor: 'var(--m-surface)', border: '1px solid var(--m-border)' }}
-                >
-                  <div className="font-semibold" style={{ color: 'var(--m-text-primary)' }}>
-                    {t(
-                      '目标收口检查 · 剩余 {0} 项未完成 · 共享文件 {1} 个',
-                      tagClosePreview.unfinishedTaskIds.length,
-                      tagClosePreview.sharedFileCount
-                    )}
-                  </div>
-                  {tagClosePreview.unfinishedTaskIds.length > 0 && (
-                    <p style={{ color: 'var(--m-warn)' }}>
-                      {t('仍有 {0} 项未完成任务，请先验收闭环后再关闭目标', tagClosePreview.unfinishedTaskIds.length)}
-                    </p>
-                  )}
-                  {tagClosePreview.dirtyWorktrees.length > 0 && (
-                    <p style={{ color: 'var(--m-warn)' }}>
-                      {t(
-                        '以下未提交 Worktree 将自动保留，不会删除：{0}',
-                        tagClosePreview.dirtyWorktrees.map((w) => w.path).join(', ')
-                      )}
-                    </p>
-                  )}
-                  <div className="flex items-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      className="px-2.5 py-1 rounded-lg cursor-pointer"
-                      style={{ backgroundColor: 'var(--m-surface-variant)', color: 'var(--m-text-secondary)' }}
-                      onClick={() => setTagClosePreview(null)}
-                    >
-                      {t('取消')}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isReadOnly || tagActionBusy || tagClosePreview.unfinishedTaskIds.length > 0}
-                      onClick={() => void handleConfirmCloseTag()}
-                      className="px-3 py-1 rounded-lg font-medium text-white cursor-pointer disabled:opacity-45"
-                      style={{ backgroundColor: 'var(--m-solid)' }}
-                    >
-                      {t('确认收口目标')}
-                    </button>
-                  </div>
-                </div>
-              )}
-              {tagPlan && (
-                <div
-                  className="rounded-xl p-2.5 space-y-2"
-                  style={{ backgroundColor: 'var(--m-surface)', border: '1px solid var(--m-border)' }}
-                >
-                  <strong style={{ color: 'var(--m-text-primary)' }}>
-                    {t('拆解草案 · {0} 项', tagPlan.steps.length)}
-                  </strong>
-                  <div className="space-y-1.5">
-                    {revisionChanged && <p role="status">{t('草案已更新，请重新核对并选择步骤')}</p>}
-                    {tagPlan.steps.map((step, idx) => {
-                      const checked = selectedStepIndices.includes(idx)
-                      const preset = toolToBrandPreset(step.agentTool ?? null)
-                      return (
-                        <label
-                          key={idx}
-                          className={`flex items-start gap-2 rounded-lg p-2 cursor-pointer ${checked ? '' : 'opacity-55'}`}
-                          style={{ backgroundColor: 'var(--m-surface-elevated)' }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            disabled={isReadOnly || tagActionBusy}
-                            onChange={() => togglePlanStep(idx)}
-                            className="mt-0.5 accent-[#245BDB]"
-                          />
-                          <div className="min-w-0 flex-1 space-y-0.5">
-                            <div className="flex items-center justify-between gap-1.5">
-                              <span className="font-medium truncate" style={{ color: 'var(--m-text-primary)' }}>
-                                {idx + 1}. {step.title}
-                              </span>
-                              {preset && <ProviderBrandIcon presetId={preset} className="size-3.5 shrink-0" />}
-                            </div>
-                            <div className="text-[11px]" style={{ color: step.gate !== 'auto' ? 'var(--m-warn)' : 'var(--m-primary)' }}>
-                              {step.gate !== 'auto' ? t('关键节点·需人工确认') : t('托管串联·主会话自动放行')}
-                            </div>
-                          </div>
-                        </label>
-                      )
-                    })}
-                  </div>
-                  {!isReadOnly && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={tagActionBusy}
-                        onClick={() => void handleConfirmTagPlan('discard')}
-                        className="px-2.5 py-1.5 rounded-lg cursor-pointer"
-                        style={{ backgroundColor: 'var(--m-surface-variant)', color: 'var(--m-text-secondary)' }}
-                      >
-                        {t('丢弃草案')}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={tagActionBusy || !selectedStepIndices.length}
-                        onClick={() => void handleConfirmTagPlan('schedule')}
-                        className="px-2.5 py-1.5 rounded-lg font-medium cursor-pointer"
-                        style={{ backgroundColor: 'var(--m-primary-container)', color: 'var(--m-on-primary-container)' }}
-                      >
-                        {t('仅排入日历')}
-                      </button>
-                      {selectedStepIndices.some(i => tagPlan.steps[i].agentTool) && (
-                        <button
-                          type="button"
-                          disabled={tagActionBusy}
-                          onClick={() => void handleConfirmTagPlan('launch')}
-                          className="px-3 py-1.5 rounded-lg font-medium text-white cursor-pointer"
-                          style={{ backgroundColor: 'var(--m-solid)' }}
-                        >
-                          {t('排期并定时启动')}
-                        </button>
-                      )}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-          <TaskChatPanel
-            visible
-            threadId={`tag:${activeTag.id}`}
-            threadTitle={activeTag.name}
-            hasPendingDecision={Boolean(tagPlan)}
-            onScopedTurn={refreshActiveTagPlan}
-            activeSection="tasks"
-            rows={rows}
-            attachedRows={attachedRows}
-            attachedEvents={attachedEvents}
-            maxAttachments={6}
-            onToggleAttachRow={onToggleAttachRow}
-            onRemoveAttachedRow={onRemoveAttachedRow}
-            onRemoveAttachedEvent={onRemoveAttachedEvent}
-            onClearChatAttachments={onClearChatAttachments}
-            windowStart={windowStart}
-            windowEnd={windowEnd}
-            onSelectRowById={onSelectRowById}
-            onOpenCalendarDate={onOpenCalendarDate}
-            onRefreshTriage={onRefreshTriage}
-            onBoardChanged={onBoardChanged}
-            onCalendarMutated={onCalendarMutated}
-            onOpenSettings={() => onToast(t('请在桌面端设置页管理 AI 提供商'), 'info')}
-            onToast={onToast}
-          />
-        </div>
-      </>
-    )
   if (mainChat)
     return (
       <>
@@ -693,8 +365,7 @@ export function MobileChatView({
                 ? undefined
                 : {
                     collapsed: triageDockCollapsed,
-                    onCollapsedChange: setTriageDockCollapsed,
-                    onOpenTagChat: onSelectTagId
+                    onCollapsedChange: setTriageDockCollapsed
                   }
             }
             onOpenNativeByRowId={isReadOnly ? undefined : (rowId) => onSelectRowById(rowId)}
@@ -720,22 +391,6 @@ export function MobileChatView({
         </div>
       </>
     )
-
-  const renderTagButton = ({ tag, count, rollup }: (typeof primary)[number]) => {
-    const status = tagRollupLabels[rollup]?.() ?? (tag.goal ? t('{0} 项', count) : null)
-    return (
-      <button key={tag.id} type="button" className="thread" onClick={() => onSelectTagId?.(tag.id)}>
-        <span data-tone={rollup === 'closed' ? 'sub' : 'brand'} className="avatar" aria-label={t('标签主会话')}>
-          <Tag size={20} />
-        </span>
-        <span className="lines">
-          {status && <span className="ts">{status}</span>}
-          <b>{tag.name}</b>
-          <small>{tag.goal || t('{0} 项', count)}</small>
-        </span>
-      </button>
-    )
-  }
 
   return (
     <>
@@ -766,8 +421,6 @@ export function MobileChatView({
               value={searchQuery}
               onChange={(e) => {
                 setSearchQuery(e.target.value)
-                tagPage.reset()
-                closedPage.reset()
                 taskPage.reset()
               }}
               aria-label={t('搜索任务会话、项目或智能体...')}
@@ -797,37 +450,6 @@ export function MobileChatView({
               </span>
               <ChevronRight size={15} />
             </button>
-          )}
-          {onSelectTagId && (primary.length > 0 || closed.length > 0) && (
-            <div data-mobile-tag-list="">
-              <div className="heading">
-                <h2>
-                  {t('标签主会话')}
-                  <small>{primary.length || closed.length}</small>
-                </h2>
-              </div>
-              {tagPage.items.map(renderTagButton)}
-              {tagPage.controls}
-              {closed.length > 0 && (
-                <div className="closed-tags-group">
-                  <button
-                    type="button"
-                    data-mobile-closed-tags-toggle=""
-                    aria-expanded={showClosedTags}
-                    className="closed-tags-toggle"
-                    onClick={() => {
-                      setShowClosedTags((prev) => !prev)
-                      closedPage.reset()
-                    }}
-                  >
-                    <span>{closedLabel}</span>
-                    {showClosedTags ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                  </button>
-                  {showClosedTags && closedPage.items.map(renderTagButton)}
-                  {showClosedTags && closedPage.controls}
-                </div>
-              )}
-            </div>
           )}
           {isReadOnly && <p className="sub">{t('当前设备为只读权限，仅可查看会话历史，无法发送消息。')}</p>}
           <div className="heading">

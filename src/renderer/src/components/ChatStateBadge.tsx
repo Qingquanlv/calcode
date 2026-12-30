@@ -1,5 +1,5 @@
 import { t } from '../../../shared/i18n'
-import type { TagRecord, TaskChatState } from '../../../shared/types'
+import type { TaskChatState } from '../../../shared/types'
 import { useChatState } from '../stores/chat-state'
 
 function label(state: TaskChatState): string {
@@ -32,15 +32,12 @@ export function ChatStateBadge({ thread = 'main' }: { thread?: string }) {
   const state = useChatState(thread)
   const text = label(state)
   return (
-    <span className={`inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] leading-4 font-medium whitespace-nowrap ${tone(state)}`}
-      title={state === 'plan' ? t('拆解草案等待确认') : t('主会话 · {0}', text)}>
+    <span
+      className={`inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11px] leading-4 font-medium whitespace-nowrap ${tone(state)}`}
+      title={t('主会话 · {0}', text)}
+    >
       <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
       {text}
     </span>
   )
-}
-
-export function TagChatOption({ tag }: { tag: TagRecord }) {
-  const state = useChatState(`tag:${tag.id}`)
-  return <option value={tag.id}>{[tag.name, label(state), tag.projectName].filter(Boolean).join(' · ')}</option>
 }

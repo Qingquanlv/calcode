@@ -46,7 +46,7 @@ async function renderDrawer(item: GanttRow, drafts = new Map<string, string>()) 
 describe('Gantt grouping', () => {
   it.each([
     ['queued', '排队中'], ['preparing', '准备工作目录'], ['running', '启动中']
-  ])('shows %s for a managed task while the session is still unlinked', async (status, label) => {
+  ])('shows %s for a scheduled task while the session is still unlinked', async (status, label) => {
     setLanguagePreference('zh-CN')
     const { ProjectGroupTable } = await vi.importActual<{
       ProjectGroupTable: ComponentType<Record<string, unknown>>
@@ -55,10 +55,10 @@ describe('Gantt grouping', () => {
       ...row, sessionId: null, sessionTitle: null, tool: null, status: 'unlinked', bindingSource: 'none',
       plannedBlocks: [{ eventId: 'job', startAt: 1000, endAt: 2000, calendarName: 'Work' }]
     }
-    const task = { status, eventId: 'job', autoCreateSession: true, tagId: 'one', handoffGate: 'human',
+    const task = { status, eventId: 'job', autoCreateSession: true, tagId: 'one',
       queueReason: status === 'queued' ? 'Daily dispatch limit' : undefined }
     const workbench = {
-      snapshot: { tasks: [task], tags: [{ id: 'one', handoffMode: 'managed' }] },
+      snapshot: { tasks: [task], tags: [{ id: 'one' }] },
       affected: new Set(), byRow: new Map(), index: { tagProgress: new Map(), byTag: new Map() }
     }
     const table = renderToStaticMarkup(createElement(ProjectGroupTable, {
@@ -67,7 +67,7 @@ describe('Gantt grouping', () => {
     expect(table).toContain(label)
     expect(table).not.toContain('data-task-status="unlinked"')
     if (status === 'queued') expect(table).toContain('Daily dispatch limit')
-    expect(table).toContain('托管串联')
+    expect(table).not.toContain('托管串联')
   })
 
   it('preserves card heights and absolute positions across collapsed groups and distant scrolls', () => {

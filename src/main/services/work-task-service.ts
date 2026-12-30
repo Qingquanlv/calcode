@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { autoAdvanceBlock } from './tag-chaining-coordinator'
 import { existsSync } from 'node:fs'
 import { t } from '../../shared/i18n'
 import { BACKLOG_PREFIX, canReturnToBacklog, isScheduleTime, isSubtaskClosed } from '../../shared/calendar-events'
@@ -20,7 +19,6 @@ import type {
   StopSubtaskResult,
   SubtaskCompletionTarget,
   SubtaskRunState,
-  TagClosePreview,
   TagRecord,
   TaskChatImageAttachment,
   TaskPriority,
@@ -33,7 +31,6 @@ import {
   removeGitWorktree,
   type WorktreeSummary
 } from './project-git-service'
-import { listTagSharedFiles } from './tag-shared-dir'
 
 export interface WorkTaskServiceDeps {
   cache: AppCacheDb
@@ -165,10 +162,7 @@ export class WorkTaskService {
    * Atomically creates a calendar task block + automation row (optionally attached to a lightweight Tag).
    * The calendar block enters `pendingOps` so the user pushes to macOS Calendar via 「同步到 Mac」.
    */
-  createScheduledTask(
-    input: CreateScheduledTaskInput,
-    handoffGate?: CalendarEventAutomation['handoffGate']
-  ): CreateScheduledTaskResult {
+  createScheduledTask(input: CreateScheduledTaskInput): CreateScheduledTaskResult {
     const { cache } = this.deps
     const nowMs = this.now()
     const cleanTitle = input.title.trim()
@@ -250,10 +244,6 @@ export class WorkTaskService {
         calendarName
       }, standaloneKey)
 
-      // Pre-versioned host callers passed only the exact marker. IPC and model tools
-      // pass null explicitly. Editing notes or descriptions cannot grant a gate.
-      const legacyAuto = handoffGate === undefined && input.tagId && !input.notes && !input.sourceKind &&
-        (input.description === '[托管串联·主会话自动放行]' || input.description === '[Managed chaining · Auto-advance]')
       let automation = cache.upsertCalendarAutomation(event.eventId, {
         projectId,
         projectName,
@@ -270,6 +260,7 @@ export class WorkTaskService {
         agentModel: input.agentModel ?? null,
         agentEffort: input.agentEffort ?? null,
         autoCreateSession,
+        allowEarlyStart: input.allowEarlyStart,
         createWorktree,
         baseBranch,
         launchMode,
@@ -277,7 +268,7 @@ export class WorkTaskService {
         preRunPrompt,
         executionSkill,
         deliveryMode
-      }, legacyAuto ? 'auto' : handoffGate)
+      }, null)
 
       if (autoCreateSession) {
         automation =
@@ -570,13 +561,12 @@ export class WorkTaskService {
     let worktreePreservedReason: string | null = null
     let worktreeCleanedAt = existing.worktreeCleanedAt ?? null
 
-    const automatic = input.closedReason === 'auto_chain_advance'
     let sessionRuntimeState: SessionRuntimeState | null = null
     if (existing.agentTool && existing.createdSessionId && this.deps.getSessionRuntimeState) {
       try {
         sessionRuntimeState = await this.deps.getSessionRuntimeState(existing.agentTool, existing.createdSessionId)
       } catch {
-        if (automatic) return { ok: false, error: t('无法核实子会话状态，请人工验收') }
+        // Ignore transient runtime probe errors during manual acceptance.
       }
     }
     const sessionIsBusy = Boolean(
@@ -584,9 +574,6 @@ export class WorkTaskService {
         existing.createdSessionId &&
         this.deps.isSessionBusy?.(existing.agentTool, existing.createdSessionId)
     )
-    if (automatic && sessionRuntimeState && !['answered', 'completed'].includes(sessionRuntimeState.status)) {
-      return { ok: false, error: t('请先处理子会话中的待决问题或错误') }
-    }
     const sessionIsAnswering = sessionRuntimeState?.status === 'answering'
     const automationPreparingOrLaunching =
       !isSubtaskClosed(existing) &&
@@ -705,7 +692,6 @@ export class WorkTaskService {
           : undefined
 
     const committed = cache.runInTransaction(() => {
-      if (automatic && autoAdvanceBlock(cache, existing)) return null
       const taskKey = cache.getTaskKeyForEvent(input.eventId)
       if (taskKey && approvedSessions) {
         // Dashboard approvals cover only the sessions verified by the IPC handler.
@@ -1069,113 +1055,5 @@ export class WorkTaskService {
       }
     }
     return recovered
-  }
-
-  /** Previews whether a goal-bearing Tag can be closed and which Worktrees are clean vs dirty. */
-  async previewCloseTagGoal(tagId: string): Promise<TagClosePreview> {
-    const { cache } = this.deps
-    const automations = cache.listCalendarAutomationsForTag(tagId)
-    const unfinishedTaskIds = automations
-      .filter((a) => !isSubtaskClosed(a))
-      .map((a) => a.eventId)
-    const cleanWorktrees: string[] = []
-    const dirtyWorktrees: Array<{ eventId: string; path: string; dirtyFiles: number }> = []
-    const seenPaths = new Set<string>()
-    const inspectSummary = this.deps.getWorktreeSummary ?? getWorktreeSummary
-
-    for (const auto of automations) {
-      const wtPath = auto.worktreePath?.trim()
-      if (!wtPath || seenPaths.has(wtPath) || auto.worktreeCleanedAt) continue
-      seenPaths.add(wtPath)
-      try {
-        const summary = await inspectSummary(wtPath, auto.baseBranch ?? null)
-        if (summary.dirtyFiles > 0) {
-          dirtyWorktrees.push({ eventId: auto.eventId, path: wtPath, dirtyFiles: summary.dirtyFiles })
-        } else {
-          cleanWorktrees.push(wtPath)
-        }
-      } catch {
-        // Conservatively treat uninspectable worktrees as dirty so we never delete user work
-        dirtyWorktrees.push({ eventId: auto.eventId, path: wtPath, dirtyFiles: 1 })
-      }
-    }
-
-    const sharedFileCount = listTagSharedFiles(tagId).files.length
-    return {
-      tagId,
-      unfinishedTaskIds,
-      cleanWorktrees,
-      dirtyWorktrees,
-      sharedFileCount
-    }
-  }
-
-  /** Closes a Tag goal after verifying all child tasks are finished; removes ONLY clean worktrees. */
-  async closeTagGoal(input: {
-    tagId: string
-    cleanCleanWorktrees: boolean
-  }): Promise<{
-    ok: boolean
-    cleanedWorktrees: number
-    preservedDirtyWorktrees: number
-    error?: string
-  }> {
-    const { cache } = this.deps
-    const tag = cache.getTag(input.tagId)
-    if (!tag) {
-      return { ok: false, cleanedWorktrees: 0, preservedDirtyWorktrees: 0, error: t('未找到指定的标签') }
-    }
-    const preview = await this.previewCloseTagGoal(input.tagId)
-    if (preview.unfinishedTaskIds.length > 0) {
-      return {
-        ok: false,
-        cleanedWorktrees: 0,
-        preservedDirtyWorktrees: preview.dirtyWorktrees.length,
-        error: t('仍有 {0} 项未完成任务，请先验收闭环后再关闭目标', preview.unfinishedTaskIds.length)
-      }
-    }
-
-    // Recheck after asynchronous inspection. Invalidate every outstanding confirmation
-    // before cleanup yields control to another request.
-    const nowMs = this.now()
-    const closed = cache.runInTransaction(() => {
-      const current = cache.getTag(tag.id)
-      if (!current || current.projectId !== tag.projectId ||
-          cache.listCalendarAutomationsForTag(tag.id).some(task => !isSubtaskClosed(task))) return false
-      const draft = cache.getLatestTagPlanDraft(tag.id)
-      if (draft) cache.markTagPlanRevisionDecided(draft.id, 'discarded', nowMs)
-      cache.setSetting(`plan:${tag.id}`, '')
-      cache.updateTagGoalState(tag.id, { orchestrationState: 'closed', closedAt: current.closedAt ?? nowMs })
-      return true
-    })
-    if (!closed) {
-      return { ok: false, cleanedWorktrees: 0, preservedDirtyWorktrees: preview.dirtyWorktrees.length,
-        error: t('仍有 {0} 项未完成任务，请先验收闭环后再关闭目标', cache.listCalendarAutomationsForTag(tag.id).filter(a => !isSubtaskClosed(a)).length) }
-    }
-
-    let cleanedWorktrees = 0
-    const project = tag.projectId ? cache.getProjectById(tag.projectId) : null
-    if (input.cleanCleanWorktrees && project?.rootPath) {
-      const remover = this.deps.removeWorktree
-        ? (repo: string, wt: string) => this.deps.removeWorktree!(repo, wt)
-        : (repo: string, wt: string) =>
-            (this.deps.removeGitWorktree ?? removeGitWorktree)({
-              repoPath: repo,
-              worktreePath: wt,
-              force: false,
-              deleteBranch: false
-            })
-      for (const wtPath of preview.cleanWorktrees) {
-        const res = await remover(project.rootPath, wtPath).catch(() => ({ ok: false, branchDeleted: false }))
-        if (res.ok) cleanedWorktrees += 1
-      }
-    }
-
-    this.deps.onBoardChanged?.()
-    return {
-      ok: true,
-      cleanedWorktrees,
-      preservedDirtyWorktrees: preview.dirtyWorktrees.length
-    }
   }
 }

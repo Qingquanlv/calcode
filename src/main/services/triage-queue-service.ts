@@ -1,4 +1,3 @@
-import { scopedProfile } from './workbench'
 import { getLocale, t } from '../../shared/i18n'
 import { SESSION_STATUS_LABELS } from '../../shared/session-status'
 import { isSubtaskClosed } from '../../shared/calendar-events'
@@ -174,7 +173,6 @@ export interface TriageQueueServiceDeps {
   onBoardChanged?: () => void
   onAutomationUpdated?: (automation: CalendarEventAutomation) => void
   onAutomationMutated?: () => void
-  enableBackgroundAutoAdvance?: boolean
   sendNotification?: (payload: { title: string; body: string }) => void
   recordMainChatReceipt?: (receipt: HandoffDecisionReceipt) => { ok: boolean; messageId?: string }
   updateMainChatReceiptStatus?: (
@@ -389,8 +387,6 @@ export class TriageQueueService {
   }>()
   private readonly pendingRepliedSessions = new Map<string, { receiptMessageId?: string; idempotencyKey?: string }>()
   private readonly processedIdempotencyKeys = new Map<string, { ok: boolean; receiptMessageId?: string }>()
-  private readonly autoReplyCountByKey = new Map<string, number>()
-  private autoAdvanceTimer: NodeJS.Timeout | null = null
   private readonly approvalCoordinator: SingleRunApprovalCoordinator
 
   constructor(deps: TriageQueueServiceDeps) {
@@ -974,11 +970,6 @@ export class TriageQueueService {
     const existing = this.inFlightAnalysis.get(key)
     if (existing) return existing.result
 
-    const profile = () => {
-      const projectId = item.tagId ? this.deps.cache.getTag(item.tagId)?.projectId :
-        item.eventId ? this.deps.cache.getCalendarAutomation(item.eventId)?.projectId : null
-      return scopedProfile(this.deps.cache,item.tagId,projectId)
-    }
     const resolveAnalysisTransport = ():
       | { kind: 'http'; providerId: string | null; baseUrl: string; model: string; apiKey: string }
       | {
@@ -990,9 +981,7 @@ export class TriageQueueService {
           effort?: AgentEffortLevel
         }
       | null => {
-      const scoped = profile().model
-      const creds = scoped ? this.deps.settingsStore.resolveLlmCredentials(scoped.provider, scoped.name)
-        : this.deps.settingsStore.resolveLlmCredentials()
+      const creds = this.deps.settingsStore.resolveLlmCredentials()
       if (creds) {
         return {
           kind: 'http',
@@ -1003,19 +992,18 @@ export class TriageQueueService {
         }
       }
       const settings = this.deps.settingsStore.getSettings()
-      const useScopedCli = Boolean(scoped?.provider)
-      const cliTool = parseAgentProviderId(useScopedCli ? scoped?.provider : settings.activeLlmProviderId)
+      const cliTool = parseAgentProviderId(settings.activeLlmProviderId)
       if (!cliTool) return null
       if (this.deps.settingsStore.getAgentSettings().enabledAgents[cliTool] === false) {
         return null
       }
-      const rawModel = (useScopedCli ? scoped?.name : settings.activeLlmModel)?.trim() ?? ''
+      const rawModel = settings.activeLlmModel?.trim() ?? ''
       const requestModel = rawModel && rawModel !== AGENT_DEFAULT_MODEL_ID ? rawModel : undefined
-      const rawEffort = useScopedCli ? scoped?.effort : settings.activeLlmEffort
+      const rawEffort = settings.activeLlmEffort
       const effort = rawEffort && rawEffort !== 'default' ? rawEffort : undefined
       return {
         kind: 'cli',
-        providerId: (useScopedCli ? scoped?.provider : settings.activeLlmProviderId) || `cli:${cliTool}`,
+        providerId: settings.activeLlmProviderId || `cli:${cliTool}`,
         tool: cliTool,
         model: requestModel ?? TOOL_LABELS[cliTool],
         requestModel,
@@ -1121,7 +1109,6 @@ export class TriageQueueService {
       const userPrompt = [
         `项目: ${redactSecrets(item.projectName)} | 智能体: ${triageToolLabel(itemTool)} | 优先级: ${item.priority} | 类别: ${item.category}`,
         parentContext,
-        profile().context,
         linkedAuto?.workerSummary ? truncatePreservingTail(redactSecrets(linkedAuto.workerSummary),600) : '',
         errorTail ? `最近报错:\n${errorTail}` : '',
         memoryPrefs ? `用户长期偏好摘要:\n${memoryPrefs}` : '',
@@ -1331,8 +1318,8 @@ export class TriageQueueService {
       }
     }
 
-    if (input.decidedBy === 'auto_orchestrator' && (!input.expectedVersion || !this.canSendManagedReply(current, cleanText))) {
-      return { ok: false, error: t('仅可代答已评估为低风险的托管步骤，请在决策卡确认其他操作') }
+    if (input.decidedBy === 'auto_orchestrator') {
+      return { ok: false, error: t('请在待决策卡片中人工确认回复或操作') }
     }
     const res = this.deps.sendSessionMessage({
       tool,
@@ -1347,11 +1334,6 @@ export class TriageQueueService {
       })
       this.deps.onUpdated?.()
       return res
-    }
-    if ((input.decidedBy ?? 'human') === 'human') {
-      this.autoReplyCountByKey.delete(key)
-    } else {
-      this.autoReplyCountByKey.set(key, (this.autoReplyCountByKey.get(key) ?? 0) + 1)
     }
 
     this.deps.cache.upsertTriageItemState(tool, input.sessionId, {
@@ -1598,86 +1580,6 @@ export class TriageQueueService {
   notifyBoardUpdated(): void {
     if (this.inFlightAnalysis.size > 0) this.listQueue()
     this.deps.onUpdated?.()
-    if (this.deps.enableBackgroundAutoAdvance) {
-      this.scheduleBackgroundAutoAdvance()
-    }
-  }
-
-  private isManagedQuestion(item: TriageQueueItem): boolean {
-    if (item.category !== 'questioning' || !item.hasSession || !item.canDirectReply || item.tool === 'event' ||
-        !item.eventId || !item.tagId || item.lastReplyError || item.lastMessageTs <= 0) return false
-    const { cache } = this.deps
-    if (cache.getGithubAutomationConfig().dispatchPaused) return false
-    const task = cache.getCalendarAutomation(item.eventId)
-    if (!task || isSubtaskClosed(task) || task.tagId !== item.tagId || task.handoffGate !== 'auto' ||
-        task.createdSessionId !== item.sessionId || task.agentTool !== item.tool ||
-        task.status !== 'created' || task.runState !== 'ready' || task.lastError) return false
-    const tag = cache.getTag(item.tagId)
-    return !!tag && tag.projectId === task.projectId && tag.handoffMode === 'managed' &&
-      tag.closedAt == null && tag.orchestrationState !== 'closed'
-  }
-
-  private canSendManagedReply(item: TriageQueueItem, text: string): boolean {
-    if (!this.isManagedQuestion(item) || !item.analysis || text !== item.analysis.recommendedReply.trim()) return false
-    // The visible excerpt may omit sensitive instructions earlier in the question.
-    const row = this.deps.getBoardRows().find(row =>
-      row.rowId === item.rowId && row.tool === item.tool && row.sessionId === item.sessionId)
-    const last = row?.turns.at(-1)
-    if (!last) return false
-    const prompts = [last.waitingPrompt, last.assistantText, last.assistantPreview]
-    if (!prompts.some(value => value?.trim()) ||
-        prompts.some(value => value && HIGH_RISK_AUTO_REPLY_PATTERN.test(value))) return false
-    return evaluateLowRiskAutoReply(item, item.analysis, this.autoReplyCountByKey.get(item.itemId) ?? 0).allowed
-  }
-
-  /** Both automated entry points must hold the version they reviewed. */
-  async replyToManagedQuestion(item: TriageQueueItem, text: string, reason?: string) {
-    if (item.tool === 'event') return { ok: false, error: t('未启动会话的日程任务不支持直接回复') }
-    return this.replyItem({
-      tool: item.tool, sessionId: item.sessionId, text, cwd: item.cwd, lastMessageTs: item.lastMessageTs,
-      rowId: item.rowId, projectName: item.projectName, taskTitle: item.taskTitle, priority: item.priority,
-      optionKey: reason ? 'COS' : 'AUTO', optionLabel: reason || t('幕僚长自动代答推进'),
-      action: 'reply', decidedBy: 'auto_orchestrator',
-      expectedVersion: {
-        itemId: item.itemId, eventId: item.eventId, rowId: item.rowId, lastMessageTs: item.lastMessageTs,
-        runVersion: item.automation?.updatedAt ?? item.lastMessageTs
-      }
-    })
-  }
-
-  private async autoAdvance(item: TriageQueueItem): Promise<void> {
-    const result = await this.analyzeItem({ tool: item.tool, sessionId: item.sessionId })
-    if (!result.ok || !result.analysis || !this.deps.enableBackgroundAutoAdvance) return
-    const text = result.analysis.recommendedReply
-    const sent = await this.replyToManagedQuestion(item, text)
-    if (sent.ok) {
-      this.deps.sendNotification?.({
-        title: t('幕僚长已自动代答推进'),
-        body: `${item.taskTitle}：${truncateText(text, 60)}`
-      })
-    }
-  }
-
-  private scheduleBackgroundAutoAdvance(): void {
-    if (this.autoAdvanceTimer) return
-    this.autoAdvanceTimer = setTimeout(() => {
-      this.autoAdvanceTimer = null
-      if (!this.deps.enableBackgroundAutoAdvance) return
-      if (this.inFlightAnalysis.size > 0) return
-      const hasAnalysisProvider = Boolean(
-        this.deps.settingsStore.resolveLlmCredentials() ||
-          parseAgentProviderId(this.deps.settingsStore.getSettings().activeLlmProviderId)
-      )
-      if (!hasAnalysisProvider) return
-      const candidate = this.listQueue().find(
-        (item) =>
-          !item.analysis && this.isManagedQuestion(item) &&
-          (this.autoReplyCountByKey.get(item.itemId) ?? 0) < MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION
-      )
-      if (!candidate || candidate.tool === 'event') return
-      void this.autoAdvance(candidate).catch(() => this.deps.onUpdated?.())
-    }, 1_200)
-    this.autoAdvanceTimer.unref?.()
   }
 
   private appendDailyAuditLine(line: string): void {

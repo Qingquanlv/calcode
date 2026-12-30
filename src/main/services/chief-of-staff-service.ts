@@ -12,10 +12,10 @@ import type {
   TaskChatState,
   TriageQueueItem
 } from '../../shared/types'
-import { buildReviewAgenda, type DailyBudgetReview, type ReviewEntry } from '../../shared/workbench'
+import { buildReviewAgenda, type ReviewEntry } from '../../shared/workbench'
 import type { AppCacheDb } from '../db/app-cache'
 import { computeLogicalDayBucket } from './memory-store'
-import { workChatStates, workSnapshot } from './workbench'
+import { workSnapshot } from './workbench'
 
 const BALANCED_COOLDOWN_MS = 45 * 60_000
 const PROACTIVE_COOLDOWN_MS = 15 * 60_000
@@ -25,7 +25,6 @@ type BriefingRequest = { kind: DeterministicBriefing['kind']; nowMs: number }
 export interface ChiefOfStaffServiceDeps {
   cache: AppCacheDb
   listTriageItems: () => TriageQueueItem[]
-  listDailyBudgetReviews?: () => DailyBudgetReview[]
   getChatStates?: () => Record<string, TaskChatState>
   getFlowEfficiencyPct?: (nowMs: number, kind: DeterministicBriefing['kind']) => number | null
 }
@@ -55,7 +54,6 @@ export function briefingFlowEfficiency(
 }
 
 function actionReason(entry: ReviewEntry): string {
-  if (entry.chat?.reason === 'plan') return t('拆解草案待确认后落盘')
   if (entry.chat?.reason === 'error') return t('主会话出错，请查看详情')
   switch (entry.item?.category) {
     case 'error': return t('子会话出错，请查看详情')
@@ -95,40 +93,24 @@ export class ChiefOfStaffService {
     const { cache } = this.deps
     const items = this.deps.listTriageItems()
     const snap = workSnapshot(cache)
-    const chats = this.deps.getChatStates?.() ?? workChatStates(cache, snap.tags)
+    const chats = this.deps.getChatStates?.() ?? {}
     const agenda = buildReviewAgenda(snap, items, input.nowMs, chats)
     const activeWindow = agenda.windows[0]
     const automations = cache.listCalendarAutomations()
     const activeConcurrency = automations.filter(a =>
       !a.closedAt && (a.runState === 'running' || a.status === 'running')).length
     const pendingMemories = cache.countPendingMemoryReviews()
-    const budgetReviews = this.deps.listDailyBudgetReviews?.() ?? []
-    const tagById = new Map(snap.tags.map((tag) => [tag.id, tag]))
 
     const topActions: DeterministicBriefingAction[] = []
-    for (const review of budgetReviews) {
-      if (topActions.length >= 3) break
-      const rank = (topActions.length + 1) as 1 | 2 | 3
-      const tag = tagById.get(review.tagId)
-      topActions.push({
-        rank,
-        kind: 'unblock',
-        title: tag?.name || review.titles[0] || review.tagId,
-        reason: review.reason,
-        targetKey: `budget:${review.tagId}`
-      })
-    }
     for (const entry of agenda.attention) {
       if (topActions.length >= 3) break
       const rank = (topActions.length + 1) as 1 | 2 | 3
       const kind: DeterministicBriefingAction['kind'] =
-        entry.chat?.reason === 'plan'
-          ? 'plan'
-          : entry.item?.category === 'questioning' ||
-              entry.item?.category === 'waiting_human' ||
-              entry.chat?.reason === 'question'
-            ? 'unblock'
-            : 'review'
+        entry.item?.category === 'questioning' ||
+            entry.item?.category === 'waiting_human' ||
+            entry.chat?.reason === 'question'
+          ? 'unblock'
+          : 'review'
       topActions.push({
         rank,
         kind,
@@ -138,7 +120,7 @@ export class ChiefOfStaffService {
       })
     }
 
-    const waiting = agenda.attention.length + budgetReviews.length
+    const waiting = agenda.attention.length
     let headline = waiting > 0
       ? t('当前有 {0} 项待处理，优先处理最高杠杆阻塞项', waiting)
       : t('当前无阻塞待决项，可按计划专注推进')

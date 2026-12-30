@@ -138,7 +138,6 @@ describe('Android workspace', () => {
       nowMs: 500,
       onMainChat: vi.fn(),
       onTask: vi.fn(),
-      onSelectTagId: vi.fn(),
       selectedSessionRowId: null,
       onSelectSessionRowId: vi.fn(),
       onToggleAttachRow: vi.fn(),
@@ -738,23 +737,20 @@ describe('Android workspace', () => {
     expect(host.querySelector('select[aria-label="简报类型"]')).toBeNull()
     expect(host.textContent).toMatch(/\d+–\d+m/)
 
-    // Both mobile views show the same pending plan for the tag.
+    // Mobile Chat no longer renders legacy TagChat ("标签主会话"); MobileGanttView derives lightweight task rollup.
     const tag = {
       id: 'tag-1',
       name: '上线前准备',
       projectId: null,
       projectName: null,
-      goal: '完成移动端与桌面端联动验收',
-      orchestrationState: 'plan_pending',
       createdAt: 1,
       updatedAt: 1
     }
-    await renderChat({ tags: [tag], nowMs: 100, memoryPendingCount: 2, onOpenMemoryGovernance: onOpenMemory })
-    expect(host.querySelector('[data-mobile-tag-list]')).toBeTruthy()
-    expect(host.textContent).toContain('上线前准备')
-    expect(host.textContent).toContain('草案待确认')
+    await renderChat({ nowMs: 100, memoryPendingCount: 2, onOpenMemoryGovernance: onOpenMemory })
+    expect(host.querySelector('[data-mobile-tag-list]')).toBeNull()
+    expect(host.textContent).not.toContain('标签主会话')
 
-    // MobileGanttView renders tag rollup badge when grouped by tag
+    // MobileGanttView renders lightweight tag rollup badge derived solely from child tasks
     const startAt = new Date(2026, 11, 28, 9).getTime()
     await act(async () =>
       root.render(
@@ -762,6 +758,7 @@ describe('Android workspace', () => {
           rows: [
             {
               ...rows[0],
+              status: 'questioning',
               tagId: 'tag-1',
               tagName: '上线前准备',
               tool: 'codex',
@@ -781,7 +778,7 @@ describe('Android workspace', () => {
     await act(async () => {
       tagGroupBtn!.click()
     })
-    expect(host.querySelector('[data-mobile-tag-rollup="plan_pending"]')).toBeTruthy()
+    expect(host.querySelector('[data-mobile-tag-rollup="waiting_reply"]')).toBeTruthy()
 
     // MobileCalendarView highlights reviewScope windows in purple (#7246CE)
     const day = new Date(2026, 11, 28).getTime()
@@ -1025,43 +1022,32 @@ describe('Android workspace', () => {
   })
 
   describe('mobile conversation pages', () => {
-    const tags = Array.from({ length: 19 }, (_, i) => ({
-      id: String(i), name: 'Group ' + i, createdAt: 1, updatedAt: 100 + i,
-      orchestrationState: i >= 12 ? 'closed' : 'active', goal: i === 12 ? 'Needle' : ''
-    }))
     const tasks = Array.from({ length: 12 }, (_, i) => ({
       ...rows[2], rowId: String(i), sessionId: 'fixture' + i, tool: 'codex', taskTitle: 'Task ' + i,
       status: i === 0 ? 'error' : 'answered', tagId: i === 0 ? '1' : i === 11 ? '0' : null,
       projectName: i === 0 ? 'Needle' : 'Group', lastMessageTs: i === 11 ? 150 : 100 + i
     }))
     const select = vi.fn()
-    const tagList = '[data-mobile-tag-list]'
     const taskList = '.sectionwrap'
     const titles = (list: string) =>
       [...host.querySelectorAll(list + ' > .thread b')].map((node) => node.textContent)
     const next = (list: string) => click(list + ' > nav button:last-child')
-    const render = async (items = tasks, groups = tags) => {
+    const render = async (items = tasks) => {
       vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
-      await renderChat({ tags: groups, rows: items, nowMs: 105, onSelectTagId: select, onSelectSessionRowId: select })
+      await renderChat({ rows: items, nowMs: 105, onSelectSessionRowId: select })
     }
 
-    it('pages recent tags and tasks independently without opening threads or changing totals', async () => {
+    it('pages task sessions without tag-chat clutter, preserving totals and unread filter', async () => {
       await render()
-      expect(titles(tagList)).toEqual(['Group 0', 'Group 11', 'Group 10', 'Group 9', 'Group 8'])
+      expect(host.querySelector('[data-mobile-tag-list]')).toBeNull()
+      expect(host.textContent).not.toContain('标签主会话')
       mountStyles()
       expect(css('.mobile-thread-list').getPropertyValue('overflow-anchor')).toBe('none')
-      expect(host.querySelector(tagList + ' .thread .lines')?.textContent?.match(/1 项/g)).toHaveLength(1)
       expect(titles(taskList)).toEqual(['Task 11', 'Task 10', 'Task 9', 'Task 8', 'Task 7'])
-      expect(host.querySelector('nav[aria-label="标签主会话"] button')?.hasAttribute('disabled')).toBe(true)
-      await next(tagList)
-      expect(titles(tagList)).toEqual(['Group 7', 'Group 6', 'Group 5', 'Group 4', 'Group 3'])
-      expect(titles(taskList)[0]).toBe('Task 11')
       await next(taskList)
       await next(taskList)
       expect(titles(taskList)).toEqual(['Task 1', 'Task 0'])
       expect(host.querySelector('nav[aria-label="任务会话"] button:last-child')?.hasAttribute('disabled')).toBe(true)
-      expect(titles(tagList)[0]).toBe('Group 7')
-      expect(host.textContent).toContain('标签主会话12')
       expect(host.textContent).toContain('任务会话12')
       expect(host.textContent).toContain('6 未读')
       expect(select).not.toHaveBeenCalled()
@@ -1079,60 +1065,22 @@ describe('Android workspace', () => {
       expect(titles(taskList)[0]).toBe('Task 11')
     })
 
-    it('limits closed tags and searches all groups before slicing, resetting pages as the query changes', async () => {
+    it('searches all task sessions before slicing and resets pagination when query changes', async () => {
       await render()
       const search = host.querySelector('input[type="search"]')!
       const query = (value: string) => act(async () => {
         Object.getOwnPropertyDescriptor(Object.getPrototypeOf(search), 'value')!.set!.call(search, value)
         search.dispatchEvent(new window.Event('input', { bubbles: true }))
       })
-      await click('[data-mobile-closed-tags-toggle]')
-      expect(titles('.closed-tags-group')).toHaveLength(5)
-      await next('.closed-tags-group')
-      expect(titles('.closed-tags-group')).toEqual(['Group 13', 'Group 12'])
-      await next(tagList)
       await next(taskList)
       await query('group')
-      expect(titles(tagList)).toEqual(['Group 0', 'Group 18', 'Group 17', 'Group 16', 'Group 15'])
-      expect(host.querySelectorAll('[data-mobile-tag-list] .thread')).toHaveLength(5)
       expect(titles(taskList)).toHaveLength(5)
       expect(titles(taskList)[0]).toBe('Task 11')
       await query('needle')
-      expect(titles(tagList)).toEqual(['Group 12'])
       expect(titles(taskList)).toEqual(['Task 0'])
       expect(host.querySelector('.thread-pager')).toBeNull()
       await query('')
-      expect(titles(tagList)[0]).toBe('Group 0')
       expect(titles(taskList)[0]).toBe('Task 11')
-    })
-
-    it('keeps closed tags hidden until expanded and opens the selected tag', async () => {
-      await render([], [tags[0], tags[12]])
-      const toggle = '[data-mobile-closed-tags-toggle]'
-      expect(titles(tagList)).toEqual(['Group 0'])
-      expect(host.textContent).not.toContain('Group 12')
-      expect(host.querySelector(toggle)?.textContent).toContain('已收口标签 (1)')
-      expect(host.querySelector(toggle)?.getAttribute('aria-expanded')).toBe('false')
-      await click(toggle)
-      expect(host.querySelector(toggle)?.getAttribute('aria-expanded')).toBe('true')
-      expect(titles('.closed-tags-group')).toEqual(['Group 12'])
-      await click('.closed-tags-group .thread')
-      expect(select).toHaveBeenCalledWith('12')
-    })
-
-    it('rolls up each tag from its own tasks and ignores resolved errors', async () => {
-      const waiting = { ...tasks[1], status: 'questioning', tagId: '1', lastMessageTs: 200 }
-      const status = () => host.querySelector(tagList + ' > .thread .ts')?.textContent
-      await render([tasks[0], waiting, tasks[11]])
-      expect(titles(tagList)[0]).toBe('Group 1')
-      expect(status()).toBe('待答复')
-      expect(host.querySelector(tagList + ' > .thread small')?.textContent).toBe('2 项')
-      const done = { ...waiting, status: 'completed' }
-      await render([tasks[0], done])
-      expect(status()).toBe('已报错')
-      const accepted = { ...tasks[0], completion: 'local' }
-      await render([accepted, done])
-      expect(status()).toBe('待整单收口')
     })
   })
 

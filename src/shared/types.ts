@@ -329,26 +329,6 @@ export interface ElectronAPI {
   upsertTag(input: UpsertTagInput): Promise<TagRecord>
   deleteTag(input: DeleteTagInput): Promise<DeleteTagResult>
   getWorkbench(): Promise<import('./workbench').WorkSnapshot>
-  approveDailyBudgetOnce(input: Pick<import('./workbench').DailyBudgetReview, 'tagId' | 'key'>): Promise<boolean>
-  saveWorkProfile(scope: import('./workbench').WorkScope, patch: import('./workbench').WorkProfile): Promise<import('./workbench').WorkProfile>
-  getTagPlan(tagId: string): Promise<import('./workbench').Breakdown | null>
-  confirmTagPlan(input: {
-    tagId: string
-    id: string
-    action: 'schedule' | 'discard' | 'launch'
-    selectedStepIndices?: number[]
-    idempotencyKey?: string
-  }): Promise<string[]>
-  previewCloseTagGoal(tagId: string): Promise<TagClosePreview>
-  closeTagGoal(input: {
-    tagId: string
-    cleanCleanWorktrees: boolean
-  }): Promise<{
-    ok: boolean
-    cleanedWorktrees: number
-    preservedDirtyWorktrees: number
-    error?: string
-  }>
   openTagSharedDir(tagId: string): Promise<{ ok: boolean; path?: string; error?: string }>
   listTagSharedFiles(tagId: string): Promise<{ dirPath: string; files: TagSharedFileEntry[] }>
   readTagSharedFile(input: {

@@ -60,20 +60,17 @@ const tagRunStates: Partial<Record<SessionStatus, SubtaskRunState>> = {
   completed: 'completed'
 }
 
-export function mobileTagRollup(tag: TagRecord | undefined, rows: GanttRow[]) {
+export function mobileTagRollup(rows: GanttRow[]) {
   const tasks = rows.map(({ status, completion }) => ({
     runState: completion ? 'completed' : tagRunStates[status]
   }))
-  return deriveTagRollupStatus(tag ?? {}, tasks, [])
+  return deriveTagRollupStatus(tasks, [])
 }
 
 export const tagRollupLabels: Partial<Record<TagRollupStatus, () => string>> = {
-  closed: () => t('已收口'),
-  plan_pending: () => t('草案待确认'),
   waiting_reply: () => t('待答复'),
   error: () => t('已报错'),
-  waiting_review: () => t('待验收'),
-  ready_to_close: () => t('待整单收口')
+  waiting_review: () => t('待验收')
 }
 
 export const taskStyles = {
