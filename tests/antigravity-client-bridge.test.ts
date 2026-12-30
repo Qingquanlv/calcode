@@ -101,8 +101,10 @@ describe('AGY Client official Sidecar + agentapi session bridge', () => {
     expect(parsed.args).toEqual(isWin ? ['/d', '/c', 'run-bridge.cmd'] : ['run-bridge.sh'])
     expect(parsed.restart_policy).toBe('always')
 
+    const realRepoRoot =
+      typeof realpathSync.native === 'function' ? realpathSync.native(repoRoot) : realpathSync(repoRoot)
     const uris = parsed.agent_permissions.workspace_uris
-    expect(uris).toContain(pathToFileURL(realpathSync(repoRoot)).href)
+    expect(uris).toContain(pathToFileURL(realRepoRoot).href)
     expect(uris.some((u) => u.endsWith('/projects/calcode'))).toBe(true)
     expect(uris.some((u) => u.endsWith('/.calcode/worktrees'))).toBe(true)
     expect(uris.some((u) => u.endsWith('/.calcode/shared'))).toBe(true)

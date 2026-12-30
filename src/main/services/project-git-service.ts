@@ -347,11 +347,11 @@ export async function createGitWorktree(input: CreateWorktreeInput): Promise<Cre
         runGit(repoPath, ['branch', '--list', branchName]),
         runGit(repoPath, ['worktree', 'list', '--porcelain', '-z'])
       ])
-      const path = normalizePathForCompare(join(realpathSync(projectWorktreeDir), branchLeaf))
+      const path = normalizePathForCompare(join(safeRealpath(projectWorktreeDir), branchLeaf))
       const registeredHere = trees.stdout.split('\0').some(
         (entry) =>
           entry.startsWith('worktree ') &&
-          normalizePathForCompare(entry.slice('worktree '.length)) === path
+          normalizePathForCompare(safeRealpath(entry.slice('worktree '.length))) === path
       )
       if (!refs.ok || refs.stdout.trim() || !trees.ok || registeredHere) {
         throw new Error(t('原 Worktree 的分支或路径仍在使用，请先检查 Git 工作树'))
