@@ -10,6 +10,7 @@ import {
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import { getLocale, t } from '../../../../shared/i18n'
+import { deriveTagRollupStatus, type TagRollupStatus } from '../../../../shared/workbench'
 import type {
   CalendarEventAutomation,
   CalendarEventItem,
@@ -17,6 +18,8 @@ import type {
   GanttRow,
   PlannedBlock,
   SessionStatus,
+  SubtaskRunState,
+  TagRecord,
   TaskPriority
 } from '../../../../shared/types'
 
@@ -48,6 +51,29 @@ export async function acceptMobileTask(
 export function canLaunchTask(auto?: CalendarEventAutomation | null) {
   return !!auto?.agentTool && !auto.createdSessionId && auto.status !== 'created' &&
     auto.status !== 'running' && auto.status !== 'preparing' && auto.runState !== 'stopping' && !auto.closedAt
+}
+
+const tagRunStates: Partial<Record<SessionStatus, SubtaskRunState>> = {
+  answering: 'running',
+  questioning: 'waiting_human',
+  error: 'failed',
+  completed: 'completed'
+}
+
+export function mobileTagRollup(tag: TagRecord | undefined, rows: GanttRow[]) {
+  const tasks = rows.map(({ status, completion }) => ({
+    runState: completion ? 'completed' : tagRunStates[status]
+  }))
+  return deriveTagRollupStatus(tag ?? {}, tasks, [])
+}
+
+export const tagRollupLabels: Partial<Record<TagRollupStatus, () => string>> = {
+  closed: () => t('已收口'),
+  plan_pending: () => t('草案待确认'),
+  waiting_reply: () => t('待答复'),
+  error: () => t('已报错'),
+  waiting_review: () => t('待验收'),
+  ready_to_close: () => t('待整单收口')
 }
 
 export const taskStyles = {

@@ -1,8 +1,8 @@
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
-import { localDay, projectLabel, taskStyles } from './mobile-tasks'
+import { localDay, mobileTagRollup, projectLabel, tagRollupLabels, taskStyles } from './mobile-tasks'
 import { generateTimeColumns } from '../../utils/gantt-math'
 import { MobilePeriodBar, type MobileGanttScale } from './MobilePeriodBar'
-import { useCallback, useEffect, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type TouchEvent as ReactTouchEvent } from 'react'
 import {
   ArrowLeft,
   ArrowRight,
@@ -13,7 +13,6 @@ import {
 } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
 import type { GanttRow, TagRecord } from '../../../../shared/types'
-import { deriveTagRollupStatus, type TagRollupStatus } from '../../../../shared/workbench'
 import { ProviderBrandIcon, toolToBrandPreset } from '../ProviderBrandIcon'
 
 export type { MobileGanttScale }
@@ -75,26 +74,9 @@ const ganttStatus = {
   cancelled: { urgency: 6, color: '#6B7280' }
 } satisfies Record<GanttRow['status'], { urgency: number; color: string }>
 
-interface MobileGanttTick {
-  ts: number
-  label: string
-  subLabel?: string
-  isMajor: boolean
-  isToday: boolean
-}
-
-interface MobileGanttTimelineSpec {
-  startMs: number
-  endMs: number
-  unitMs: number
-  colWidthPx: number
-  totalWidthPx: number
-  ticks: MobileGanttTick[]
-}
-
 export function MobileGanttView({
   rows: allRows,
-  tags = [],
+  tags,
   nowMs,
   day = nowMs,
   onDayChange,
@@ -123,7 +105,6 @@ export function MobileGanttView({
     origEnd: number
     originX: number
     deltaMs: number
-    deltaPx: number
   } | null>(null)
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const touchOriginRef = useRef<{ x: number; y: number } | null>(null)
@@ -134,8 +115,7 @@ export function MobileGanttView({
   const locale = getLocale()
   const anchorDayStart = localDay(day)
 
-  const timelineSpec = useMemo<MobileGanttTimelineSpec>(() => {
-    const colWidthPx = ganttColumnWidth(scale, viewportMetrics.clientWidth, zoomFactor)
+  const { startMs, endMs, ticks } = useMemo(() => {
     if (scale === 'day' || scale === '15min') {
       const minutes = scale === '15min' ? 15 : 60
       const startMs = localDay(anchorDayStart, -1)
@@ -144,9 +124,6 @@ export function MobileGanttView({
       return {
         startMs,
         endMs,
-        unitMs: minutes * 60_000,
-        colWidthPx,
-        totalWidthPx: columns.length * colWidthPx,
         ticks: columns.map(({ startAt, label, isToday }) => {
           const d = new Date(startAt)
           const midnight = label === '00:00'
@@ -168,9 +145,6 @@ export function MobileGanttView({
     return {
       startMs,
       endMs: startMs + totalDays * DAY_MS,
-      unitMs: DAY_MS,
-      colWidthPx,
-      totalWidthPx: totalDays * colWidthPx,
       ticks: Array.from({ length: totalDays }, (_, i) => {
         const ts = startMs + i * DAY_MS
         const d = new Date(ts)
@@ -186,15 +160,13 @@ export function MobileGanttView({
         }
       })
     }
-  }, [scale, zoomFactor, todayStartMs, anchorDayStart, viewportMetrics.clientWidth, locale])
+  }, [scale, todayStartMs, anchorDayStart, locale])
 
-  const todayInWindow = nowMs >= timelineSpec.startMs && nowMs <= timelineSpec.endMs
-  const todayX = useMemo(() => {
-    const ratio = (nowMs - timelineSpec.startMs) / (timelineSpec.endMs - timelineSpec.startMs)
-    return Math.max(0, Math.min(timelineSpec.totalWidthPx, ratio * timelineSpec.totalWidthPx))
-  }, [nowMs, timelineSpec])
-  const todayXRef = useRef(todayX)
-  todayXRef.current = todayX
+  const colWidthPx = ganttColumnWidth(scale, viewportMetrics.clientWidth, zoomFactor)
+  const totalWidthPx = ticks.length * colWidthPx
+  const pxPerMs = totalWidthPx / (endMs - startMs)
+  const xAt = (ms: number) => (ms - startMs) * pxPerMs
+  const todayInWindow = nowMs >= startMs && nowMs <= endMs
 
   const syncViewportMetrics = useCallback(() => {
     const el = scrollRef.current
@@ -214,62 +186,36 @@ export function MobileGanttView({
     return () => observer.disconnect()
   }, [hasRows, syncViewportMetrics])
 
-  const alignToTick = useCallback((x: number) => {
-    const step = timelineSpec.colWidthPx
-    return Math.max(0, Math.round(x / step) * step)
-  }, [timelineSpec.colWidthPx])
+  const alignedLeft = (ms: number, insetPx: number) =>
+    Math.max(0, Math.round((xAt(ms) - insetPx) / colWidthPx) * colWidthPx)
 
-  const scrollToTimestamp = useCallback(
-    (targetMs: number) => {
-      const span = timelineSpec.endMs - timelineSpec.startMs
-      if (targetMs < timelineSpec.startMs || targetMs > timelineSpec.endMs) {
-        pendingScrollTargetMsRef.current = targetMs
-        onDayChange(localDay(targetMs))
-        return
-      }
-      const el = scrollRef.current
-      if (!el) return
-      const ratio = (targetMs - timelineSpec.startMs) / span
-      const targetX = ratio * timelineSpec.totalWidthPx
-      el.scrollTo({ left: alignToTick(targetX - el.clientWidth * 0.25), behavior: 'smooth' })
-    },
-    [timelineSpec, onDayChange, alignToTick]
-  )
-
-  const scrollToToday = useCallback(() => {
-    if (anchorDayStart !== todayStartMs) {
-      pendingScrollTargetMsRef.current = nowMs
-      onDayChange(todayStartMs)
+  const scrollToTimestamp = (ms: number, today = false) => {
+    if ((today && anchorDayStart !== todayStartMs) || ms < startMs || ms > endMs) {
+      pendingScrollTargetMsRef.current = ms
+      onDayChange(localDay(ms))
       return
     }
     const el = scrollRef.current
-    if (!el) return
-    const target = alignToTick(todayXRef.current - el.clientWidth * 0.28)
-    el.scrollTo({ left: target, behavior: 'smooth' })
-  }, [anchorDayStart, todayStartMs, onDayChange, nowMs, alignToTick])
+    if (el) el.scrollTo({ left: alignedLeft(ms, el.clientWidth * (today ? 0.28 : 0.25)), behavior: 'smooth' })
+  }
 
-  // Position horizontally on mount, scale switch, or explicit period navigation —
-  // never on the 30-second nowMs ticker so user horizontal scrolling is never hijacked.
-  useEffect(() => {
+  // Read the latest time on navigation without interrupting manual scrolling on clock ticks.
+  const focusOnNavigation = useEffectEvent(() => {
     const el = scrollRef.current
     if (!el) return
-    const pendingTarget = pendingScrollTargetMsRef.current
-    if (pendingTarget !== null) {
-      pendingScrollTargetMsRef.current = null
-      const span = timelineSpec.endMs - timelineSpec.startMs
-      const ratio = Math.max(0, Math.min(1, (pendingTarget - timelineSpec.startMs) / span))
-      el.scrollLeft = alignToTick(ratio * timelineSpec.totalWidthPx - el.clientWidth * 0.25)
-    } else if (anchorDayStart === todayStartMs) {
-      el.scrollLeft = alignToTick(todayXRef.current - el.clientWidth * 0.28)
-    } else {
-      el.scrollLeft = alignToTick((anchorDayStart - timelineSpec.startMs) / timelineSpec.unitMs * timelineSpec.colWidthPx)
-    }
+    const pending = pendingScrollTargetMsRef.current
+    pendingScrollTargetMsRef.current = null
+    const today = anchorDayStart === todayStartMs
+    const target = pending ?? (today ? nowMs : anchorDayStart)
+    const inset = pending !== null ? 0.25 : today ? 0.28 : 0
+    el.scrollLeft = alignedLeft(target, el.clientWidth * inset)
     syncViewportMetrics()
-  }, [hasRows, scale, anchorDayStart, todayStartMs, timelineSpec.startMs, timelineSpec.endMs, timelineSpec.totalWidthPx, syncViewportMetrics, alignToTick])
+  })
+  useEffect(() => { focusOnNavigation() }, [hasRows, scale, anchorDayStart, todayStartMs, colWidthPx])
 
   const shiftWindow = (dir: -1 | 1) => {
-    const step = scale === '15min' ? 1 : scale === 'day' ? 2 : scale === '3day' ? 5 : scale === 'week' ? 7 : 21
-    onDayChange(localDay(anchorDayStart, dir * step))
+    const days = { '15min': 1, day: 2, '3day': 5, week: 7, month: 21 }[scale]
+    onDayChange(localDay(anchorDayStart, dir * days))
   }
 
   // Block native scroll while long-press dragging a Gantt bar horizontally
@@ -305,8 +251,7 @@ export function MobileGanttView({
         origStart: startAt,
         origEnd: endAt,
         originX: touch.clientX,
-        deltaMs: 0,
-        deltaPx: 0
+        deltaMs: 0
       })
     }, 300)
   }
@@ -323,12 +268,9 @@ export function MobileGanttView({
       return
     }
     const dx = touch.clientX - barDrag.originX
-    const spanTotal = timelineSpec.endMs - timelineSpec.startMs
-    const rawDeltaMs = (dx / timelineSpec.totalWidthPx) * spanTotal
     const snapUnit = scale === '15min' || scale === 'day' ? 15 * 60_000 : scale === '3day' ? 30 * 60_000 : HOUR_MS
-    const snappedMs = Math.round(rawDeltaMs / snapUnit) * snapUnit
-    const snappedPx = (snappedMs / spanTotal) * timelineSpec.totalWidthPx
-    setBarDrag((prev) => (prev ? { ...prev, deltaMs: snappedMs, deltaPx: snappedPx } : null))
+    const deltaMs = Math.round(dx / pxPerMs / snapUnit) * snapUnit
+    setBarDrag(prev => prev && prev.deltaMs !== deltaMs ? { ...prev, deltaMs } : prev)
   }
 
   const handleBarTouchEnd = async () => {
@@ -347,7 +289,7 @@ export function MobileGanttView({
       // Display width is clamped in pixels. Session history never changes the scheduled interval.
       const startAt = Math.min(...row.plannedBlocks.map(block => block.startAt))
       const endAt = Math.max(...row.plannedBlocks.map(block => block.endAt))
-      const overlaps = endAt > timelineSpec.startMs && startAt < timelineSpec.endMs
+      const overlaps = endAt > startMs && startAt < endMs
       const { urgency, color } = ganttStatus[row.status]
       return { row, startAt, endAt, overlaps, urgency, color, latest: Math.max(endAt, row.lastMessageTs ?? 0) }
     })
@@ -359,11 +301,11 @@ export function MobileGanttView({
     type Entry = (typeof entries)[number]
     const compare = (a: Entry, b: Entry) =>
       Number(b.overlaps) - Number(a.overlaps) || a.urgency - b.urgency || b.latest - a.latest
-    const tagNameById = new Map(tags.map((item) => [item.id, item.name]))
+    const tagsById = new Map(tags?.map(tag => [tag.id, tag]))
     const map = new Map<string, Entry[]>()
     for (const entry of visible) {
       const { row } = entry
-      const resolvedTagName = row.tagName?.trim() || (row.tagId ? tagNameById.get(row.tagId)?.trim() : '')
+      const resolvedTagName = row.tagName?.trim() || (row.tagId ? tagsById.get(row.tagId)?.name.trim() : '')
       const key =
         groupBy === 'all'
           ? t('全部任务')
@@ -378,14 +320,66 @@ export function MobileGanttView({
       list.push(entry)
       map.set(key, list)
     }
-    const groups = Array.from(map, ([name, items]) => ({ name, items: items.sort(compare) }))
+    const groups = Array.from(map, ([name, items]) => {
+      items.sort(compare)
+      const tagId = groupBy === 'tag' && items[0].row.tagId
+      const tagRollup = tagId ? mobileTagRollup(tagsById.get(tagId), items.map(item => item.row)) : undefined
+      return { name, items, tagRollup }
+    })
     groups.sort((a, b) => compare(a.items[0], b.items[0]))
     return { groups, visibleCount: visible.length, inWindowCount: inWindow.length }
-  }, [rows, tags, scope, groupBy, timelineSpec.startMs, timelineSpec.endMs])
+  }, [rows, tags, scope, groupBy, startMs, endMs])
+
+  // Keep the time axis and grid stable while scrolling or dragging a task.
+  const timeGrid = useMemo(() => (
+    <>
+      <div className="absolute inset-0 flex pointer-events-none">
+        {ticks.map((tick) => (
+          <div
+            key={`grid-${tick.ts}`}
+            className="shrink-0 h-full"
+            style={{
+              width: colWidthPx,
+              borderRight: '1px solid var(--m-border)',
+              opacity: 0.45,
+              backgroundColor: tick.isToday && scale !== '15min' ? 'var(--m-primary-container)' : undefined
+            }}
+          />
+        ))}
+      </div>
+      <div
+        className="sticky top-0 z-20 h-9 flex items-stretch"
+        style={{
+          backgroundColor: 'var(--m-surface)',
+          borderBottom: '1px solid var(--m-border)'
+        }}
+      >
+        {ticks.map((tick) => (
+          <div
+            key={tick.ts}
+            className="shrink-0 flex flex-col items-center justify-center text-mobile-meta tabular-nums select-none"
+            style={{
+              width: colWidthPx,
+              borderRight: '1px solid var(--m-border)',
+              fontWeight: tick.isMajor || (tick.isToday && scale !== '15min') ? 600 : 400,
+              color: tick.isToday && (scale !== '15min' || tick.isMajor)
+                ? 'var(--m-primary)'
+                : tick.isMajor
+                  ? 'var(--m-text-primary)'
+                  : 'var(--m-text-secondary)'
+            }}
+          >
+            <span>{tick.label}</span>
+            {tick.subLabel ? <span className="text-xs">{tick.subLabel}</span> : null}
+          </div>
+        ))}
+      </div>
+    </>
+  ), [ticks, colWidthPx, scale])
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden" data-mobile-gantt="">
-      <MobilePeriodBar kind="gantt" anchorMs={anchorDayStart} onShift={shiftWindow} onToday={scrollToToday}
+      <MobilePeriodBar kind="gantt" anchorMs={anchorDayStart} onShift={shiftWindow} onToday={() => scrollToTimestamp(nowMs, true)}
         view={scale} onViewChange={setScale} count={visibleCount}>
         <div className="flex flex-wrap items-center justify-between gap-1 text-mobile-meta">
           <div className="flex flex-wrap items-center gap-1">
@@ -473,57 +467,13 @@ export function MobileGanttView({
           className="flex-1 min-h-0 overflow-auto relative"
           style={{ WebkitOverflowScrolling: 'touch', backgroundColor: 'var(--m-surface)' }}
         >
-          <div style={{ width: `${timelineSpec.totalWidthPx}px`, minHeight: '100%' }} className="relative pb-10">
-            {/* Full-Height Subtle Vertical Grid Columns */}
-            <div className="absolute inset-0 flex pointer-events-none">
-              {timelineSpec.ticks.map((tick) => (
-                <div
-                  key={`grid-${tick.ts}`}
-                  className="shrink-0 h-full"
-                  style={{
-                    width: `${timelineSpec.colWidthPx}px`,
-                    borderRight: '1px solid var(--m-border)',
-                    opacity: 0.45,
-                    backgroundColor: tick.isToday && scale !== '15min' ? 'var(--m-primary-container)' : undefined
-                  }}
-                />
-              ))}
-            </div>
-
-            {/* Sticky Time Axis Header */}
-            <div
-              className="sticky top-0 z-20 h-9 flex items-stretch"
-              style={{
-                backgroundColor: 'var(--m-surface)',
-                borderBottom: '1px solid var(--m-border)'
-              }}
-            >
-              {timelineSpec.ticks.map((tick) => (
-                <div
-                  key={tick.ts}
-                  className="shrink-0 flex flex-col items-center justify-center text-mobile-meta tabular-nums select-none"
-                  style={{
-                    width: `${timelineSpec.colWidthPx}px`,
-                    borderRight: '1px solid var(--m-border)',
-                    fontWeight: tick.isMajor || (tick.isToday && scale !== '15min') ? 600 : 400,
-                    color: tick.isToday && (scale !== '15min' || tick.isMajor)
-                      ? 'var(--m-primary)'
-                      : tick.isMajor
-                        ? 'var(--m-text-primary)'
-                        : 'var(--m-text-secondary)'
-                  }}
-                >
-                  <span>{tick.label}</span>
-                  {tick.subLabel ? <span className="text-xs">{tick.subLabel}</span> : null}
-                </div>
-              ))}
-            </div>
-
+          <div style={{ width: `${totalWidthPx}px`, minHeight: '100%' }} className="relative pb-10">
+            {timeGrid}
             {/* Today Vertical Marker Line */}
             {todayInWindow && (
               <div
                 className="absolute top-0 bottom-0 w-px bg-[var(--m-primary)] opacity-60 z-[1] pointer-events-none"
-                style={{ left: `${todayX}px` }}
+                style={{ left: `${xAt(nowMs)}px` }}
               >
                 <div className="w-2.5 h-2.5 -ml-[4px] rounded-full bg-[var(--m-primary)]" />
               </div>
@@ -532,43 +482,8 @@ export function MobileGanttView({
             {/* Grouped Feishu Single-Row Task Tracks */}
             {groups.map((group) => {
               const collapsed = Boolean(collapsedGroups[group.name])
-              const groupTagId = groupBy === 'tag' ? group.items[0]?.row.tagId ?? null : null
-              const groupTag = groupTagId ? tags.find((item) => item.id === groupTagId) : undefined
-              const tagRollup: TagRollupStatus | null =
-                groupBy === 'tag' && groupTagId
-                  ? deriveTagRollupStatus(
-                      groupTag ?? {},
-                      group.items.map(({ row }) => ({
-                        status: row.status === 'answering' ? 'running' : row.status === 'error' ? 'failed' : row.status,
-                        runState:
-                          row.completion || row.status === 'completed'
-                            ? 'completed'
-                            : row.status === 'answering'
-                              ? 'running'
-                              : row.status === 'questioning'
-                                ? 'waiting_human'
-                                : row.status === 'error'
-                                  ? 'failed'
-                                  : undefined,
-                        closedAt: row.completion ? 1 : null
-                      })),
-                      []
-                    )
-                  : null
-              const rollupLabel =
-                tagRollup === 'closed'
-                  ? t('已收口')
-                  : tagRollup === 'plan_pending'
-                    ? t('草案待确认')
-                    : tagRollup === 'waiting_reply'
-                      ? t('待答复')
-                      : tagRollup === 'error'
-                        ? t('已报错')
-                        : tagRollup === 'waiting_review'
-                          ? t('待验收')
-                          : tagRollup === 'ready_to_close'
-                            ? t('待整单收口')
-                            : null
+              const { tagRollup } = group
+              const rollupLabel = tagRollup && tagRollupLabels[tagRollup]?.()
               return (
                 <div key={group.name} className="relative">
                   {/* Sticky Group Header */}
@@ -607,7 +522,7 @@ export function MobileGanttView({
                       </span>
                       {rollupLabel && (
                         <span
-                          data-mobile-tag-rollup={tagRollup ?? undefined}
+                          data-mobile-tag-rollup={tagRollup}
                           className="shrink-0 text-xs font-medium"
                           style={{
                             color:
@@ -626,14 +541,13 @@ export function MobileGanttView({
 
                   {!collapsed &&
                     group.items.map(({ row, startAt, endAt, color: barColor }) => {
-                      const spanTotal = timelineSpec.endMs - timelineSpec.startMs
-                      const beforeWindow = endAt <= timelineSpec.startMs
-                      const afterWindow = startAt >= timelineSpec.endMs
-                      const clampedStart = Math.max(timelineSpec.startMs, startAt)
-                      const clampedEnd = Math.min(timelineSpec.endMs, endAt)
-                      const leftPx = ((clampedStart - timelineSpec.startMs) / spanTotal) * timelineSpec.totalWidthPx
-                      const rawWidthPx = ((clampedEnd - clampedStart) / spanTotal) * timelineSpec.totalWidthPx
-                      const { barLeft, barWidth } = ganttBarBounds(leftPx, rawWidthPx, timelineSpec.totalWidthPx)
+                      const beforeWindow = endAt <= startMs
+                      const afterWindow = startAt >= endMs
+                      const clampedStart = Math.max(startMs, startAt)
+                      const clampedEnd = Math.min(endMs, endAt)
+                      const { barLeft, barWidth } = ganttBarBounds(
+                        xAt(clampedStart), (clampedEnd - clampedStart) * pxPerMs, totalWidthPx
+                      )
                       const statusLabel = taskStyles[row.status].label()
 
                       const viewLeft = viewportMetrics.scrollLeft
@@ -647,7 +561,7 @@ export function MobileGanttView({
                       const brandPreset = toolToBrandPreset(row.tool)
 
                       const isDraggingThis = barDrag?.row.rowId === row.rowId
-                      const dragShiftPx = isDraggingThis ? barDrag.deltaPx : 0
+                      const dragShiftPx = isDraggingThis ? barDrag.deltaMs * pxPerMs : 0
 
                       return (
                         <div

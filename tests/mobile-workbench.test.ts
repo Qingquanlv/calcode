@@ -30,6 +30,24 @@ const { MobileCalendarView } = await vi.importActual<{
 const { MobileOnboardingView } = await vi.importActual<{
   MobileOnboardingView: ComponentType<Record<string, unknown>>
 }>('../src/renderer/src/components/mobile/MobileOnboardingView')
+const { MobileChatView } = await vi.importActual<{
+  MobileChatView: ComponentType<Record<string, unknown>>
+}>('../src/renderer/src/components/mobile/MobileChatView')
+const { MobileGanttView } = await vi.importActual<{
+  MobileGanttView: ComponentType<Record<string, unknown>>
+}>('../src/renderer/src/components/mobile/MobileGanttView')
+const { MobileTaskListView } = await vi.importActual<{
+  MobileTaskListView: ComponentType<Record<string, unknown>>
+}>('../src/renderer/src/components/mobile/MobileTaskListView')
+const { MobileDashboardView } = await vi.importActual<{
+  MobileDashboardView: ComponentType<Record<string, unknown>>
+}>('../src/renderer/src/components/mobile/MobileDashboardView')
+const { MobileAppShell } = await vi.importActual<{
+  MobileAppShell: ComponentType<Record<string, unknown>>
+}>('../src/renderer/src/components/mobile/MobileAppShell')
+const { emptyFilters } = await vi.importActual<{
+  emptyFilters: Record<string, unknown>
+}>('../src/renderer/src/components/mobile/mobile-tasks')
 
 describe('Android workspace', () => {
   let host: HTMLDivElement
@@ -96,6 +114,55 @@ describe('Android workspace', () => {
       queue.pending ? createElement('button', { id: 'undo', onClick: queue.undo }, 'Undo') : null
     )
   }
+  const renderChat = (props: Record<string, unknown>, api: Record<string, unknown> = {}) => {
+    vi.stubGlobal('api', {
+      getTaskChatHistory: vi.fn(async () => []),
+      getTaskChatMemoryStatus: vi.fn(async () => null),
+      getSettings: vi.fn(async () => ({ llmProviders: [] })),
+      getAgentLaunchOptions: vi.fn(async () => []),
+      getTaskChatStates: vi.fn(async () => ({})),
+      onTaskChatProgress: vi.fn(() => () => {}),
+      onTaskChatState: vi.fn(() => () => {}),
+      onTaskChatUpdated: vi.fn(() => () => {}),
+      onVoiceInputEvent: vi.fn(() => () => {}),
+      ...api
+    })
+    return act(async () => root.render(createElement(MobileChatView, {
+      mainChat: false,
+      rows: [],
+      triageItems: [],
+      attachedRows: [],
+      attachedEvents: [],
+      windowStart: 0,
+      windowEnd: 1000,
+      nowMs: 500,
+      onMainChat: vi.fn(),
+      onTask: vi.fn(),
+      onSelectTagId: vi.fn(),
+      selectedSessionRowId: null,
+      onSelectSessionRowId: vi.fn(),
+      onToggleAttachRow: vi.fn(),
+      onRemoveAttachedRow: vi.fn(),
+      onRemoveAttachedEvent: vi.fn(),
+      onClearChatAttachments: vi.fn(),
+      onSelectRowById: vi.fn(),
+      onOpenCalendarDate: vi.fn(),
+      onRefreshTriage: vi.fn(),
+      onBoardChanged: vi.fn(),
+      onCalendarMutated: vi.fn(),
+      onSummaryUpdated: vi.fn(),
+      onToast: vi.fn(),
+      ...props
+    })))
+  }
+  const workspaceCss = readFileSync('src/renderer/src/components/mobile/mobile-workspace.css', 'utf8')
+  const mountStyles = () => {
+    const style = window.document.createElement('style')
+    style.textContent = workspaceCss
+    host.append(style)
+    return style
+  }
+  const css = (selector: string) => window.getComputedStyle(host.querySelector(selector)!)
   const click = (selector: string) =>
     act(async () => {
       const el = host.querySelector<HTMLButtonElement>(selector)
@@ -122,13 +189,14 @@ describe('Android workspace', () => {
   })
 
   it('keeps compact mobile controls tappable and allows the action row to wrap', () => {
-    const style = window.document.createElement('style')
-    style.textContent = readFileSync('src/renderer/src/components/mobile/mobile-workspace.css', 'utf8')
     host.innerHTML = `
       <div class="mw" data-work-view="calendar">
         <div class="tools"><div class="views"><button></button></div></div>
         <div class="slotcard"><button class="mainline"><span class="lines"><b>Task</b></span></button></div>
-        <button class="tableline"><span class="gtitle">Task</span></button>
+        <section class="sectionwrap">
+          <button class="tableline"><span class="gtitle">Task</span></button>
+          <div class="task"><button class="row"><span class="lines"><small>Task</small></span></button></div>
+        </section>
         <div class="gtoolbar"><div class="mobile-segments"><button></button></div></div>
         <nav class="thread-pager"><button></button></nav>
       </div>
@@ -136,8 +204,7 @@ describe('Android workspace', () => {
       <details class="detail-edit" open>
         <div class="mobile-form"><div class="sheet-actions"><button>Save</button></div></div>
       </details>`
-    host.append(style)
-    const css = (selector: string) => window.getComputedStyle(host.querySelector(selector)!)
+    mountStyles()
     for (const selector of ['.views button', '.gtoolbar button', '.mainline', '.sheet-actions button']) {
       expect(parseFloat(css(selector).minHeight)).toBeGreaterThanOrEqual(40)
     }
@@ -146,6 +213,9 @@ describe('Android workspace', () => {
       expect(css(title).getPropertyValue('-webkit-line-clamp')).toBe('')
       expect(css(title).maxHeight).toBe('')
     }
+    expect(css('.tableline').display).toBe('grid')
+    expect(parseFloat(css('.task .row').gap)).toBeGreaterThanOrEqual(8)
+    expect(css('.task .lines small').whiteSpace).toBe('normal')
     expect(css('.sheet-actions').flexWrap).toBe('wrap')
     expect(parseFloat(css('.thread-pager button').minHeight)).toBeGreaterThanOrEqual(44)
     expect(parseFloat(css('.thread-pager button').minWidth)).toBeGreaterThanOrEqual(44)
@@ -155,8 +225,6 @@ describe('Android workspace', () => {
   })
 
   it('lets the expanded decision list shrink above the composer when the Android keyboard opens', () => {
-    const style = window.document.createElement('style')
-    style.textContent = readFileSync('src/renderer/src/components/mobile/mobile-workspace.css', 'utf8')
     host.innerHTML = `
       <div class="mobile-chat-surface">
         <div data-triage-dock data-triage-collapsed="false">
@@ -167,8 +235,7 @@ describe('Android workspace', () => {
     const height = window.innerHeight
     try {
       window.happyDOM.setViewport({ height: 496 })
-      host.append(style)
-      const css = (selector: string) => window.getComputedStyle(host.querySelector(selector)!)
+      const style = mountStyles()
       expect(css('[data-triage-dock]').flexShrink).toBe('1')
       expect(parseFloat(css('[data-triage-dock] > div').minHeight)).toBe(0)
       expect(css('[data-triage-header]').flexShrink).toBe('0')
@@ -184,8 +251,6 @@ describe('Android workspace', () => {
   })
 
   it('separates usage and briefing while keeping long home titles and actions readable', () => {
-    const style = window.document.createElement('style')
-    style.textContent = readFileSync('src/renderer/src/components/mobile/mobile-workspace.css', 'utf8')
     host.innerHTML = `
       <div class="mw mobile-home">
         <section class="sectionwrap home-tools"><button class="quota-entry" data-mobile-quota-strip>Usage</button></section>
@@ -199,8 +264,7 @@ describe('Android workspace', () => {
           <button class="event"><span class="lines"><b>Appointment</b></span></button>
         </section>
       </div>`
-    host.append(style)
-    const css = (selector: string) => window.getComputedStyle(host.querySelector(selector)!)
+    mountStyles()
     expect(parseFloat(css('.briefing-notice').marginTop)).toBeGreaterThanOrEqual(8)
     expect(parseFloat(css('.briefing-dismiss').minWidth)).toBeGreaterThanOrEqual(44)
     for (const selector of ['.briefing-link', '.briefing-dismiss', '[data-mobile-quota-strip]', '.action', '.inlineactions button']) {
@@ -394,16 +458,14 @@ describe('Android workspace', () => {
     ['week', 86400000],
     ['15min', 900000]
   ] as const)('moves the actual Gantt block by one %s tick while preserving its duration', async (scale, step) => {
-    const { MobileGanttView } = await vi.importActual<{ MobileGanttView: ComponentType<Record<string, unknown>> }>(
-      '../src/renderer/src/components/mobile/MobileGanttView'
-    )
     const startAt = new Date(2026, 11, 28, 9).getTime()
     const block = { eventId: 'short', startAt, endAt: startAt + 900000 }
     const row = { ...rows[0], status: 'unlinked', plannedBlocks: [block], startedAt: startAt - 86400000 }
     const move = vi.fn()
-    await act(async () => root.render(createElement(MobileGanttView, {
-      rows: [row, { ...rows[1], plannedBlocks: [] }], nowMs: startAt, onRescheduleRow: move
+    const render = (nowMs: number) => act(async () => root.render(createElement(MobileGanttView, {
+      rows: [row, { ...rows[1], plannedBlocks: [] }], nowMs, onRescheduleRow: move
     })))
+    await render(startAt)
     expect(host.querySelectorAll('.mobile-gantt-track')).toHaveLength(1)
     expect(host.textContent).toContain('独立任务')
     expect(host.textContent).toContain('未开始')
@@ -417,6 +479,10 @@ describe('Android workspace', () => {
       const task = host.querySelector<HTMLDivElement>('.mobile-gantt-track .select-none')!
       expect(parseFloat(task.style.width)).toBeCloseTo(380 / 7)
     }
+    const scroller = host.querySelector<HTMLDivElement>('[data-mobile-gantt] .overflow-auto')!
+    scroller.scrollLeft = 135
+    await render(startAt + 30_000)
+    expect(scroller.scrollLeft).toBe(135)
     const bar = host.querySelector('.mobile-gantt-track .select-none')!
     const touch = (type: string, clientX: number) => act(async () => {
       const event = new window.Event(type, { bubbles: true })
@@ -622,13 +688,7 @@ describe('Android workspace', () => {
     expect(host.querySelector('[data-mobile-open-dashboard]')).toBeTruthy()
   })
 
-  it('renders Chief of Staff briefing, ETR ranges, Tag main chats with plan checkboxes, Tag rollup badges, and purple review windows on mobile', async () => {
-    const { MobileChatView } = await vi.importActual<{ MobileChatView: ComponentType<Record<string, unknown>> }>(
-      '../src/renderer/src/components/mobile/MobileChatView'
-    )
-    const { MobileGanttView } = await vi.importActual<{ MobileGanttView: ComponentType<Record<string, unknown>> }>(
-      '../src/renderer/src/components/mobile/MobileGanttView'
-    )
+  it('shows the briefing, estimates, pending plan labels and calendar review windows on mobile', async () => {
 
     const onOpenMemory = vi.fn()
     await act(async () =>
@@ -678,7 +738,7 @@ describe('Android workspace', () => {
     expect(host.querySelector('select[aria-label="简报类型"]')).toBeNull()
     expect(host.textContent).toMatch(/\d+–\d+m/)
 
-    // MobileChatView lists Tag main sessions with rollup status and renders draft plan checkboxes
+    // Both mobile views show the same pending plan for the tag.
     const tag = {
       id: 'tag-1',
       name: '上线前准备',
@@ -689,58 +749,7 @@ describe('Android workspace', () => {
       createdAt: 1,
       updatedAt: 1
     }
-    const onSelectTagId = vi.fn()
-    vi.stubGlobal('api', {
-      getTaskChatHistory: vi.fn(async () => []),
-      getTagPlan: vi.fn(async () => ({
-        id: 'plan-1',
-        tagId: 'tag-1',
-        projectId: null,
-        steps: [
-          { title: '补齐移动端能力', criteria: '测试全绿', startAt: 100, endAt: 500, after: [], agentTool: 'codex', gate: 'auto' },
-          { title: '人工预览验收', criteria: '界面正常', startAt: 600, endAt: 900, after: [1], agentTool: 'claude-code', gate: 'human' }
-        ]
-      })),
-      getSettings: vi.fn(async () => ({ llmProviders: [] })),
-      getAgentLaunchOptions: vi.fn(async () => []),
-      getTaskChatMemoryStatus: vi.fn(async () => null),
-      onTaskChatProgress: vi.fn(() => () => {}),
-      onTaskChatUpdated: vi.fn(() => () => {})
-    })
-    await act(async () =>
-      root.render(
-        createElement(MobileChatView, {
-          mainChat: false,
-          onMainChat: vi.fn(),
-          tags: [tag],
-          activeTagId: null,
-          onSelectTagId,
-          memoryPendingCount: 2,
-          onOpenMemoryGovernance: onOpenMemory,
-          onTask: vi.fn(),
-          rows: [],
-          triageItems: [],
-          attachedRows: [],
-          attachedEvents: [],
-          selectedSessionRowId: null,
-          onSelectSessionRowId: vi.fn(),
-          onToggleAttachRow: vi.fn(),
-          onRemoveAttachedRow: vi.fn(),
-          onRemoveAttachedEvent: vi.fn(),
-          onClearChatAttachments: vi.fn(),
-          windowStart: 0,
-          windowEnd: 1000,
-          nowMs: 100,
-          onSelectRowById: vi.fn(),
-          onOpenCalendarDate: vi.fn(),
-          onRefreshTriage: vi.fn(),
-          onBoardChanged: vi.fn(),
-          onCalendarMutated: vi.fn(),
-          onSummaryUpdated: vi.fn(),
-          onToast: vi.fn()
-        })
-      )
-    )
+    await renderChat({ tags: [tag], nowMs: 100, memoryPendingCount: 2, onOpenMemoryGovernance: onOpenMemory })
     expect(host.querySelector('[data-mobile-tag-list]')).toBeTruthy()
     expect(host.textContent).toContain('上线前准备')
     expect(host.textContent).toContain('草案待确认')
@@ -804,9 +813,6 @@ describe('Android workspace', () => {
   })
 
   it('transitions MobileAppShell cleanly from unpaired to paired without a React hook-order error', async () => {
-    const { MobileAppShell } = await vi.importActual<{ MobileAppShell: ComponentType<Record<string, unknown>> }>(
-      '../src/renderer/src/components/mobile/MobileAppShell'
-    )
     const listeners = new Set<() => void>()
     let snapshot: Record<string, unknown> = {
       status: 'unpaired',
@@ -869,12 +875,6 @@ describe('Android workspace', () => {
 
   it('defaults calendar status filters to exclude completed tasks and supports multi-select toggling without closing the filter sheet', async () => {
     const { useState } = await import('react')
-    const { MobileTaskListView } = await vi.importActual<{
-      MobileTaskListView: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileTaskListView')
-    const { emptyFilters } = await vi.importActual<{
-      emptyFilters: Record<string, unknown>
-    }>('../src/renderer/src/components/mobile/mobile-tasks')
 
     const day = new Date(2026, 11, 30, 9, 0).getTime()
     const calendarRows = (['answering', 'questioning', 'unlinked', 'completed'] as const).map((status, idx) => ({
@@ -956,12 +956,6 @@ describe('Android workspace', () => {
   })
 
   it('groups mobile Gantt by tag by default (with standalone tasks at bottom) and switches cleanly to project grouping', async () => {
-    const { MobileTaskListView } = await vi.importActual<{
-      MobileTaskListView: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileTaskListView')
-    const { emptyFilters } = await vi.importActual<{
-      emptyFilters: Record<string, unknown>
-    }>('../src/renderer/src/components/mobile/mobile-tasks')
 
     const day = new Date(2026, 11, 30, 9, 0).getTime()
     const ganttRows = [
@@ -1046,25 +1040,16 @@ describe('Android workspace', () => {
     const titles = (list: string) =>
       [...host.querySelectorAll(list + ' > .thread b')].map((node) => node.textContent)
     const next = (list: string) => click(list + ' > nav button:last-child')
-    const render = async (items = tasks) => {
-      const { MobileChatView } = await vi.importActual<{
-        MobileChatView: ComponentType<Record<string, unknown>>
-      }>('../src/renderer/src/components/mobile/MobileChatView')
-      vi.stubGlobal('api', { getTaskChatHistory: vi.fn(async () => []) })
+    const render = async (items = tasks, groups = tags) => {
       vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
-      await act(async () => root.render(createElement(MobileChatView, {
-        mainChat: false, tags, rows: items, nowMs: 105, onSelectTagId: select, onSelectSessionRowId: select
-      })))
+      await renderChat({ tags: groups, rows: items, nowMs: 105, onSelectTagId: select, onSelectSessionRowId: select })
     }
 
     it('pages recent tags and tasks independently without opening threads or changing totals', async () => {
       await render()
       expect(titles(tagList)).toEqual(['Group 0', 'Group 11', 'Group 10', 'Group 9', 'Group 8'])
-      const style = window.document.createElement('style')
-      style.textContent = readFileSync('src/renderer/src/components/mobile/mobile-workspace.css', 'utf8')
-      host.append(style)
-      const list = window.getComputedStyle(host.querySelector('.mobile-thread-list')!)
-      expect(list.getPropertyValue('overflow-anchor')).toBe('none')
+      mountStyles()
+      expect(css('.mobile-thread-list').getPropertyValue('overflow-anchor')).toBe('none')
       expect(host.querySelector(tagList + ' .thread .lines')?.textContent?.match(/1 项/g)).toHaveLength(1)
       expect(titles(taskList)).toEqual(['Task 11', 'Task 10', 'Task 9', 'Task 8', 'Task 7'])
       expect(host.querySelector('nav[aria-label="标签主会话"] button')?.hasAttribute('disabled')).toBe(true)
@@ -1120,99 +1105,44 @@ describe('Android workspace', () => {
       expect(titles(tagList)[0]).toBe('Group 0')
       expect(titles(taskList)[0]).toBe('Task 11')
     })
-  })
 
-  it('collapses closed tags by default in MobileChatView and expands them on toggle', async () => {
-    const { MobileChatView } = await vi.importActual<{
-      MobileChatView: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileChatView')
-    vi.stubGlobal('api', {
-      getTaskChatHistory: vi.fn(async () => [])
+    it('keeps closed tags hidden until expanded and opens the selected tag', async () => {
+      await render([], [tags[0], tags[12]])
+      const toggle = '[data-mobile-closed-tags-toggle]'
+      expect(titles(tagList)).toEqual(['Group 0'])
+      expect(host.textContent).not.toContain('Group 12')
+      expect(host.querySelector(toggle)?.textContent).toContain('已收口标签 (1)')
+      expect(host.querySelector(toggle)?.getAttribute('aria-expanded')).toBe('false')
+      await click(toggle)
+      expect(host.querySelector(toggle)?.getAttribute('aria-expanded')).toBe('true')
+      expect(titles('.closed-tags-group')).toEqual(['Group 12'])
+      await click('.closed-tags-group .thread')
+      expect(select).toHaveBeenCalledWith('12')
     })
-    const onSelectTagId = vi.fn()
-    await act(async () =>
-      root.render(
-        createElement(MobileChatView, {
-          mainChat: false,
-          onMainChat: vi.fn(),
-          tags: [
-            {
-              id: 'tag-open',
-              name: '活跃标签',
-              projectId: null,
-              projectName: null,
-              goal: '持续推进中',
-              orchestrationState: 'active',
-              createdAt: 1,
-              updatedAt: 2
-            },
-            {
-              id: 'tag-closed',
-              name: '已归档标签',
-              projectId: null,
-              projectName: null,
-              goal: '已完成收口',
-              orchestrationState: 'closed',
-              createdAt: 1,
-              updatedAt: 1
-            }
-          ],
-          activeTagId: null,
-          onSelectTagId,
-          rows: [],
-          triageItems: [],
-          attachedRows: [],
-          attachedEvents: [],
-          isReadOnly: false,
-          selectedSessionRowId: null,
-          onSelectSessionRowId: vi.fn(),
-          onToggleAttachRow: vi.fn(),
-          onRemoveAttachedRow: vi.fn(),
-          onRemoveAttachedEvent: vi.fn(),
-          onClearChatAttachments: vi.fn(),
-          windowStart: 0,
-          windowEnd: 1000,
-          nowMs: 500,
-          onSelectRowById: vi.fn(),
-          onOpenCalendarDate: vi.fn(),
-          onRefreshTriage: vi.fn(),
-          onBoardChanged: vi.fn(),
-          onCalendarMutated: vi.fn(),
-          onSummaryUpdated: vi.fn(),
-          onToast: vi.fn(),
-          onTask: vi.fn()
-        })
-      )
-    )
 
-    expect(host.textContent).toContain('活跃标签')
-    expect(host.textContent).not.toContain('已归档标签')
-    const toggle = host.querySelector<HTMLButtonElement>('[data-mobile-closed-tags-toggle]')
-    expect(toggle).toBeTruthy()
-    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
-    expect(toggle?.textContent).toContain('已收口标签 (1)')
-
-    await act(async () => toggle!.click())
-    expect(toggle?.getAttribute('aria-expanded')).toBe('true')
-    expect(host.textContent).toContain('已归档标签')
+    it('rolls up each tag from its own tasks and ignores resolved errors', async () => {
+      const waiting = { ...tasks[1], status: 'questioning', tagId: '1', lastMessageTs: 200 }
+      const status = () => host.querySelector(tagList + ' > .thread .ts')?.textContent
+      await render([tasks[0], waiting, tasks[11]])
+      expect(titles(tagList)[0]).toBe('Group 1')
+      expect(status()).toBe('待答复')
+      expect(host.querySelector(tagList + ' > .thread small')?.textContent).toBe('2 项')
+      const done = { ...waiting, status: 'completed' }
+      await render([tasks[0], done])
+      expect(status()).toBe('已报错')
+      const accepted = { ...tasks[0], completion: 'local' }
+      await render([accepted, done])
+      expect(status()).toBe('待整单收口')
+    })
   })
 
   it('shows dictation errors outside mobile chat history and preserves the draft for a retry', async () => {
-    const { MobileChatView } = await vi.importActual<{
-      MobileChatView: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileChatView')
     type Voice = { type: string; text?: string; error?: string }
     let emit: (event: Voice) => void = () => {}
     const toast = vi.fn()
     const sendMessage = vi.fn()
     vi.stubGlobal('__calcodeRemoteController', {})
-    vi.stubGlobal('api', {
-      getTaskChatHistory: vi.fn(async () => []),
-      getTaskChatMemoryStatus: vi.fn(async () => null),
-      getSettings: vi.fn(async () => ({ llmProviders: [] })),
-      getAgentLaunchOptions: vi.fn(async () => []),
-      onTaskChatProgress: vi.fn(() => () => {}),
-      onTaskChatUpdated: vi.fn(() => () => {}),
+    await renderChat({ mainChat: true, onToast: toast }, {
       onVoiceInputEvent: (listener: typeof emit) => {
         emit = listener
         return () => {}
@@ -1220,9 +1150,6 @@ describe('Android workspace', () => {
       startVoiceInput: vi.fn(async () => ({ ok: true })),
       sendTaskChatMessage: sendMessage
     })
-    await act(async () => root.render(createElement(MobileChatView, {
-      mainChat: true, rows: [], triageItems: [], attachedRows: [], attachedEvents: [], onToast: toast
-    })))
     const field = host.querySelector('textarea.chat-composer')!
     await act(async () => {
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, '草稿')
@@ -1239,70 +1166,28 @@ describe('Android workspace', () => {
   })
 
   it('renders the docked Pending Decisions bar inside Mobile Main Chat collapsed by default and expands A/B/C options on tap', async () => {
-    const { MobileChatView } = await vi.importActual<{
-      MobileChatView: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileChatView')
-    vi.stubGlobal('api', {
-      getTaskChatHistory: vi.fn(async () => []),
-      getTaskChatMemoryStatus: vi.fn(async () => null),
-      getSettings: vi.fn(async () => ({ llmProviders: [] })),
-      getAgentLaunchOptions: vi.fn(async () => []),
-      getTaskChatStates: vi.fn(async () => ({})),
-      onTaskChatProgress: vi.fn(() => () => {}),
-      onTaskChatState: vi.fn(() => () => {}),
-      onTaskChatUpdated: vi.fn(() => () => {}),
-      onVoiceInputEvent: vi.fn(() => () => {})
+    await renderChat({
+      mainChat: true,
+      rows,
+      triageItems: [
+        {
+          ...triage,
+          itemId: 'item-dock-1',
+          taskTitle: '应用模块迁移验收',
+          waitingSinceAt: Date.now() - 180_000,
+          lastMessageTs: Date.now() - 60_000,
+          latestPromptSnippet: '是否保留本地分支？',
+          analysis: {
+            blockerSummary: '需要确认是否保留本地分支',
+            riskLevel: 'low',
+            riskReason: '常规确认',
+            recommendedReply: '保留本地分支',
+            quickOptions: [{ label: '保留分支', reply: '保留本地分支' }],
+            analyzedAt: Date.now() - 60_000
+          }
+        }
+      ]
     })
-    await act(async () =>
-      root.render(
-        createElement(MobileChatView, {
-          mainChat: true,
-          onMainChat: vi.fn(),
-          tags: [],
-          activeTagId: null,
-          onSelectTagId: vi.fn(),
-          rows,
-          triageItems: [
-            {
-              ...triage,
-              itemId: 'item-dock-1',
-              taskTitle: '应用模块迁移验收',
-              waitingSinceAt: Date.now() - 180_000,
-              lastMessageTs: Date.now() - 60_000,
-              latestPromptSnippet: '是否保留本地分支？',
-              analysis: {
-                blockerSummary: '需要确认是否保留本地分支',
-                riskLevel: 'low',
-                riskReason: '常规确认',
-                recommendedReply: '保留本地分支',
-                quickOptions: [{ label: '保留分支', reply: '保留本地分支' }],
-                analyzedAt: Date.now() - 60_000
-              }
-            }
-          ],
-          attachedRows: [],
-          attachedEvents: [],
-          isReadOnly: false,
-          selectedSessionRowId: null,
-          onSelectSessionRowId: vi.fn(),
-          onToggleAttachRow: vi.fn(),
-          onRemoveAttachedRow: vi.fn(),
-          onRemoveAttachedEvent: vi.fn(),
-          onClearChatAttachments: vi.fn(),
-          windowStart: 0,
-          windowEnd: 1000,
-          nowMs: 500,
-          onSelectRowById: vi.fn(),
-          onOpenCalendarDate: vi.fn(),
-          onRefreshTriage: vi.fn(),
-          onBoardChanged: vi.fn(),
-          onCalendarMutated: vi.fn(),
-          onSummaryUpdated: vi.fn(),
-          onToast: vi.fn(),
-          onTask: vi.fn()
-        })
-      )
-    )
 
     // Dock bar is visible and collapsed by default
     expect(host.textContent).toContain('待决策')
@@ -1317,9 +1202,6 @@ describe('Android workspace', () => {
   })
 
   it('shows the briefing while metrics are pending or unavailable, with each action reason below its title', async () => {
-    const { MobileDashboardView } = await vi.importActual<{
-      MobileDashboardView: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileDashboardView')
     let reject!: (error: Error) => void
     const pending = new Promise((_, rejectRequest) => { reject = rejectRequest })
     vi.stubGlobal('api', { getDashboardSnapshot: vi.fn(() => pending) })
@@ -1347,9 +1229,6 @@ describe('Android workspace', () => {
   })
 
   it('renders MobileDashboardView metrics, switches periods/dimensions, diagnoses via Main Chat, and retries errors', async () => {
-    const { MobileDashboardView } = await vi.importActual<{
-      MobileDashboardView: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileDashboardView')
 
     const makeSnapshot = (range: 'today' | 'week' | 'month') => ({
       range,
@@ -1552,9 +1431,6 @@ describe('Android workspace', () => {
   })
 
   it('uses Scheme A bottom nav with C-position Main Chat CTA, relocated New Task button in Tasks, and Dashboard navigation', async () => {
-    const { MobileAppShell } = await vi.importActual<{
-      MobileAppShell: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileAppShell')
 
     const mockApi = {
       getBoard: vi.fn(async () => ({ rows: [], warnings: [], lastSyncedAt: 100 })),
@@ -1756,15 +1632,6 @@ describe('Android workspace', () => {
   })
 
   it('guards read-only Main Chat from mounting TriageInboxPanel, consumes unscheduledSheetKey once, and buckets waiting_human as error', async () => {
-    const { MobileChatView } = await vi.importActual<{
-      MobileChatView: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileChatView')
-    const { MobileTaskListView } = await vi.importActual<{
-      MobileTaskListView: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/mobile/MobileTaskListView')
-    const { emptyFilters } = await vi.importActual<{
-      emptyFilters: Record<string, unknown>
-    }>('../src/renderer/src/components/mobile/mobile-tasks')
 
     // 1. waiting_human buckets into 'error' and multiple distinct triage items sharing a rowId are both kept
     const overview = buildHomeOverview(
@@ -1780,52 +1647,14 @@ describe('Android workspace', () => {
     expect(overview.cards.find((c) => c.id === 'triage:item-rev')?.bucket).toBe('review')
 
     // 2. Read-only Main Chat omits TriageInboxPanel so read-only devices cannot fire operate RPCs
-    vi.stubGlobal('api', {
-      getTaskChatHistory: vi.fn(async () => []),
-      getTaskChatMemoryStatus: vi.fn(async () => null),
-      getSettings: vi.fn(async () => ({ llmProviders: [] })),
-      getAgentLaunchOptions: vi.fn(async () => []),
-      getTaskChatStates: vi.fn(async () => ({})),
-      onTaskChatProgress: vi.fn(() => () => {}),
-      onTaskChatState: vi.fn(() => () => {}),
-      onTaskChatUpdated: vi.fn(() => () => {}),
-      onVoiceInputEvent: vi.fn(() => () => {})
+    await renderChat({
+      mainChat: true,
+      rows,
+      isReadOnly: true,
+      triageItems: [
+        { ...triage, itemId: 'ro-1', taskTitle: 'ReadOnly Triage', waitingSinceAt: 1, lastMessageTs: 1 }
+      ]
     })
-    await act(async () =>
-      root.render(
-        createElement(MobileChatView, {
-          mainChat: true,
-          onMainChat: vi.fn(),
-          tags: [],
-          activeTagId: null,
-          onSelectTagId: vi.fn(),
-          rows,
-          triageItems: [
-            { ...triage, itemId: 'ro-1', taskTitle: 'ReadOnly Triage', waitingSinceAt: 1, lastMessageTs: 1 }
-          ],
-          attachedRows: [],
-          attachedEvents: [],
-          isReadOnly: true,
-          selectedSessionRowId: null,
-          onSelectSessionRowId: vi.fn(),
-          onToggleAttachRow: vi.fn(),
-          onRemoveAttachedRow: vi.fn(),
-          onRemoveAttachedEvent: vi.fn(),
-          onClearChatAttachments: vi.fn(),
-          windowStart: 0,
-          windowEnd: 1000,
-          nowMs: 500,
-          onSelectRowById: vi.fn(),
-          onOpenCalendarDate: vi.fn(),
-          onRefreshTriage: vi.fn(),
-          onBoardChanged: vi.fn(),
-          onCalendarMutated: vi.fn(),
-          onSummaryUpdated: vi.fn(),
-          onToast: vi.fn(),
-          onTask: vi.fn()
-        })
-      )
-    )
     expect(host.textContent).not.toContain('展开决策卡')
     expect(host.textContent).not.toContain('ReadOnly Triage')
 

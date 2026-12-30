@@ -19,7 +19,6 @@ import {
   Zap
 } from 'lucide-react'
 import { t } from '../../../../shared/i18n'
-import { formatCliToolLabel } from '../../../../shared/agents'
 import type {
   AttachedCalendarEventRef,
   CachedSummary,
@@ -30,14 +29,21 @@ import type {
   TriageQueueItem
 } from '../../../../shared/types'
 import { useTagPlan } from '../../hooks/useTagPlan'
-import { deriveTagRollupStatus } from '../../../../shared/workbench'
 import { ProviderBrandIcon, toolToBrandPreset } from '../ProviderBrandIcon'
-import { clock, dayLabel, localDay, taskStyles, toolLabel } from './mobile-tasks'
+import { clock, dayLabel, localDay, mobileTagRollup, tagRollupLabels, taskStyles, toolLabel } from './mobile-tasks'
 import type { ThreadQueueState } from '../../utils/chat-queue'
 import { SessionDetailDrawer } from '../SessionDetailDrawer'
 import { TaskChatPanel } from '../TaskChatPanel'
 
 const THREAD_PAGE_SIZE = 5
+const lastActivity = (row: GanttRow) => row.lastMessageTs ?? row.startedAt ?? 0
+const rollupOrder: Record<string, number> = {
+  error: 0,
+  waiting_reply: 1,
+  plan_pending: 2,
+  waiting_review: 3,
+  ready_to_close: 4
+}
 
 function useThreadPage<T>(items: T[], label: string) {
   const [page, setPage] = useState(1)
@@ -108,7 +114,7 @@ export function MobileChatView({
   mainChat,
   onMainChat,
   hostId,
-  tags = [],
+  tags,
   activeTagId = null,
   onSelectTagId,
   memoryPendingCount = 0,
@@ -203,7 +209,7 @@ export function MobileChatView({
   const imagesRef = useRef(new Map<string, TaskChatImageAttachment[]>())
 
   const activeTag = useMemo(
-    () => (activeTagId ? (tags.find((item) => item.id === activeTagId) ?? null) : null),
+    () => (activeTagId ? (tags?.find((item) => item.id === activeTagId) ?? null) : null),
     [tags, activeTagId]
   )
 
@@ -281,71 +287,27 @@ export function MobileChatView({
     setTitleExpanded(false)
   }, [selectedSessionRowId])
 
-  const tagGroups = useMemo(() => {
-    if (!tags.length || !onSelectTagId) return null
-    const q = searchQuery.trim().toLowerCase()
-    const rollupOrder: Record<string, number> = {
-      error: 0,
-      waiting_reply: 1,
-      plan_pending: 2,
-      waiting_review: 3,
-      ready_to_close: 4
+  const tagThreads = useMemo(() => {
+    if (!tags?.length) return []
+    const byTag = new Map<string, GanttRow[]>()
+    for (const row of rows) {
+      if (!row.tagId) continue
+      const group = byTag.get(row.tagId)
+      if (group) group.push(row)
+      else byTag.set(row.tagId, [row])
     }
-    const entries = tags
-      .filter(
-        (tag) =>
-          !q ||
-          tag.name.toLowerCase().includes(q) ||
-          (tag.goal ?? '').toLowerCase().includes(q)
-      )
-      .map((tag) => {
-        const tagRows = rows.filter((r) => r.tagId === tag.id)
-        const rollup = deriveTagRollupStatus(
-          tag,
-          tagRows.map((r) => ({
-            status: r.status === 'answering' ? 'running' : r.status === 'error' ? 'failed' : r.status,
-            runState:
-              r.completion || r.status === 'completed'
-                ? 'completed'
-                : r.status === 'answering'
-                  ? 'running'
-                  : r.status === 'questioning'
-                    ? 'waiting_human'
-                    : r.status === 'error'
-                      ? 'failed'
-                      : undefined,
-            closedAt: r.completion ? 1 : null
-          })),
-          []
-        )
-        const statusText =
-          rollup === 'closed'
-            ? t('已收口')
-            : rollup === 'plan_pending'
-              ? t('草案待确认')
-              : rollup === 'waiting_reply'
-                ? t('待答复')
-                : rollup === 'error'
-                  ? t('已报错')
-                  : rollup === 'waiting_review'
-                    ? t('待验收')
-                    : rollup === 'ready_to_close'
-                      ? t('待整单收口')
-                      : tag.goal ? t('{0} 项', tagRows.length) : null
-        const activity = tagRows.reduce(
-          (latest, row) => Math.max(latest, row.lastMessageTs ?? row.startedAt ?? 0),
+
+    return tags
+      .map(tag => {
+        const children = byTag.get(tag.id) ?? []
+        const activity = children.reduce(
+          (latest, row) => Math.max(latest, lastActivity(row)),
           Math.max(tag.updatedAt, tag.createdAt, tag.closedAt ?? 0)
         )
-        return { tag, tagRows, rollup, statusText, activity }
+        return { tag, count: children.length, rollup: mobileTagRollup(tag, children), activity }
       })
       .sort((a, b) => b.activity - a.activity || (rollupOrder[a.rollup] ?? 5) - (rollupOrder[b.rollup] ?? 5))
-    if (!entries.length) return null
-    // Search across both groups, with a single five-result limit.
-    return {
-      primary: q ? entries : entries.filter((e) => e.rollup !== 'closed'),
-      closed: q ? [] : entries.filter((e) => e.rollup === 'closed')
-    }
-  }, [tags, rows, searchQuery, onSelectTagId])
+  }, [tags, rows])
 
   const selectedRow = useMemo(
     () => (selectedSessionRowId ? (rows.find((r) => r.rowId === selectedSessionRowId) ?? null) : null),
@@ -355,29 +317,30 @@ export function MobileChatView({
   useEffect(() => {
     if (selectedRow) markRead([selectedRow])
   }, [selectedRow?.rowId, selectedRow?.lastMessageTs])
-  const sessionRows = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    const withSessions = rows.filter((r) => Boolean(r.sessionId && r.tool))
-    const filtered = q
-      ? withSessions.filter(
-          (r) =>
-            r.taskTitle.toLowerCase().includes(q) ||
-            (r.projectName || '').toLowerCase().includes(q) ||
-            (r.tool && formatCliToolLabel(r.tool).toLowerCase().includes(q)) ||
-            (r.sessionTitle || '').toLowerCase().includes(q)
-        )
-      : withSessions
-    return filtered.sort(
-      (a, b) => (b.lastMessageTs ?? b.startedAt ?? 0) - (a.lastMessageTs ?? a.startedAt ?? 0)
-    )
-  }, [rows, searchQuery])
+  const sessionRows = useMemo(
+    () => rows.filter(row => row.sessionId && row.tool).sort((a, b) => lastActivity(b) - lastActivity(a)),
+    [rows]
+  )
 
-  const unread = (r: GanttRow) => (r.lastMessageTs ?? 0) > (seen[r.rowId] ?? baseline)
-  const unreadCount = rows.filter((r) => r.sessionId && r.tool && unread(r)).length
-  const visible = onlyUnread ? sessionRows.filter(unread) : sessionRows
-  const tagPage = useThreadPage(tagGroups?.primary ?? [], t('标签主会话'))
-  const closedLabel = t('已收口标签 ({0})', tagGroups?.closed.length ?? 0)
-  const closedPage = useThreadPage(tagGroups?.closed ?? [], closedLabel)
+  // Search the sorted lists before paging, including closed tags in the same result set.
+  const query = searchQuery.trim().toLowerCase()
+  const matches = (text?: string | null) => text?.toLowerCase().includes(query)
+  const primary = tagThreads.filter(({ tag, rollup }) =>
+    query ? matches(tag.name) || matches(tag.goal) : rollup !== 'closed'
+  )
+  const closed = query ? [] : tagThreads.filter(entry => entry.rollup === 'closed')
+  const unread = (row: GanttRow) => (row.lastMessageTs ?? 0) > (seen[row.rowId] ?? baseline)
+  const unreadRows = sessionRows.filter(unread)
+  const unreadCount = unreadRows.length
+  const threads = onlyUnread ? unreadRows : sessionRows
+  const visible = query
+    ? threads.filter(row =>
+        matches(row.taskTitle) || matches(row.projectName) || matches(row.sessionTitle) || matches(toolLabel(row))
+      )
+    : threads
+  const tagPage = useThreadPage(primary, t('标签主会话'))
+  const closedLabel = t('已收口标签 ({0})', closed.length)
+  const closedPage = useThreadPage(closed, closedLabel)
   const taskPage = useThreadPage(visible, t('任务会话'))
 
   // If a specific task sub-session is active, render full-screen mobile sub-session drawer
@@ -410,7 +373,7 @@ export function MobileChatView({
                   {taskStyles[selectedRow.status].label()}
                 </span>
                 <span className={titleExpanded ? '[overflow-wrap:anywhere]' : 'truncate'}>
-                  {[selectedRow.projectName, selectedRow.tool && formatCliToolLabel(selectedRow.tool)]
+                  {[selectedRow.projectName, toolLabel(selectedRow)]
                     .filter(Boolean)
                     .join(' · ')}
                 </span>
@@ -757,6 +720,23 @@ export function MobileChatView({
         </div>
       </>
     )
+
+  const renderTagButton = ({ tag, count, rollup }: (typeof primary)[number]) => {
+    const status = tagRollupLabels[rollup]?.() ?? (tag.goal ? t('{0} 项', count) : null)
+    return (
+      <button key={tag.id} type="button" className="thread" onClick={() => onSelectTagId?.(tag.id)}>
+        <span data-tone={rollup === 'closed' ? 'sub' : 'brand'} className="avatar" aria-label={t('标签主会话')}>
+          <Tag size={20} />
+        </span>
+        <span className="lines">
+          {status && <span className="ts">{status}</span>}
+          <b>{tag.name}</b>
+          <small>{tag.goal || t('{0} 项', count)}</small>
+        </span>
+      </button>
+    )
+  }
+
   return (
     <>
       {!toolbar && renderHeader()}
@@ -818,61 +798,37 @@ export function MobileChatView({
               <ChevronRight size={15} />
             </button>
           )}
-          {tagGroups && onSelectTagId && (() => {
-            const { primary, closed } = tagGroups
-            const renderTagButton = ({ tag, tagRows, rollup, statusText }: (typeof primary)[number]) => (
-              <button
-                key={tag.id}
-                type="button"
-                className="thread"
-                onClick={() => onSelectTagId(tag.id)}
-              >
-                <span
-                  data-tone={rollup === 'closed' ? 'sub' : 'brand'}
-                  className="avatar"
-                  aria-label={t('标签主会话')}
-                >
-                  <Tag size={20} />
-                </span>
-                <span className="lines">
-                  {statusText && <span className="ts">{statusText}</span>}
-                  <b>{tag.name}</b>
-                  <small>{tag.goal || t('{0} 项', tagRows.length)}</small>
-                </span>
-              </button>
-            )
-            return (
-              <div data-mobile-tag-list="">
-                <div className="heading">
-                  <h2>
-                    {t('标签主会话')}
-                    <small>{primary.length || closed.length}</small>
-                  </h2>
-                </div>
-                {tagPage.items.map(renderTagButton)}
-                {tagPage.controls}
-                {closed.length > 0 && (
-                  <div className="closed-tags-group">
-                    <button
-                      type="button"
-                      data-mobile-closed-tags-toggle=""
-                      aria-expanded={showClosedTags}
-                      className="closed-tags-toggle"
-                      onClick={() => {
-                        setShowClosedTags((prev) => !prev)
-                        closedPage.reset()
-                      }}
-                    >
-                      <span>{closedLabel}</span>
-                      {showClosedTags ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                    </button>
-                    {showClosedTags && closedPage.items.map(renderTagButton)}
-                    {showClosedTags && closedPage.controls}
-                  </div>
-                )}
+          {onSelectTagId && (primary.length > 0 || closed.length > 0) && (
+            <div data-mobile-tag-list="">
+              <div className="heading">
+                <h2>
+                  {t('标签主会话')}
+                  <small>{primary.length || closed.length}</small>
+                </h2>
               </div>
-            )
-          })()}
+              {tagPage.items.map(renderTagButton)}
+              {tagPage.controls}
+              {closed.length > 0 && (
+                <div className="closed-tags-group">
+                  <button
+                    type="button"
+                    data-mobile-closed-tags-toggle=""
+                    aria-expanded={showClosedTags}
+                    className="closed-tags-toggle"
+                    onClick={() => {
+                      setShowClosedTags((prev) => !prev)
+                      closedPage.reset()
+                    }}
+                  >
+                    <span>{closedLabel}</span>
+                    {showClosedTags ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                  </button>
+                  {showClosedTags && closedPage.items.map(renderTagButton)}
+                  {showClosedTags && closedPage.controls}
+                </div>
+              )}
+            </div>
+          )}
           {isReadOnly && <p className="sub">{t('当前设备为只读权限，仅可查看会话历史，无法发送消息。')}</p>}
           <div className="heading">
             <h2>

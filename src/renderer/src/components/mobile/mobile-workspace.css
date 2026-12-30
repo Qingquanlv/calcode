@@ -412,6 +412,7 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
 .mw .lines b,
 .mw .lines small {
   display: block;
+  line-height: 1.45;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -425,6 +426,15 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   color: var(--sub);
   margin-top: 3px;
   font-weight: 400;
+}
+.mw .item .lines b,
+.mw .event .lines b,
+.mw .task .lines b,
+.mw .task .lines small,
+.mw .slotcard .lines b,
+.mw .slotcard .lines small {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .mw .sectionwrap .action {
   min-width: 52px;
@@ -581,13 +591,15 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   height: 4px;
   margin: 8px 0;
 }
-.mw .event {
+.mw .sectionwrap .event {
+  gap: 8px;
   width: 100%;
   min-height: 55px;
   padding-block: 6px;
   position: relative;
 }
 .mw .event time {
+  flex-shrink: 0;
   display: grid;
   gap: 2px;
   font-size: 14px;
@@ -799,6 +811,7 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
 }
 .mw .task .row {
   min-height: 56px;
+  padding-block: 6px;
   gap: 10px;
   min-width: 0;
   flex: 1;
@@ -833,7 +846,7 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   text-overflow: ellipsis;
   overflow: hidden;
 }
-.mw .tableline {
+.mw .sectionwrap .tableline {
   display: grid;
   grid-template-columns: 36% minmax(0, 1fr);
   align-items: center;
@@ -930,10 +943,7 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   justify-content: flex-end;
 }
 .mw .pc {
-  display: flex;
-  align-items: center;
   padding: 7px 0 15px;
-  gap: 12px;
   width: 100%;
 }
 .mw .pc .avatar {
@@ -1333,20 +1343,10 @@ html[data-theme='dark'] .mw .spanbar:after {
   height: 44px;
   justify-content: center;
 }
-.mw .sectionwrap .task .row {
-  gap: 10px;
-}
-.mw .sectionwrap .tableline {
-  display: grid;
-  gap: 0;
-}
 .mw .sectionwrap .thread,
 .mw .sectionwrap .lead,
 .mw .sectionwrap .pc {
   gap: 10px;
-}
-.mw .sectionwrap .event {
-  gap: 8px;
 }
 @media (max-width: 380px) {
   .mw .sectionwrap {
@@ -1446,26 +1446,6 @@ html[data-theme='dark'] .mw .spanbar:after {
 .mw .sectionwrap .axis .daypick {
   padding-inline: 0;
 }
-.mw .item .lines b,
-.mw .event .lines b,
-.mw .task .lines b,
-.mw .slotcard .lines b {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-
-.mw .task .row {
-  padding-block: 6px;
-}
-.mw .task .lines small,
-.mw .slotcard .lines small {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.mw .lines b,
-.mw .lines small {
-  line-height: 1.45;
-}
 
 /* Match the workbench's scrolling page and keep both sides of the timeline aligned. */
 .mobile-home,
@@ -1502,7 +1482,7 @@ html[data-theme='dark'] .mw .spanbar:after {
   .mobile-home .divider {
     margin: 7px 0 3px;
   }
-  .mobile-home .event {
+  .mobile-home .sectionwrap .event {
     min-height: 52px;
   }
 }
@@ -1518,9 +1498,6 @@ html[data-theme='dark'] .mw .spanbar:after {
 }
 .mw .dayline .count {
   white-space: nowrap;
-}
-.mw .sectionwrap .event time {
-  flex-shrink: 0;
 }
 
 .mw .time-choice {
