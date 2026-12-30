@@ -2,7 +2,7 @@ import { t } from '../../../shared/i18n'
 
 export type PanelTab = 'chat' | 'inbox' | 'source' | 'side'
 
-export type PanelThreadId = 'main' | `tag:${string}` | `task:${string}`
+export type PanelThreadId = 'main' | `task:${string}`
 
 export interface PanelRoute {
   tab: PanelTab

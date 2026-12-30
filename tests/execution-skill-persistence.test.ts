@@ -155,6 +155,14 @@ describe('Execution skill persistence, inheritance, and undo snapshots', () => {
         [updatedProj!]
       )
       expect(disabledInput.executionSkill).toBe('')
+      // Switching to a project without a default skill normalizes '' back to null so future defaults inherit cleanly
+      const projNoDefault = db.upsertProjectByPath('/Users/dev/no-default', 'no-default')
+      const normalizedInput = bindingInput(
+        { ...disabledDraft, projectId: projNoDefault.id },
+        [bindingDisabled],
+        [updatedProj!, projNoDefault]
+      )
+      expect(normalizedInput.executionSkill).toBeNull()
     } finally {
       db.close()
     }

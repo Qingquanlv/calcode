@@ -1015,7 +1015,9 @@ export class CalendarSessionScheduler {
         ? (automation.preRunPrompt ?? null)
         : ((boundListener ? boundListener.preRunPrompt : project?.preRunPrompt) ?? null)
       const effectiveExecutionSkillId = resolveEffectiveExecutionSkill({
-        taskSkill: hasSubtaskSnapshot ? (automation.executionSkill ?? null) : undefined,
+        taskSkill: hasSubtaskSnapshot
+          ? (automation.executionSkill ?? null)
+          : (automation.executionSkill ?? undefined),
         bindingSkill: boundListener?.executionSkill,
         projectSkill: project?.executionSkill
       })

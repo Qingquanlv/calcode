@@ -90,7 +90,6 @@ interface AutomationRow {
   agent_effort: string | null
   auto_create_session: number
   allow_early_start?: number | null
-  handoff_gate?: 'auto' | 'human' | null
   depends_on_event_ids_json?: string | null
   create_worktree: number
   base_branch: string | null

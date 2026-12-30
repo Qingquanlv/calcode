@@ -453,7 +453,18 @@ export function BindingEditor({
       const picked = await window.api.pickProjectFolder()
       if (!picked) return
       setProjects((prev) => [picked, ...prev.filter((p) => p.id !== picked.id)])
-      setEditingBinding((prev) => (prev === editingBinding ? { ...prev, projectId: picked.id } : prev))
+      setEditingBinding((prev) =>
+        prev === editingBinding
+          ? {
+              ...prev,
+              projectId: picked.id,
+              executionSkill:
+                prev.executionSkill === '' && !picked.executionSkill?.trim()
+                  ? null
+                  : prev.executionSkill
+            }
+          : prev
+      )
     } catch (err) {
       onToast(t('选择项目失败：{0}', err instanceof Error ? err.message : String(err)), 'error')
     }
@@ -738,9 +749,14 @@ export function BindingEditor({
             value={editingBinding.projectId ?? ''}
             onChange={(e) => {
               const nextProjectId = e.target.value || null
+              const nextProject = nextProjectId ? projects.find((p) => p.id === nextProjectId) ?? null : null
               setEditingBinding({
                 ...editingBinding,
-                projectId: nextProjectId
+                projectId: nextProjectId,
+                executionSkill:
+                  editingBinding.executionSkill === '' && !nextProject?.executionSkill?.trim()
+                    ? null
+                    : editingBinding.executionSkill
               })
             }}
             className="w-full h-[34px] px-2.5 bg-white border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF]"

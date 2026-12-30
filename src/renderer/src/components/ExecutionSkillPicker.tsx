@@ -98,7 +98,9 @@ export function ExecutionSkillPicker({
 
   const skillsById = useMemo(() => new Map(skills.map((skill) => [skill.id, skill])), [skills])
   const selectedSkill = effectiveSkillId ? skillsById.get(effectiveSkillId) ?? null : null
-  const isUnknownStoredValue = Boolean(!inheritOption?.active && value?.trim() && !skillsById.has(value.trim()))
+  const isUnknownStoredValue = Boolean(
+    !loading && !inheritOption?.active && value?.trim() && !skillsById.has(value.trim())
+  )
 
   useEffect(() => {
     if (!open) return
@@ -212,6 +214,8 @@ export function ExecutionSkillPicker({
 
   const buttonHeight = compact ? 'h-[32px]' : 'h-[34px]'
 
+  const showClearButton = Boolean(!disabled && !inheritOption?.active && value)
+
   return (
     <div ref={containerRef} className="relative space-y-1.5">
       <div className="relative flex items-center">
@@ -222,7 +226,7 @@ export function ExecutionSkillPicker({
           aria-expanded={open}
           aria-label={ariaLabel ?? t('选择执行技能')}
           onClick={() => !disabled && setOpen((prev) => !prev)}
-          className={`w-full ${buttonHeight} px-2.5 bg-white border border-[#DEE0E3] rounded-lg text-left text-[12.5px] flex items-center justify-between gap-2 outline-none focus:border-[#3370FF] disabled:bg-[#F5F6F7] disabled:cursor-not-allowed cursor-pointer`}
+          className={`w-full ${buttonHeight} pl-2.5 ${showClearButton ? 'pr-12' : 'pr-2.5'} bg-white border border-[#DEE0E3] rounded-lg text-left text-[12.5px] flex items-center justify-between gap-2 outline-none focus:border-[#3370FF] disabled:bg-[#F5F6F7] disabled:cursor-not-allowed cursor-pointer`}
         >
           <span className="min-w-0 flex items-center gap-1.5 truncate">
             <Sparkles className={`w-3.5 h-3.5 shrink-0 ${effectiveSkillId ? 'text-[#245BDB]' : 'text-[#8F959E]'}`} />
@@ -235,24 +239,22 @@ export function ExecutionSkillPicker({
               </span>
             )}
           </span>
-          <span className="shrink-0 flex items-center gap-1">
-            {!disabled && !inheritOption?.active && value && (
-              <span
-                role="button"
-                tabIndex={-1}
-                aria-label={t('清除执行技能')}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  handleSelectSkill(null)
-                }}
-                className="p-0.5 rounded text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F0F1F4]"
-              >
-                <X className="w-3 h-3" />
-              </span>
-            )}
-            <ChevronDown className={`w-3.5 h-3.5 text-[#8F959E] transition-transform ${open ? 'rotate-180' : ''}`} />
-          </span>
+          <ChevronDown
+            className={`w-3.5 h-3.5 shrink-0 text-[#8F959E] transition-transform ${
+              showClearButton ? 'translate-x-9' : ''
+            } ${open ? 'rotate-180' : ''}`}
+          />
         </button>
+        {showClearButton && (
+          <button
+            type="button"
+            aria-label={t('清除执行技能')}
+            onClick={() => handleSelectSkill(null)}
+            className="absolute right-7 p-0.5 rounded text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F0F1F4] cursor-pointer"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        )}
       </div>
 
       {open && (

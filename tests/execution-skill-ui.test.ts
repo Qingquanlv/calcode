@@ -196,13 +196,29 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
     expect(host.textContent).toContain('AGY CLI 无头模式可能无法展开子智能体')
     expect(host.textContent).not.toContain('自动降级为读取其 SKILL.md 执行')
 
-    // Unknown stored skill ID preserved visibly
+    // While loading, unknown badge and hint must NOT flash
+    await act(async () => {
+      root.render(
+        createElement(ExecutionSkillPicker, {
+          value: 'custom:deleted-skill',
+          onChange: vi.fn(),
+          skills: [],
+          loading: true,
+          agentTool: 'claude-code'
+        })
+      )
+    })
+    expect(host.textContent).not.toContain('未检测到')
+    expect(host.textContent).not.toContain('未在本机扫描目录中检测到')
+
+    // Unknown stored skill ID preserved visibly once loading completes
     await act(async () => {
       root.render(
         createElement(ExecutionSkillPicker, {
           value: 'custom:deleted-skill',
           onChange: vi.fn(),
           skills: SAMPLE_SKILLS,
+          loading: false,
           agentTool: 'claude-code'
         })
       )
@@ -210,6 +226,61 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
     expect(host.textContent).toContain('custom:deleted-skill')
     expect(host.textContent).toContain('未检测到')
     expect(host.textContent).toContain('未在本机扫描目录中检测到')
+
+    // WorkflowDetails distinguishes explicit disable ('') from inherit (null)
+    const { WorkflowDetails } = await vi.importActual<{
+      WorkflowDetails: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/WorkflowDetails')
+    await act(async () => {
+      root.render(
+        createElement(WorkflowDetails, {
+          project: SAMPLE_PROJECT,
+          binding: {
+            id: 'b-1',
+            provider: 'github',
+            repo: 'org/calcode',
+            projectId: SAMPLE_PROJECT.id,
+            defaultBranch: 'main',
+            enabled: true,
+            trustMode: 'auto',
+            listenIssues: true,
+            listenPrs: false,
+            listenComments: false,
+            listenCi: false,
+            labels: [],
+            allowedHumans: [],
+            allowedBots: [],
+            autoCreateSession: true,
+            createWorktree: true,
+            executionSkill: '',
+            deliveryMode: 'local_only',
+            agentTool: 'codex',
+            agentModel: null,
+            agentEffort: null,
+            defaultDurationMin: 45,
+            ciUrgent: false,
+            pollIntervalSec: 60,
+            replyMode: 'draft',
+            replyOnAccept: false,
+            replyOnAttention: false,
+            replyOnReady: false,
+            autoSelectAgent: false,
+            createdAt: 1,
+            updatedAt: 1
+          },
+          events: [],
+          executions: [],
+          pendingActions: new Set(),
+          onEdit: vi.fn(),
+          onToggleEnabled: vi.fn(),
+          onPollNow: vi.fn(),
+          onDeleteBinding: vi.fn(),
+          onOpenEvent: vi.fn()
+        })
+      )
+    })
+    expect(host.textContent).toContain('不使用技能（标准直跑）')
+    expect(host.textContent).not.toContain('跟随项目默认（tdd）')
   })
 
   it('wires MobileQuickCreateSheet skill selection (inherit, explicit none, override) and MobileTaskDetailSheet read-only display', async () => {

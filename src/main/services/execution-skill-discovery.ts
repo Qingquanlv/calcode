@@ -109,14 +109,14 @@ function parseFrontmatter(content: string): { name?: string; description?: strin
       i = j - 1
       value = block.join(' ').trim()
     } else {
-      const parts = [unquoteYamlScalar(rest)]
+      const parts = [rest]
       let j = i + 1
       while (j < endIdx && /^[ \t]+\S/.test(lines[j])) {
         parts.push(lines[j].trim())
         j++
       }
       i = j - 1
-      value = parts.join(' ').trim()
+      value = unquoteYamlScalar(parts.join(' '))
     }
 
     if (key === 'name' && value) name = value
@@ -289,7 +289,8 @@ function scanClaudePlugins(
     if (applicable.length === 0) continue
 
     applicable.sort((a, b) => (a.scope !== b.scope ? (a.scope === 'project' ? -1 : 1) : b.ts - a.ts))
-    const chosen = applicable[0]
+    const chosen = applicable.find((item) => isReadableDir(item.entry.installPath!.trim()))
+    if (!chosen) continue
     const installPath = chosen.entry.installPath!.trim()
     scanRoot(
       {
@@ -371,19 +372,26 @@ function mergeCandidates(candidates: CandidateSkill[]): ResolvedExecutionSkill[]
       existing.name = item.name
       if (item.description) existing.description = item.description
       existing.skillPath = item.skillPath
-    } else if (!existing.description && item.description) {
-      existing.description = item.description
-    }
-
-    for (const tool of item.nativeTools) {
-      if (!existing.nativeTools.includes(tool)) existing.nativeTools.push(tool)
-      if (preferIncoming || !existing.pathsByTool[tool]) {
-        existing.pathsByTool[tool] = item.skillPath
+      existing.nativeTools = [...item.nativeTools]
+      existing.claudeCommand = item.claudeCommand
+      existing.codexTrigger = item.codexTrigger
+      existing.pathsByTool = {}
+      for (const tool of item.nativeTools) existing.pathsByTool[tool] = item.skillPath
+      existing.requiresSubagents = reqSubagents
+    } else if (item.scope === existing.scope) {
+      if (!existing.description && item.description) {
+        existing.description = item.description
       }
+      for (const tool of item.nativeTools) {
+        if (!existing.nativeTools.includes(tool)) existing.nativeTools.push(tool)
+        if (!existing.pathsByTool[tool]) {
+          existing.pathsByTool[tool] = item.skillPath
+        }
+      }
+      if (!existing.claudeCommand && item.claudeCommand) existing.claudeCommand = item.claudeCommand
+      if (!existing.codexTrigger && item.codexTrigger) existing.codexTrigger = item.codexTrigger
+      if (reqSubagents) existing.requiresSubagents = true
     }
-    if (!existing.claudeCommand && item.claudeCommand) existing.claudeCommand = item.claudeCommand
-    if (!existing.codexTrigger && item.codexTrigger) existing.codexTrigger = item.codexTrigger
-    if (reqSubagents) existing.requiresSubagents = true
   }
 
   return [...byId.values()].sort((a, b) => {

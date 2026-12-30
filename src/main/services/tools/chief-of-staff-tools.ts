@@ -246,7 +246,6 @@ function parseDelegationSteps(
   rawSteps: unknown,
   options: {
     defaultAgent: AgentLauncherTool
-    explicitDefaultAgent: AgentLauncherTool | null
     defaultModel: string | null | undefined
     defaultEffort: AgentEffortLevel | null | undefined
     defaultSkill: string | null | undefined
@@ -367,7 +366,6 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
 
   const normalizedSteps = parseDelegationSteps(args.steps, {
     defaultAgent,
-    explicitDefaultAgent,
     defaultModel,
     defaultEffort,
     defaultSkill,

@@ -198,4 +198,44 @@ describe('ExecutionSkillDiscoveryService', () => {
     expect(skills[0].name).toBe('broken-fm')
     expect(skills[0].description).toBe('Plain fallback paragraph.')
   })
+
+  it('prevents user ~/.claude/skills claudeCommand from hijacking project .agents/skills override, unquotes multiline quoted scalars, and falls back past stale plugin installPaths', () => {
+    const home = makeTempDir('calcode-skills-edge-home-')
+    const projectRoot = makeTempDir('calcode-skills-edge-proj-')
+
+    writeFile(
+      join(projectRoot, '.agents', 'skills', 'release', 'SKILL.md'),
+      `---\nname: release\ndescription: "Project release checklist\n  with continuation"\n---\n`
+    )
+    writeFile(
+      join(home, '.claude', 'skills', 'release', 'SKILL.md'),
+      `---\nname: release\ndescription: User-level Claude release skill.\n---\n`
+    )
+
+    const validInstall = join(home, '.claude', 'plugins', 'cache', 'validpack', '1.0.0')
+    writeFile(
+      join(validInstall, 'skills', 'audit', 'SKILL.md'),
+      `---\nname: audit\ndescription: Fallback install path.\n---\n`
+    )
+    writeFile(
+      join(home, '.claude', 'plugins', 'installed_plugins.json'),
+      JSON.stringify({
+        version: 2,
+        plugins: {
+          'validpack@example': [
+            { scope: 'user', installPath: join(home, 'missing-dir'), installedAt: '2026-12-10T00:00:00Z' },
+            { scope: 'user', installPath: validInstall, installedAt: '2026-12-01T00:00:00Z' }
+          ]
+        }
+      })
+    )
+
+    const skills = discoverExecutionSkills({ homeDir: home, projectRootPath: projectRoot })
+    const release = skills.find((s) => s.id === 'release')!
+    expect(release.scope).toBe('project')
+    expect(release.description).toBe('Project release checklist with continuation')
+    expect(release.claudeCommand).toBeNull()
+    expect(release.nativeTools).not.toContain('claude-code')
+    expect(skills.some((s) => s.id === 'validpack:audit')).toBe(true)
+  })
 })

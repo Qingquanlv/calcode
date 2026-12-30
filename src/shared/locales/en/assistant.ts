@@ -205,7 +205,6 @@ export default {
   '压缩中': 'Compacting',
   '调用工具': 'Using tools',
   '生成中': 'Writing',
-  '待确认': 'To confirm',
   '已回复': 'Replied',
   '已排队，等待上一轮处理完成…': 'Queued until the previous turn finishes…',
   '引入到主会话': 'Attach to main chat',

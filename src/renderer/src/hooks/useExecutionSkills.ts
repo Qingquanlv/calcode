@@ -6,33 +6,43 @@ export interface ExecutionSkillsState {
   loading: boolean
 }
 
+const GLOBAL_SKILLS_KEY = '__global__'
+
 export function useExecutionSkills(
   projectId: string | null | undefined,
   enabled = true
 ): ExecutionSkillsState {
-  const [state, setState] = useState<ExecutionSkillsState>({ skills: [], loading: false })
   const normalizedProjectId = projectId?.trim() || null
+  const requestKey = normalizedProjectId ?? GLOBAL_SKILLS_KEY
+  const [loaded, setLoaded] = useState<{ key: string | null; skills: ExecutionSkillSummary[] }>({
+    key: null,
+    skills: []
+  })
 
   useEffect(() => {
     if (!enabled) return
     const listSkills = window.api?.listExecutionSkills
     if (!listSkills) {
-      setState({ skills: [], loading: false })
+      setLoaded({ key: requestKey, skills: [] })
       return
     }
     let active = true
-    setState((prev) => ({ ...prev, loading: true }))
     void listSkills(normalizedProjectId)
       .then((skills) => {
-        if (active) setState({ skills, loading: false })
+        if (active) setLoaded({ key: requestKey, skills })
       })
       .catch(() => {
-        if (active) setState({ skills: [], loading: false })
+        if (active) setLoaded({ key: requestKey, skills: [] })
       })
     return () => {
       active = false
     }
-  }, [normalizedProjectId, enabled])
+  }, [normalizedProjectId, requestKey, enabled])
 
-  return state
+  const hasApi = typeof window !== 'undefined' && Boolean(window.api?.listExecutionSkills)
+  const ready = loaded.key === requestKey
+  return {
+    skills: ready ? loaded.skills : [],
+    loading: Boolean(enabled && hasApi && !ready)
+  }
 }

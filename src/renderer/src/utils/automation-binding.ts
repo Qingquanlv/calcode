@@ -119,7 +119,10 @@ export function bindingInput(
     trustMode: enabled ? 'auto' : 'off',
     createWorktree: deliveryModeRequiresWorktree(deliveryMode) ? true : fields.createWorktree,
     preRunPrompt: preRunPrompt.trim() || null,
-    executionSkill: executionSkill === '' ? '' : (executionSkill?.trim() || null),
+    executionSkill:
+      executionSkill === ''
+        ? (selectedProject?.executionSkill?.trim() ? '' : null)
+        : (executionSkill?.trim() || null),
     deliveryMode,
     repo,
     defaultBranch: draft.defaultBranch.trim() || 'main',

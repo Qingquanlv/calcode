@@ -126,10 +126,13 @@ function WorkflowConfiguration({ project, binding, onEdit, onDeleteBinding, pend
 }) {
   const deleting = pendingActions.has(`delete:${binding.id}`)
   const source = [providerName(binding), workflowEventBadges(binding).join(' / ')].filter(Boolean).join(' · ')
-  const skillSummary = binding.executionSkill?.trim()
-    || (project?.executionSkill?.trim()
-      ? t('跟随项目默认（{0}）', project.executionSkill.trim())
-      : t('未设置'))
+  const skillSummary =
+    binding.executionSkill === ''
+      ? t('不使用技能（标准直跑）')
+      : binding.executionSkill?.trim() ||
+        (project?.executionSkill?.trim()
+          ? t('跟随项目默认（{0}）', project.executionSkill.trim())
+          : t('未设置'))
   return (
     <div id={panelId} hidden={!open} className="mt-3 border-t border-[#EBEDF0] pt-3 text-xs">
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-5 gap-y-2 leading-5 [overflow-wrap:anywhere]">

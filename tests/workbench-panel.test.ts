@@ -54,11 +54,11 @@ describe('workbench-panel navigation state machine', () => {
     const onMainViewNavigate = vi.fn()
     let state = createInitialPanelState({ open: true, widthPx: 380 })
     state = reducePanel(state, { type: 'open_inbox', windowId: 'win-1100' })
-    state = reducePanel(state, { type: 'open_review', threadId: 'tag:t1', reviewKey: 'ev-3', windowId: 'win-1100' })
+    state = reducePanel(state, { type: 'open_review', threadId: 'task:t1', reviewKey: 'ev-3', windowId: 'win-1100' })
     state = reducePanel(state, { type: 'push_source', sourceRowId: 'row-3', scrollTop: 180 })
     expect(state.current.tab).toBe('source')
     state = reducePanel(state, { type: 'pop_detail' })
-    expect(state.current).toMatchObject({ tab: 'chat', threadId: 'tag:t1', reviewKey: 'ev-3', scrollTop: 180 })
+    expect(state.current).toMatchObject({ tab: 'chat', threadId: 'task:t1', reviewKey: 'ev-3', scrollTop: 180 })
 
     state = reducePanel(state, { type: 'push_side' })
     state = reducePanel(state, { type: 'toggle_open' })
@@ -74,11 +74,11 @@ describe('workbench-panel navigation state machine', () => {
 
   it('keeps current selection with stale notice when target row disappears on list refresh', () => {
     let state = createInitialPanelState({ open: true, widthPx: 380 })
-    state = reducePanel(state, { type: 'open_review', threadId: 'tag:t1', reviewKey: 'ev-3', windowId: 'win-1100' })
+    state = reducePanel(state, { type: 'open_review', threadId: 'task:t1', reviewKey: 'ev-3', windowId: 'win-1100' })
     state = reducePanel(state, {
       type: 'reconcile_available',
       validReviewKeys: new Set(['ev-9']),
-      validThreadIds: new Set(['main', 'tag:t1'])
+      validThreadIds: new Set(['main', 'task:t1'])
     })
     expect(state.current.reviewKey).toBe('ev-3')
     expect(state.staleSelectionNotice).toBeTruthy()

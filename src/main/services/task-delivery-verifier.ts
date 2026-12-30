@@ -47,7 +47,6 @@ export interface TaskDeliveryVerifierDeps {
   ghExecFn?: GhExecFn
   glabExecFn?: GhExecFn
   onAutomationUpdated?: (automation: CalendarEventAutomation) => void
-  onAutomationReady?: (automation: CalendarEventAutomation) => Promise<void> | void
   sendNotification?: (payload: { title: string; body: string }) => void
   now?: () => number
 }
@@ -360,9 +359,6 @@ export class TaskDeliveryVerifier {
       automation.deliveryMode ?? binding?.deliveryMode ?? project?.deliveryMode ?? 'local_only'
     if (deliveryMode === 'local_only') {
       const committed = this.commitRunState(eventId, automation.prNumber ? 'in_review' : 'ready', null)
-      if (committed && committed.runState === 'ready') {
-        await this.deps.onAutomationReady?.(committed)
-      }
       return cache.getCalendarAutomation(eventId) ?? committed
     }
 
@@ -451,9 +447,7 @@ export class TaskDeliveryVerifier {
       this.deliveringEventIds.delete(eventId)
     }
 
-    // The commit is now complete. Release the delivery lock before attempting managed handoff.
     const committed = this.commitRunState(eventId, automation.prNumber ? 'in_review' : 'ready', null)
-    if (committed?.runState === 'ready') await this.deps.onAutomationReady?.(committed)
     return cache.getCalendarAutomation(eventId) ?? committed
   }
 
