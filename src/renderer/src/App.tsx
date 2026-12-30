@@ -6,6 +6,7 @@ import type { WorkTask } from '../../shared/workbench'
 import calcodeIcon from './assets/calcode.svg'
 import { AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../shared/i18n'
+import { isWindowsPlatform } from '../../shared/platform'
 import type {
   AppSettings,
   AttachedCalendarEventRef,
@@ -1294,11 +1295,15 @@ export function App() {
 
   return (
     <div className="h-full w-full flex flex-col bg-[#F5F6F7] text-[#1F2329] overflow-hidden">
-      {/* Align with the sidebar icons when macOS hides the window buttons. */}
+      {/* Align with macOS traffic lights on the left and Windows titleBarOverlay controls on the right. */}
       <div
         inert={isAppModalOpen}
         aria-hidden={isAppModalOpen || undefined}
-        className="h-[52px] shrink-0 bg-[#F5F7FA] border-b border-[#E1E4EA] flex items-center justify-between pl-[max(18px,env(titlebar-area-x,0px))] pr-3 drag-region select-none"
+        className={`h-[52px] shrink-0 bg-[#F5F7FA] border-b border-[#E1E4EA] flex items-center justify-between drag-region select-none ${
+          isWindowsPlatform()
+            ? 'pl-4 pr-[max(148px,calc(100vw-env(titlebar-area-width,100vw)+12px))]'
+            : 'pl-[max(18px,env(titlebar-area-x,0px))] pr-3'
+        }`}
       >
         <div className="flex items-center gap-2">
           <img src={calcodeIcon} alt="" width={26} height={26} />

@@ -1,5 +1,6 @@
 import { readFileSync, renameSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { Packager } from 'electron-builder'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,7 +12,7 @@ vi.mock('node:fs', async importOriginal => ({
 
 const root = join(import.meta.dirname, '..')
 const hook = './scripts/align-macos-version.mjs'
-const { afterPack } = await import(join(root, hook))
+const { afterPack } = await import(pathToFileURL(join(root, hook)).href)
 const check = () => afterPack({
   appOutDir: 'dist/mac-arm64',
   electronPlatformName: 'darwin',
@@ -32,15 +33,16 @@ Load command 12
       cmd LC_MAIN`
 }
 
-it('runs native builds and repository checks on Intel macOS under the required check name', () => {
-  const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')
-  const job = workflow.split(/^  macos:$/m)[1]?.split(/^  \w+:/m)[0]
-  expect(job).toMatch(/^    runs-on: macos-\d+-intel$/m)
-  expect(job).toContain('name: macOS / Node 24')
-  expect(job).toMatch(/- run: npm run build:helper\s+- run: npm run check$/m)
-})
+describe.skipIf(process.platform === 'win32')('macOS packaging', () => {
+  it('runs native builds and repository checks on Intel macOS under the required check name', () => {
+    const workflow = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')
+    const job = workflow.split(/^  macos:$/m)[1]?.split(/^  \w+:/m)[0]
+    expect(job).toMatch(/^    runs-on: macos-\d+-intel$/m)
+    expect(job).toContain('name: macOS / Node 24')
+    expect(job).toMatch(/- run: npm run build:helper\s+- run: npm run check$/m)
+  })
 
-describe('macOS deployment target', () => {
+  describe('macOS deployment target', () => {
   let versions: Record<string, string>
   beforeEach(() => {
     vi.clearAllMocks()
@@ -115,5 +117,6 @@ describe('macOS deployment target', () => {
   it('rejects missing deployment information even when an SDK is present', () => {
     versions['speech-helper'] = ''
     expect(check).toThrow(/LC_BUILD_VERSION.*speech-helper/)
+  })
   })
 })

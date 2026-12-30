@@ -22,11 +22,18 @@ vi.mock('react', async importOriginal => {
 })
 
 const tempDirs: string[] = []
+const openCaches: AppCacheDb[] = []
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix))
   tempDirs.push(dir)
   return dir
+}
+
+function openTempCache(dbPath: string): AppCacheDb {
+  const db = new AppCacheDb(dbPath)
+  openCaches.push(db)
+  return db
 }
 
 function makeRow(overrides: Partial<GanttRow> & { sessionId: string; tool: ToolType }): GanttRow {
@@ -81,7 +88,7 @@ function createHarness(options: {
   }) => { ok: boolean; error?: string }
 }) {
   const dir = makeTempDir('calcode-triage-test-')
-  const cache = new AppCacheDb(join(dir, 'cache.sqlite'))
+  const cache = openTempCache(join(dir, 'cache.sqlite'))
   const memoryStore = new MemoryStore(join(dir, 'memory'))
   const settingsStore = new SettingsStore(cache, {
     isEncryptionAvailable: () => true,
@@ -205,8 +212,15 @@ async function captureTriagePanel(items: TriageQueueItem[]) {
 afterEach(() => {
   vi.unstubAllGlobals()
   setLanguagePreference('system')
+  for (const db of openCaches.splice(0, openCaches.length)) {
+    try {
+      db.close()
+    } catch {
+      // Ignore already-closed test DB
+    }
+  }
   for (const dir of tempDirs.splice(0, tempDirs.length)) {
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -1428,7 +1442,7 @@ describe('TriageQueueService (Phase 1 Agent Inbox)', () => {
       status: 'questioning'
     })
     const dir = makeTempDir('calcode-triage-cli-fallback-')
-    const cache = new AppCacheDb(join(dir, 'cache.sqlite'))
+    const cache = openTempCache(join(dir, 'cache.sqlite'))
     const settingsStore = new SettingsStore(cache, {
       isEncryptionAvailable: () => true,
       encryptString: (plain) => Buffer.from(plain, 'utf8'),
@@ -1580,7 +1594,7 @@ describe('TriageQueueService (Phase 1 Agent Inbox)', () => {
     const now = 1_770_000_000_000
     const row = makeRow({ sessionId: 's-receipt-1', tool: 'codex', priority: 'P1', status: 'questioning' })
     const dir = makeTempDir('calcode-triage-receipt-')
-    const cache = new AppCacheDb(join(dir, 'cache.sqlite'))
+    const cache = openTempCache(join(dir, 'cache.sqlite'))
     const settingsStore = new SettingsStore(cache, {
       isEncryptionAvailable: () => true,
       encryptString: (plain) => Buffer.from(plain, 'utf8'),
@@ -1667,7 +1681,7 @@ describe('TriageQueueService (Phase 1 Agent Inbox)', () => {
     const now = 1_770_000_000_000
     const row = makeRow({ sessionId: 's-ephemeral-1', tool: 'codex', priority: 'P0', status: 'questioning' })
     const dir = makeTempDir('calcode-triage-ephemeral-')
-    const cache = new AppCacheDb(join(dir, 'cache.sqlite'))
+    const cache = openTempCache(join(dir, 'cache.sqlite'))
     const settingsStore = new SettingsStore(cache, {
       isEncryptionAvailable: () => true,
       encryptString: (plain) => Buffer.from(plain, 'utf8'),

@@ -34,7 +34,7 @@ describe('Unified AI Providers (API Key + Coding Plan)', () => {
     rmSync(dir, { recursive: true, force: true })
   })
 
-  it('checks a full CLI path with spaces and rejects directories or non-executable files', () => {
+  it.skipIf(process.platform === 'win32')('checks a full CLI path with spaces and rejects directories or non-executable files', () => {
     const path = join(dir, 'Local Agent CLI')
     writeFileSync(path, '', { mode: 0o600 })
     expect(resolveExecutable(dir)).toBeNull()
@@ -333,12 +333,16 @@ describe('Unified AI Providers (API Key + Coding Plan)', () => {
     expect(readFileSync(path, 'utf8')).toBe('incomplete')
     const outside = join(dir, 'other')
     writeFileSync(outside, 'a'.repeat(64))
-    chmodSync(outside, 0o644)
-    symlinkSync(outside, join(dir, 'linked'))
-    expect(createLocalKeySafeStorage(join(dir, 'linked')).isEncryptionAvailable()).toBe(false)
+    if (process.platform !== 'win32') {
+      chmodSync(outside, 0o644)
+      symlinkSync(outside, join(dir, 'linked'))
+      expect(createLocalKeySafeStorage(join(dir, 'linked')).isEncryptionAvailable()).toBe(false)
+    }
     linkSync(outside, join(dir, 'hardlink'))
     expect(createLocalKeySafeStorage(join(dir, 'hardlink')).isEncryptionAvailable()).toBe(false)
-    expect(statSync(outside).mode & 0o777).toBe(0o644)
+    if (process.platform !== 'win32') {
+      expect(statSync(outside).mode & 0o777).toBe(0o644)
+    }
   })
 
   it('encrypts and decrypts API keys with pure local 0600 AES-256-GCM storage without touching OS Keychain', () => {
@@ -356,11 +360,15 @@ describe('Unified AI Providers (API Key + Coding Plan)', () => {
     })
 
     // Re-open with a fresh adapter reading the same key file
-    expect(statSync(keyPath).mode & 0o777).toBe(0o600)
-    chmodSync(keyPath, 0o644)
+    if (process.platform !== 'win32') {
+      expect(statSync(keyPath).mode & 0o777).toBe(0o600)
+      chmodSync(keyPath, 0o644)
+    }
     const reopenedStore = new SettingsStore(cache, createLocalKeySafeStorage(keyPath))
     expect(reopenedStore.getSettings().hasApiKey).toBe(true)
-    expect(statSync(keyPath).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') {
+      expect(statSync(keyPath).mode & 0o777).toBe(0o600)
+    }
     expect(reopenedStore.getLlmProviderApiKey('deepseek')).toBe('sk-local-secret-123')
     expect(reopenedStore.resolveLlmCredentials('deepseek')?.apiKey).toBe('sk-local-secret-123')
 
@@ -392,13 +400,17 @@ describe('Unified AI Providers (API Key + Coding Plan)', () => {
     expect(updated.agentModes?.['deepseek-harness']).toBe('cli')
     expect(updated.agentModes?.['claude-code']).toBe('chat')
 
-    const codexPlan = buildLaunchAction({
-      tool: 'codex',
-      sessionId: 'sess-123',
-      sessionTitle: 'test',
-      cwd: '/tmp/my-repo',
-      mode: 'terminal'
-    })
+    const codexPlan = buildLaunchAction(
+      {
+        tool: 'codex',
+        sessionId: 'sess-123',
+        sessionTitle: 'test',
+        cwd: '/tmp/my-repo',
+        mode: 'terminal'
+      },
+      undefined,
+      'darwin'
+    )
     expect(codexPlan.kind).toBe('terminal')
     if (codexPlan.kind === 'terminal') {
       expect(codexPlan.command).toContain("cd '/tmp/my-repo'")

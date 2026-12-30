@@ -15,11 +15,14 @@ import type {
 } from '../src/shared/types'
 
 const tempDirs: string[] = []
+const openCaches: AppCacheDb[] = []
 
 function createTempDb(): AppCacheDb {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'calcode-gh-auto-test-'))
   tempDirs.push(dir)
-  return new AppCacheDb(path.join(dir, 'cache.db'))
+  const db = new AppCacheDb(path.join(dir, 'cache.db'))
+  openCaches.push(db)
+  return db
 }
 
 function makeBinding(overrides: Partial<GithubTriggerBinding> = {}): GithubTriggerBinding {
@@ -82,8 +85,15 @@ function makeCalEvent(
 }
 
 afterEach(() => {
+  for (const db of openCaches.splice(0, openCaches.length)) {
+    try {
+      db.close()
+    } catch {
+      // Ignore already-closed test DB
+    }
+  }
   for (const dir of tempDirs.splice(0, tempDirs.length)) {
-    fs.rmSync(dir, { recursive: true, force: true })
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 

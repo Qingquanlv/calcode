@@ -1,4 +1,5 @@
 import { getLocale, t } from '../../../shared/i18n'
+import { isMacPlatform } from '../../../shared/platform'
 import { TOOL_LABELS } from '../../../shared/agents'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -1780,26 +1781,28 @@ export function CalendarEventModal({
             {(!initialAutomation?.agentTool || initialAutomation.status !== 'pending') && launchHint}
           </div>}
 
-          {/* Target Calendar */}
-          <div className="space-y-1">
-            <label className="block font-medium text-[#646A73]">{t('所属 macOS 日历')}</label>
-            <select
-              disabled={isReadOnly}
-              value={calendarName}
-              onChange={(e) => setCalendarName(e.target.value)}
-              className="w-full h-[34px] px-2.5 bg-white border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] disabled:bg-[#F5F6F7]"
-            >
-              {(mode === 'create' || initialEvent?.eventId.startsWith('local-') || !calendarName) && (
-                <option value="">{t('跟随 macOS 系统默认日历')}</option>
-              )}
-              {calendarName && !writableCalendars.some(cal => cal.name === calendarName) && (
-                <option disabled value={calendarName}>
-                  {calendars.length && !isReadOnly ? t('{0}（请核对目标日历）', calendarName) : calendarName}
-                </option>
-              )}
-              {calendarOptionNodes}
-            </select>
-          </div>
+          {/* Target Calendar (macOS EventKit only; non-macOS stores events locally in SQLite) */}
+          {isMacPlatform() && (
+            <div className="space-y-1">
+              <label className="block font-medium text-[#646A73]">{t('所属 macOS 日历')}</label>
+              <select
+                disabled={isReadOnly}
+                value={calendarName}
+                onChange={(e) => setCalendarName(e.target.value)}
+                className="w-full h-[34px] px-2.5 bg-white border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] disabled:bg-[#F5F6F7]"
+              >
+                {(mode === 'create' || initialEvent?.eventId.startsWith('local-') || !calendarName) && (
+                  <option value="">{t('跟随 macOS 系统默认日历')}</option>
+                )}
+                {calendarName && !writableCalendars.some(cal => cal.name === calendarName) && (
+                  <option disabled value={calendarName}>
+                    {calendars.length && !isReadOnly ? t('{0}（请核对目标日历）', calendarName) : calendarName}
+                  </option>
+                )}
+                {calendarOptionNodes}
+              </select>
+            </div>
+          )}
 
           {/* Notes */}
           <div className="space-y-1">

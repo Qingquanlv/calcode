@@ -118,13 +118,13 @@ describe('gantt-math', () => {
   })
 
   describe('computeBarGeometry', () => {
-    const rangeStart = new Date(2026, 11, 17, 0, 0, 0, 0).getTime()
-    const rangeEnd = new Date(2026, 11, 18, 0, 0, 0, 0).getTime() // 24h
+    const rangeStart = Date.UTC(2026, 11, 17, 0, 0, 0, 0)
+    const rangeEnd = Date.UTC(2026, 11, 18, 0, 0, 0, 0) // 24h
     const totalWidthPx = 1200
 
     it('computes left and width proportionally for an in-range bar', () => {
-      const startAt = new Date(2026, 11, 17, 6, 0, 0, 0).getTime() // 25%
-      const endAt = new Date(2026, 11, 17, 12, 0, 0, 0).getTime() // 50%
+      const startAt = rangeStart + 6 * 3_600_000 // 25%
+      const endAt = rangeStart + 12 * 3_600_000 // 50%
 
       const geo = computeBarGeometry(startAt, endAt, rangeStart, rangeEnd, totalWidthPx, 4)
 
@@ -138,7 +138,7 @@ describe('gantt-math', () => {
 
     it('clamps sub-4px fast thinking turns to minWidthPx (4px)', () => {
       // 3 seconds out of 24 hours in 1200px is ~0.04px
-      const startAt = new Date(2026, 11, 17, 10, 0, 0, 0).getTime()
+      const startAt = rangeStart + 10 * 3_600_000
       const endAt = startAt + 3_000
 
       const geo = computeBarGeometry(startAt, endAt, rangeStart, rangeEnd, totalWidthPx, 4)

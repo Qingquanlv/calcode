@@ -15,6 +15,7 @@ import {
 } from '../src/main/services/detached-cli-runner'
 import { SettingsStore } from '../src/main/services/settings-store'
 import { initializeLanguage, setLanguagePreference } from '../src/shared/i18n'
+import { writeFakeNodeCli } from './helpers/fake-cli'
 
 describe('DetachedCliRunner', () => {
   let rootDir: string
@@ -30,13 +31,11 @@ describe('DetachedCliRunner', () => {
   })
 
   afterEach(() => {
-    rmSync(rootDir, { recursive: true, force: true })
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   function writeFakeCli(name: string, scriptBody: string): string {
-    const file = join(binDir, name)
-    writeFileSync(file, `#!/usr/bin/env node\n${scriptBody}\n`, { mode: 0o700 })
-    return file
+    return writeFakeNodeCli(binDir, name, scriptBody)
   }
 
   it('resolves out/main/cli-runner.js from a code-split out/main/chunks directory regardless of process cwd', () => {
@@ -266,13 +265,11 @@ describe('AgentLauncherService detached runner integration & AGY headless guard'
   afterEach(() => {
     initializeLanguage('system', 'zh-CN')
     cache.close()
-    rmSync(rootDir, { recursive: true, force: true })
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   function writeFakeCli(name: string, scriptBody: string): string {
-    const file = join(binDir, name)
-    writeFileSync(file, `#!/usr/bin/env node\n${scriptBody}\n`, { mode: 0o700 })
-    return file
+    return writeFakeNodeCli(binDir, name, scriptBody)
   }
 
   it('keeps launched CLI alive across disconnectAll() and lets a fresh launcher reattach and capture FirstTurnOutcome', async () => {
@@ -422,9 +419,7 @@ describe('CalendarSessionScheduler warm-reattach startup reconciliation', () => 
   })
 
   function writeFakeCli(name: string, scriptBody: string): string {
-    const file = join(binDir, name)
-    writeFileSync(file, `#!/usr/bin/env node\n${scriptBody}\n`, { mode: 0o700 })
-    return file
+    return writeFakeNodeCli(binDir, name, scriptBody)
   }
 
   it('reattaches a still-running detached automation on startup, supports cancelStartingSession, and skips recoverInterruptedAutomations', async () => {
@@ -657,7 +652,7 @@ describe('CalendarSessionScheduler warm-reattach startup reconciliation', () => 
       expect(after?.runState).toBe('failed')
     } finally {
       cache.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -715,7 +710,7 @@ describe('CalendarSessionScheduler warm-reattach startup reconciliation', () => 
       expect(doneMeta.finishedAt).not.toBeNull()
     } finally {
       cache.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 })

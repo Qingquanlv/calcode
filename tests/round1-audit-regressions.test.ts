@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { registerBoardAndSettingsIpc } from '../src/main/ipc/board-and-settings'
@@ -509,7 +510,7 @@ describe('Round 1 Batch 1 regressions: Calendar, Gantt, Dependencies, Projects, 
 
       cache.updateProjectWorkflow(proj.id, { name: 'RenamedProj', rootPath: '/tmp/calcode-renamed' })
       expect(cache.getCalendarAutomation('ev-proj-1')?.projectName).toBe('RenamedProj')
-      expect(cache.getCalendarAutomation('ev-proj-1')?.projectPath).toBe('/tmp/calcode-renamed')
+      expect(cache.getCalendarAutomation('ev-proj-1')?.projectPath).toBe(resolve('/tmp/calcode-renamed'))
       expect(cache.getTag(tag.id)?.projectName).toBe('RenamedProj')
       const taskKey = cache.getTaskKeyForEvent('ev-proj-1')!
       expect(cache.getCalendarTask(taskKey)?.projectName).toBe('RenamedProj')

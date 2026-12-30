@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { isMacPlatform } from '../src/shared/platform'
 import type { CalendarEventItem } from '../src/shared/types'
 import {
   CALENDAR_SHORTCUT_ITEMS,
@@ -302,9 +303,10 @@ describe('calendar shortcut helpers', () => {
 
   it('documents desktop batch shortcuts in CALENDAR_SHORTCUT_ITEMS', () => {
     const keys = CALENDAR_SHORTCUT_ITEMS.map((item) => item.keys)
-    expect(keys).toContain('⌘A')
-    expect(keys).toContain('⌥ + 拖拽')
-    expect(keys).toContain('⌥⇧↑ / ⌥⇧↓')
+    const mac = isMacPlatform()
+    expect(keys).toContain(mac ? '⌘A' : 'Ctrl+A')
+    expect(keys).toContain(mac ? '⌥ + 拖拽' : 'Alt + 拖拽')
+    expect(keys).toContain(mac ? '⌥⇧↑ / ⌥⇧↓' : 'Alt+Shift+↑ / Alt+Shift+↓')
     for (const item of CALENDAR_SHORTCUT_ITEMS) {
       expect(item.description.length).toBeGreaterThan(0)
     }

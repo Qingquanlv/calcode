@@ -1,3 +1,4 @@
+import type { RuntimePlatform } from '../../shared/platform'
 import type {
   AgentEffortLevel,
   AgentLauncherTool,
@@ -111,5 +112,9 @@ export interface AgentProvider {
   parseStdout?: (stdout: string, options?: { claudeStreamJson?: boolean }) => AgentStdoutParseResult
   extractStreamDelta?: (rawLine: string) => string
   /** Preserves #127 pre-resolved Claude Desktop fork redirect via `req`. */
-  buildNativeLaunchPlan: (req: OpenNativeAppRequest, customCommand?: string) => AgentLaunchPlan
+  buildNativeLaunchPlan: (
+    req: OpenNativeAppRequest,
+    customCommand?: string,
+    platformOverride?: RuntimePlatform
+  ) => AgentLaunchPlan
 }

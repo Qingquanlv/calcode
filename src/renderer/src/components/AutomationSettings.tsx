@@ -1,4 +1,5 @@
 import { t } from '../../../shared/i18n'
+import { isWindowsPlatform } from '../../../shared/platform'
 import { useEffect, useState } from 'react'
 import {
   AlertCircle, CheckCircle2, FolderPlus, RefreshCw, ShieldCheck, Sliders, X
@@ -59,10 +60,15 @@ export function AutomationConnectionsList({
       {automationConnections(snapshot, checkedHosts).map(({ host, name, cli, status }) => {
         const checking = pendingActions.has(`auth:${host}`)
         const login = host ? gitlabLoginCommand(host) : 'gh auth login'
+        const isWin = isWindowsPlatform()
         const connectionError = status?.installed === false
           ? host
-            ? t('未检测到 glab，请先安装 GitLab CLI（brew install glab）')
-            : t('未检测到本机 gh CLI，请先执行 brew install gh && gh auth login')
+            ? isWin
+              ? t('未检测到 glab，请先安装 GitLab CLI（winget install GLab.GLab）')
+              : t('未检测到 glab，请先安装 GitLab CLI（brew install glab）')
+            : isWin
+              ? t('未检测到本机 gh CLI，请先执行 winget install GitHub.cli && gh auth login')
+              : t('未检测到本机 gh CLI，请先执行 brew install gh && gh auth login')
           : status?.error
         return (
           <div

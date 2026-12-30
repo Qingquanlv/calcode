@@ -1,4 +1,5 @@
 import { getLocale, t } from '../../../shared/i18n'
+import { isMacPlatform, isWindowsPlatform } from '../../../shared/platform'
 import { parseAgentProviderId } from '../../../shared/agents'
 import { CHAT_CONTROLS, CHAT_SKILLS, displaySlash } from '../../../shared/chat-commands'
 import {
@@ -1106,7 +1107,11 @@ export const TaskChatComposer = memo(function TaskChatComposer({
               aria-pressed={voiceState !== 'idle'}
               title={
                 voiceState === 'idle'
-                  ? t('语音输入（macOS 原生识别）')
+                  ? isMacPlatform()
+                    ? t('语音输入（macOS 原生识别）')
+                    : isWindowsPlatform()
+                      ? t('语音输入（Windows 可使用系统听写 Win+H）')
+                      : t('语音输入')
                   : t('点击停止语音输入 (Esc)')
               }
               className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer ${

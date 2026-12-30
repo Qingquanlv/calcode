@@ -27,10 +27,13 @@ export default {
   '已复制「{0}」': 'Copied “{0}”',
   '只读日历不支持剪切或删除': 'You can’t cut or delete events on a read-only calendar.',
   '已剪切「{0}」，点击目标时段按 ⌘V 粘贴': 'Cut “{0}”. Select a time and press ⌘V to paste.',
+  '已剪切「{0}」，点击目标时段按 Ctrl+V 粘贴': 'Cut “{0}”. Select a time and press Ctrl+V to paste.',
   '已删除「{0}」（⌘Z 可撤销）': 'Deleted “{0}”. Press ⌘Z to undo.',
+  '已删除「{0}」（Ctrl+Z 可撤销）': 'Deleted “{0}”. Press Ctrl+Z to undo.',
   '删除 {0} 条日程': 'Delete {0} events',
   '删除所选 {0} 条日程？{1}': 'Delete {0} selected events? {1}',
   '已删除 {0} 条日程（⌘Z 可撤销）': 'Deleted {0} events. Press ⌘Z to undo.',
+  '已删除 {0} 条日程（Ctrl+Z 可撤销）': 'Deleted {0} events. Press Ctrl+Z to undo.',
   '引入已选 {0} 条到主会话': 'Attach {0} selected to main chat',
   '删除已选 ({0})': 'Delete selected ({0})',
   '移动 {0} 条日程': 'Move {0} events',
@@ -45,6 +48,7 @@ export default {
   '删除当前选中日程（支持多选）': 'Delete selected event(s)',
   '已复制 {0} 条日程': 'Copied {0} events',
   '已剪切 {0} 条日程，点击目标时段按 ⌘V 粘贴': 'Cut {0} events. Select a time slot and press ⌘V to paste.',
+  '已剪切 {0} 条日程，点击目标时段按 Ctrl+V 粘贴': 'Cut {0} events. Select a time slot and press Ctrl+V to paste.',
   '已粘贴 {0} 条日程': 'Pasted {0} events',
   '粘贴 {0} 条日程': 'Paste {0} events',
   '已创建 {0} 个副本': 'Duplicated {0} events',
@@ -53,6 +57,7 @@ export default {
   '副本': 'Duplicate',
   '已全选当前视图 {0} 条日程': 'Selected all {0} visible events',
   '按住 ⌥ 拖拽可复制，双击打开子会话，右键编辑': 'Option-drag to duplicate, double-click for sub-session, right-click to edit',
+  '按住 Alt 拖拽可复制，双击打开子会话，右键编辑': 'Alt-drag to duplicate, double-click for sub-session, right-click to edit',
   '已粘贴「{0}」': 'Pasted “{0}”',
   '已创建副本「{0}」': 'Duplicated “{0}”',
   '只读日历不支持修改': 'This calendar is read-only.',
@@ -579,5 +584,12 @@ export default {
   '以下是「{0}」本地快照梳理的待处理事项与阻塞点：': 'Here are the open items and blockers from the "{0}" local snapshot:',
   '请把以上提效改进建议落地到我接下来的工作流：先查看接下来日历安排与空档，结合当前并发度（峰值 {0}）与流效率（{1}），按这些方法帮我调整后续日历（例如拆小超长块、控制并行数、插入集中验收窗口、为冲突任务补前置依赖）；其中适合长期复用的协作规矩请单独列出，等我确认后再写入记忆。修改日历前先让我预览方案。':
     'Apply these efficiency improvements to my upcoming workflow: first inspect my upcoming calendar and free slots, then use recent peak concurrency ({0}) and flow efficiency ({1}) to reshape my schedule (e.g. split oversized blocks, cap concurrency, add batch review windows, and add prerequisites for conflicting tasks). List durable collaboration rules separately for my confirmation before saving to memory. Let me preview before modifying the calendar.',
-  '未找到该日程关联的子会话': 'No linked sub-session found for this event.'
+  '未找到该日程关联的子会话': 'No linked sub-session found for this event.',
+  'Ctrl+点击 / Shift+点击': 'Ctrl+Click / Shift+Click',
+  'Alt + 拖拽': 'Alt + Drag',
+  '保存 / 刷新本地日历': 'Save / Refresh local calendar',
+  '搜索日程/项目... (Ctrl+F)': 'Search (Ctrl+F)',
+  '日历快捷键': 'Calendar shortcuts',
+  '日程保存在本地 SQLite，不依赖外部日历服务': 'Events are stored locally in SQLite without requiring an external calendar service',
+  '本地日历': 'Local calendar'
 } as const

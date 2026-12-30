@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import { AppCacheDb } from '../src/main/db/app-cache'
 
@@ -168,18 +169,19 @@ it('allows multiple independent named workflows on the same repository and updat
     expect(cache.getGithubBinding(issueFlow.id)?.preRunPrompt).toBe('Fix issue and add tests')
 
     // Updating project name & path propagates to linked workflows
+    const expectedRenamedPath = resolve('/tmp/workspace/calcode-main')
     const renamed = cache.updateProjectWorkflow(proj.id, {
       name: 'calcode-main',
       rootPath: '/tmp/workspace/calcode-main'
     })
-    expect(renamed).toMatchObject({ name: 'calcode-main', rootPath: '/tmp/workspace/calcode-main' })
+    expect(renamed).toMatchObject({ name: 'calcode-main', rootPath: expectedRenamedPath })
     expect(cache.getGithubBinding(issueFlow.id)).toMatchObject({
       projectName: 'calcode-main',
-      projectPath: '/tmp/workspace/calcode-main'
+      projectPath: expectedRenamedPath
     })
     expect(cache.getGithubBinding(prFlow.id)).toMatchObject({
       projectName: 'calcode-main',
-      projectPath: '/tmp/workspace/calcode-main'
+      projectPath: expectedRenamedPath
     })
   } finally {
     cache.close()

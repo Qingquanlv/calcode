@@ -5,7 +5,44 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { VoiceInputEvent } from '../src/shared/types'
 import { SpeechService, VoiceTranscriptAccumulator } from '../src/main/services/speech-service'
 
-describe('SpeechService', () => {
+describe('VoiceTranscriptAccumulator', () => {
+  it('preserves pre-pause speech across recognizer resets without duplicating normal revisions', () => {
+    let clock = 1_000
+    const acc = new VoiceTranscriptAccumulator(() => clock)
+
+    // Utterance 1 with mid-sentence phonetic & punctuation revisions (must NOT duplicate)
+    expect(acc.ingest('帮我修')).toBe('帮我修')
+    clock += 150
+    expect(acc.ingest('帮我修复与音问题')).toBe('帮我修复与音问题')
+    clock += 200
+    expect(acc.ingest('帮我修复语音问题。')).toBe('帮我修复语音问题。')
+
+    // Pause 1.2s, recognizer resets bestTranscription to only the new short utterance
+    clock += 1_200
+    expect(acc.ingest('然后')).toBe('帮我修复语音问题。然后')
+    clock += 200
+    expect(acc.ingest('然后再看一下日历')).toBe('帮我修复语音问题。然后再看一下日历')
+
+    // Second pause 1.5s, recognizer resets again to same-length unrelated utterance
+    clock += 1_500
+    expect(acc.ingest('顺便把颜色调深一点')).toBe('帮我修复语音问题。然后再看一下日历 顺便把颜色调深一点')
+  })
+
+  it('avoids duplicating when recognizer self-heals and re-emits the prior utterance', () => {
+    let clock = 1_000
+    const acc = new VoiceTranscriptAccumulator(() => clock)
+
+    expect(acc.ingest('先看一下今天日历')).toBe('先看一下今天日历')
+    clock += 1_000
+    // Temporary reset to only the second clause
+    expect(acc.ingest('再修语音')).toBe('先看一下今天日历 再修语音')
+    clock += 200
+    // Recognizer self-heals and sends the full combined string
+    expect(acc.ingest('先看一下今天日历，再修语音问题')).toBe('先看一下今天日历，再修语音问题')
+  })
+})
+
+describe.skipIf(process.platform === 'win32')('SpeechService', () => {
   let tempDir: string
 
   beforeEach(() => {
@@ -175,41 +212,6 @@ describe('SpeechService', () => {
     expect(sigKill[0]?.type).toBe('error')
     expect(sigKill[0]?.error).toContain('SIGKILL')
   }, 15_000)
-
-  it('preserves pre-pause speech across recognizer resets without duplicating normal revisions', () => {
-    let clock = 1_000
-    const acc = new VoiceTranscriptAccumulator(() => clock)
-
-    // Utterance 1 with mid-sentence phonetic & punctuation revisions (must NOT duplicate)
-    expect(acc.ingest('帮我修')).toBe('帮我修')
-    clock += 150
-    expect(acc.ingest('帮我修复与音问题')).toBe('帮我修复与音问题')
-    clock += 200
-    expect(acc.ingest('帮我修复语音问题。')).toBe('帮我修复语音问题。')
-
-    // Pause 1.2s, recognizer resets bestTranscription to only the new short utterance
-    clock += 1_200
-    expect(acc.ingest('然后')).toBe('帮我修复语音问题。然后')
-    clock += 200
-    expect(acc.ingest('然后再看一下日历')).toBe('帮我修复语音问题。然后再看一下日历')
-
-    // Second pause 1.5s, recognizer resets again to same-length unrelated utterance
-    clock += 1_500
-    expect(acc.ingest('顺便把颜色调深一点')).toBe('帮我修复语音问题。然后再看一下日历 顺便把颜色调深一点')
-  })
-
-  it('avoids duplicating when recognizer self-heals and re-emits the prior utterance', () => {
-    let clock = 1_000
-    const acc = new VoiceTranscriptAccumulator(() => clock)
-
-    expect(acc.ingest('先看一下今天日历')).toBe('先看一下今天日历')
-    clock += 1_000
-    // Temporary reset to only the second clause
-    expect(acc.ingest('再修语音')).toBe('先看一下今天日历 再修语音')
-    clock += 200
-    // Recognizer self-heals and sends the full combined string
-    expect(acc.ingest('先看一下今天日历，再修语音问题')).toBe('先看一下今天日历，再修语音问题')
-  })
 
   it('accumulates multi-pause transcripts emitted by a resetting speech helper end-to-end', async () => {
     const fakeHelper = join(tempDir, 'fake-speech-pause-reset.sh')

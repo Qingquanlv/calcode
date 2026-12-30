@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { t } from '../../shared/i18n'
 import type { VoiceInputEvent } from '../../shared/types'
+import { killChildProcessTree } from './cli-runtime'
 
 const MAX_RECORDING_MS = 120_000
 const STOP_KILL_FALLBACK_MS = 1_500
@@ -12,6 +13,7 @@ export interface SpeechServiceDeps {
   onEvent: (event: VoiceInputEvent) => void
   requestMicrophoneAccess?: () => Promise<boolean>
   now?: () => number
+  platform?: NodeJS.Platform
 }
 
 const FULL_WIDTH_PUNCTUATION = new Set(['。', '！', '？', '，', '、', '；', '：'])
@@ -176,8 +178,17 @@ export class SpeechService {
       this.stopAll(true)
     }
 
+    const platform = this.deps.platform ?? process.platform
     if (!existsSync(this.deps.helperPath)) {
-      return { ok: false, error: t('未找到语音识别辅助程序，请重新构建应用') }
+      return {
+        ok: false,
+        error:
+          platform === 'win32'
+            ? t('当前系统暂不支持原生语音输入，可使用 Windows 快捷键 Win+H 进行系统听写')
+            : platform !== 'darwin'
+              ? t('当前系统暂不支持原生语音输入')
+              : t('未找到语音识别辅助程序，请重新构建应用')
+      }
     }
 
     if (this.deps.requestMicrophoneAccess) {
@@ -209,7 +220,8 @@ export class SpeechService {
     let child: ChildProcess
     try {
       child = spawn(this.deps.helperPath, ['--locale', cleanLocale], {
-        stdio: ['pipe', 'pipe', 'pipe']
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true
       })
     } catch {
       return { ok: false, error: t('无法启动语音识别程序') }
@@ -363,17 +375,9 @@ export class SpeechService {
     if (this.killTimer) clearTimeout(this.killTimer)
     this.killTimer = setTimeout(() => {
       if (this.activeChild === child) {
-        try {
-          child.kill('SIGTERM')
-        } catch {
-          // Ignore
-        }
+        killChildProcessTree(child, 'SIGTERM')
         const hardKill = setTimeout(() => {
-          try {
-            if (child.exitCode === null && !child.killed) child.kill('SIGKILL')
-          } catch {
-            // Ignore
-          }
+          if (child.exitCode === null && !child.killed) killChildProcessTree(child, 'SIGKILL')
         }, 1_000)
         hardKill.unref?.()
       }
@@ -400,18 +404,10 @@ export class SpeechService {
     if (notifyStopped) {
       this.deps.onEvent({ type: 'stopped' })
     }
-    try {
-      child.kill('SIGTERM')
-      const hardKill = setTimeout(() => {
-        try {
-          if (child.exitCode === null && !child.killed) child.kill('SIGKILL')
-        } catch {
-          // Ignore
-        }
-      }, 1_000)
-      hardKill.unref?.()
-    } catch {
-      // Ignore
-    }
+    killChildProcessTree(child, 'SIGTERM')
+    const hardKill = setTimeout(() => {
+      if (child.exitCode === null && !child.killed) killChildProcessTree(child, 'SIGKILL')
+    }, 1_000)
+    hardKill.unref?.()
   }
 }

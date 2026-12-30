@@ -3,6 +3,7 @@ import type { Dispatch, SetStateAction } from 'react'
 import { ChevronDown, ChevronRight, RefreshCw } from 'lucide-react'
 import { t } from '../../../../shared/i18n'
 import { supportsCli, supportsDesktopApp } from '../../../../shared/agents'
+import { isWindowsPlatform } from '../../../../shared/platform'
 import type { AgentInteractionMode, AgentStatusInfo, ToolType } from '../../../../shared/types'
 import { TOOL_META } from '../../utils/ui-tokens'
 
@@ -33,6 +34,7 @@ export function AgentsSettingsSection({
   onSetAgentCommands,
   onSetAgentModes
 }: AgentsSettingsSectionProps) {
+  const isWindows = isWindowsPlatform()
   const detectedCount = agentStatuses.filter(a =>
     a.detected && a.customCommand === (agentCommands[a.tool]?.trim() || '')).length
 
@@ -222,6 +224,14 @@ export function AgentsSettingsSection({
                 </div>
               </div>
 
+              {isWindows && !agent.detected && (agent.tool === 'antigravity' || agent.tool === 'deepseek-harness') && (
+                <p className="px-3.5 pb-2.5 -mt-1 text-[11px] leading-relaxed text-[#646A73]">
+                  {agent.tool === 'antigravity'
+                    ? t('Windows 端需要官方 AGY Client 桌面端支持；若尚未发布或未启用 Sidecar 桥接，可先使用 AGY CLI 或其他已安装智能体。')
+                    : t('Windows 端需安装原生 dsh 可执行文件（或填写自定义 .exe / .cmd 路径）；若仅在 WSL 中使用，WSL 适配将在后续版本提供。')}
+                </p>
+              )}
+
               {isExpanded && (
                 <div className="px-4 pb-3.5 pt-2 bg-[#FAFBFD] border-t border-[#F0F1F4] space-y-2">
                   <label className="block text-[11px] font-medium text-[#646A73]">
@@ -243,7 +253,11 @@ export function AgentsSettingsSection({
                         [agent.tool]: e.target.value
                       }))
                     }
-                    placeholder={agent.defaultCommand}
+                    placeholder={
+                      isWindows
+                        ? t('留空使用默认命令，或填写完整路径（支持 .exe / .cmd / .bat，如 C:\\...\\{0}.cmd）', agent.defaultCommand)
+                        : agent.defaultCommand
+                    }
                     className="w-full h-8 px-2.5 bg-white border border-[#DEE0E3] rounded-md font-mono text-xs outline-none focus:border-[#3370FF]"
                   />
                   <p className="text-[10px] text-[#8F959E]">

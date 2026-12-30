@@ -86,6 +86,7 @@ export class AppCacheDb {
     }
     this.db = new DatabaseSync(dbPath)
     this.db.exec('PRAGMA journal_mode = WAL;')
+    this.db.exec('PRAGMA busy_timeout = 5000;')
     this.db.exec('PRAGMA foreign_keys = ON;')
     const runInTransaction: RunInTransaction = (fn) => this.runInTransaction(fn)
     this.sessionLinkRepo = new SessionLinkRepository(this.db, runInTransaction)

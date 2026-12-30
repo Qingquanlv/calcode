@@ -1,0 +1,60 @@
+name: Build Windows Installers
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: Target Windows architecture
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - x64
+          - arm64
+
+permissions:
+  contents: read
+
+jobs:
+  package-windows:
+    name: Windows Package (${{ inputs.arch || 'all' }})
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm run check:public
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run tests/windows-compat.test.ts tests/i18n.test.ts tests/public-files.test.ts
+      - name: Build Windows x64 + ARM64 NSIS & Portable
+        if: inputs.arch == 'all' || !inputs.arch
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: npm run build && npm run notices && npx electron-builder --win nsis --x64 --arm64 --publish never && npx electron-builder --win portable --x64 --publish never
+      - name: Build Windows x64 NSIS & Portable
+        if: inputs.arch == 'x64'
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: npm run build:win:x64 && npm run build:win:portable
+      - name: Build Windows ARM64 NSIS
+        if: inputs.arch == 'arm64'
+        env:
+          CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
+        run: npm run build:win:arm64
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: calcode-windows-${{ inputs.arch || 'all' }}
+          path: |
+            dist/*.exe
+            dist/*.blockmap
+            dist/latest*.yml
+          if-no-files-found: error

@@ -18,6 +18,7 @@ import {
 import { overlapsRange } from '../../../shared/calendar-events'
 import { pad2 } from '../../../shared/format'
 import { getLocale, t } from '../../../shared/i18n'
+import { isMacPlatform } from '../../../shared/platform'
 import type {
   CalendarEventAutomation,
   CalendarEventItem,
@@ -309,7 +310,8 @@ export function CalendarTimeGrid({
     e: ReactMouseEvent
   ) {
     e.stopPropagation()
-    if (e.button !== 0 || e.ctrlKey) return
+    const isMac = isMacPlatform()
+    if (e.button !== 0 || (isMac && e.ctrlKey)) return
     e.preventDefault()
     calendarRef.current?.focus({ preventScroll: true })
 
@@ -319,8 +321,9 @@ export function CalendarTimeGrid({
       return
     }
 
-    // Command + Click toggles multi-selection without dragging
-    if (e.metaKey && mode === 'move') {
+    // Command + Click (macOS) / Ctrl + Click (Windows/Linux) toggles multi-selection without dragging
+    const isAdditiveClick = isMac ? e.metaKey : (e.ctrlKey || e.metaKey)
+    if (isAdditiveClick && mode === 'move') {
       const wasSelected = selectedEventIdSet.has(ev.eventId)
       onSelectEvent(ev.eventId, true)
       onSyncChatAttachmentForEventClick(ev, true, wasSelected)
@@ -578,7 +581,7 @@ export function CalendarTimeGrid({
                           onApplyRangeSelection(ev)
                           return
                         }
-                        const additive = e.metaKey
+                        const additive = isMacPlatform() ? e.metaKey : (e.ctrlKey || e.metaKey)
                         const wasSelected = selectedEventIdSet.has(ev.eventId)
                         onSelectEvent(ev.eventId, additive)
                         if (!e.detail) {
@@ -872,7 +875,13 @@ const TimedEventCard = memo(function TimedEventCard({
       onClickCapture={hidden ? e => e.stopPropagation() : undefined}
       onMouseDown={hidden ? undefined : e => dragHandler.current('move', event, e)}
       {...(hidden ? {} : eventHandlers(event))}
-      title={`${event.title} · ${formatTimeHM(previewStartAt)}–${formatTimeHM(previewEndAt)}\n${event.isReadOnly ? t('双击打开子会话，右键查看') : t('按住 ⌥ 拖拽可复制，双击打开子会话，右键编辑')}`}
+      title={`${event.title} · ${formatTimeHM(previewStartAt)}–${formatTimeHM(previewEndAt)}\n${
+        event.isReadOnly
+          ? t('双击打开子会话，右键查看')
+          : isMacPlatform()
+            ? t('按住 ⌥ 拖拽可复制，双击打开子会话，右键编辑')
+            : t('按住 Alt 拖拽可复制，双击打开子会话，右键编辑')
+      }`}
       style={{
         contentVisibility: hidden ? 'hidden' : undefined,
         visibility: hidden ? 'hidden' : undefined,

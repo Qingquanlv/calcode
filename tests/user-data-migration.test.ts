@@ -42,9 +42,9 @@ describe('first launch user data migration', () => {
   })
 
   it('does not initialize a database for a fresh installation', async () => {
-    chmodSync(current, 0o755)
+    if (process.platform !== 'win32') chmodSync(current, 0o755)
     await migrateLegacyUserData(join(root, 'missing'), current)
-    expect(statSync(current).mode & 0o777).toBe(0o700)
+    if (process.platform !== 'win32') expect(statSync(current).mode & 0o777).toBe(0o700)
     expect(readdirSync(current)).toEqual([])
   })
 
@@ -59,7 +59,7 @@ describe('first launch user data migration', () => {
     writeFileSync(join(current, 'memory', 'USER.md'), 'current')
     await migrateLegacyUserData(legacy, current)
     expect(readdirSync(current).sort()).toEqual([key, 'SingletonLock', db, 'memory'])
-    expect(statSync(join(current, db)).mode & 0o777).toBe(0o600)
+    if (process.platform !== 'win32') expect(statSync(join(current, db)).mode & 0o777).toBe(0o600)
     expect(readFileSync(join(current, key))).toEqual(readFileSync(join(legacy, key)))
     expect(readFileSync(join(current, 'SingletonLock'), 'utf8')).toBe('in use')
     expect(readFileSync(join(current, 'memory', 'USER.md'), 'utf8')).toBe('current')

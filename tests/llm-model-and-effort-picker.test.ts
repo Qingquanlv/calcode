@@ -4,6 +4,7 @@ import { act, createElement, type ComponentType } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setLanguagePreference } from '../src/shared/i18n'
+import { isMacPlatform } from '../src/shared/platform'
 import type { AgentEffortLevel, AgentLaunchOption, LlmProviderConfig } from '../src/shared/types'
 
 declare const window: Window
@@ -172,7 +173,7 @@ describe('LlmModelPickerPopover & LlmEffortPickerPopover', () => {
     const listbox = document.querySelector('[role="listbox"]')
     expect(listbox).toBeTruthy()
     expect(listbox?.textContent).toContain('思考')
-    expect(listbox?.textContent).toContain('⌘ + ⇧ + T 切换')
+    expect(listbox?.textContent).toContain(isMacPlatform() ? '⌘ + ⇧ + T 切换' : 'Ctrl + Shift + T 切换')
     const optionTexts = [...document.querySelectorAll('[role="option"]')].map((el) => el.textContent?.trim())
     expect(optionTexts).toEqual(['默认', 'low', 'medium', 'high', 'xhigh'])
 

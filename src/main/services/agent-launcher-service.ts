@@ -23,7 +23,8 @@ import {
   type AgentProviderRegistry
 } from '../providers/agent-registry'
 import {
-  EXTENDED_PATH,
+  buildCliEnv,
+  buildSpawnInvocation,
   isDesktopAppInstalled,
   resolveExecutable,
   sendSignalToChild
@@ -135,10 +136,17 @@ function readOpenCodeModels(executablePath: string): Promise<string[]> {
     return Promise.resolve(cached.models)
   }
   return new Promise((resolve) => {
+    const invocation = buildSpawnInvocation(executablePath, ['models'])
     execFile(
-      executablePath,
-      ['models'],
-      { timeout: 3_500, maxBuffer: 1024 * 1024, env: { ...process.env, PATH: EXTENDED_PATH } },
+      invocation.command,
+      invocation.args,
+      {
+        timeout: 3_500,
+        maxBuffer: 1024 * 1024,
+        windowsHide: true,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+        env: buildCliEnv()
+      },
       (err, stdout) => {
         if (err) {
           resolve(cached?.models ?? [])
@@ -146,7 +154,7 @@ function readOpenCodeModels(executablePath: string): Promise<string[]> {
         }
         const list = (stdout ?? '')
           .toString()
-          .split('\n')
+          .split(/\r?\n/)
           .map((line) => line.trim())
           .filter((line) => Boolean(line) && !line.startsWith('ERROR') && !line.startsWith('WARN'))
           .slice(0, 40)
@@ -1111,14 +1119,13 @@ export class AgentLauncherService {
       })
     }
 
-    const child = spawn(executable, spec.args, {
+    const invocation = buildSpawnInvocation(executable, spec.args)
+    const child = spawn(invocation.command, invocation.args, {
       cwd: workingDir,
       detached: process.platform !== 'win32',
-      env: {
-        ...process.env,
-        ...extraEnv,
-        PATH: EXTENDED_PATH
-      },
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      env: buildCliEnv(extraEnv),
       stdio: ['pipe', 'pipe', 'pipe']
     })
 
@@ -1334,7 +1341,7 @@ export class AgentLauncherService {
       args: spec.args,
       stdinPayload: spec.stdinPayload,
       cwd: workingDir,
-      env: { ...process.env, ...extraEnv, PATH: EXTENDED_PATH },
+      env: buildCliEnv(extraEnv),
       eventId: input.eventId ?? null
     })
 

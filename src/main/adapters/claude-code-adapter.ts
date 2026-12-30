@@ -229,8 +229,20 @@ function inspectClaudeAssistantContent(content: unknown): {
 /**
  * Adapter for Claude Code CLI JSONL sessions stored under `~/.claude/projects/<project-dir>/<session-id>.jsonl`.
  */
+export function resolveClaudeProjectsDir(
+  baseDir?: string,
+  options?: { env?: NodeJS.ProcessEnv; home?: string }
+): string {
+  if (baseDir) return baseDir
+  const env = options?.env ?? process.env
+  if (env.CLAUDE_CONFIG_DIR?.trim()) {
+    return join(env.CLAUDE_CONFIG_DIR.trim(), 'projects')
+  }
+  return join(options?.home ?? homedir(), '.claude', 'projects')
+}
+
 export function createClaudeCodeAdapter(baseDir?: string): AgentAdapter {
-  const rootDir = baseDir ?? join(homedir(), '.claude', 'projects')
+  const rootDir = resolveClaudeProjectsDir(baseDir)
   // The fallback scan can run every 10 s. Retain only small index entries,
   // independent of the much smaller cache for full conversations.
   const metadataCache = new BoundedLruCache<string, { size: number; item: SessionIndexItem }>(500)

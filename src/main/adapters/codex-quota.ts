@@ -50,10 +50,15 @@ function observe(line: string, previous: Observation | null, now: number) {
   }
 }
 
+function defaultCodexSessionsDir(): string {
+  const codexHome = process.env.CODEX_HOME?.trim()
+  return join(codexHome || join(homedir(), '.codex'), 'sessions')
+}
+
 // Bound historical reads per rollout. Never retain message text or account metadata.
 export class CodexQuotaReader {
   private cursors = new Map<string, Cursor>()
-  constructor(private root = join(homedir(), '.codex', 'sessions')) {}
+  constructor(private root = defaultCodexSessionsDir()) {}
 
   async read(signal: AbortSignal, now: number): Promise<Observation | null> {
     let entries

@@ -9,6 +9,7 @@ import {
   type ToolType
 } from '../../shared/agents'
 import { t } from '../../shared/i18n'
+import type { RuntimePlatform } from '../../shared/platform'
 import { buildSessionCommand, stripControlChars } from '../../shared/session-command'
 import type { AgentEffortLevel, OpenNativeAppRequest } from '../../shared/types'
 import { createAgyAdapter, createAntigravityAdapter } from '../adapters/antigravity-adapter'
@@ -203,10 +204,14 @@ function cleanEffectiveModel(model?: string): string {
   return trimmed && trimmed !== AGENT_DEFAULT_MODEL_ID ? trimmed : ''
 }
 
-function buildTerminalLaunchPlan(req: OpenNativeAppRequest, customCommand?: string): AgentLaunchPlan {
+function buildTerminalLaunchPlan(
+  req: OpenNativeAppRequest,
+  customCommand?: string,
+  platformOverride?: RuntimePlatform
+): AgentLaunchPlan {
   return {
     kind: req.mode === 'iterm' ? 'iterm' : 'terminal',
-    command: buildSessionCommand(req.tool, req.sessionId, req.cwd, customCommand),
+    command: buildSessionCommand(req.tool, req.sessionId, req.cwd, customCommand, platformOverride),
     copyTitle: false
   }
 }
@@ -332,9 +337,9 @@ const CODEX_PROVIDER: AgentProvider = {
     }
     return ''
   },
-  buildNativeLaunchPlan: (req, customCommand) => {
+  buildNativeLaunchPlan: (req, customCommand, platformOverride) => {
     if (req.mode === 'terminal' || req.mode === 'iterm') {
-      return buildTerminalLaunchPlan(req, customCommand)
+      return buildTerminalLaunchPlan(req, customCommand, platformOverride)
     }
     const id = encodeURIComponent(stripControlChars(req.sessionId))
     return { kind: 'url', url: 'codex://threads/' + id, fallbackApp: TOOL_LABELS.codex, copyTitle: false }
@@ -564,7 +569,8 @@ const AGY_PROVIDER: AgentProvider = {
     }
     return ''
   },
-  buildNativeLaunchPlan: (req, customCommand) => buildTerminalLaunchPlan(req, customCommand)
+  buildNativeLaunchPlan: (req, customCommand, platformOverride) =>
+    buildTerminalLaunchPlan(req, customCommand, platformOverride)
 }
 
 const OPENCODE_PROVIDER: AgentProvider = {
@@ -642,9 +648,9 @@ const OPENCODE_PROVIDER: AgentProvider = {
     }
     return ''
   },
-  buildNativeLaunchPlan: (req, customCommand) => {
+  buildNativeLaunchPlan: (req, customCommand, platformOverride) => {
     if (req.mode === 'terminal' || req.mode === 'iterm') {
-      return buildTerminalLaunchPlan(req, customCommand)
+      return buildTerminalLaunchPlan(req, customCommand, platformOverride)
     }
     const appName = TOOL_LABELS.opencode
     return {
@@ -860,9 +866,9 @@ const CLAUDE_CODE_PROVIDER: AgentProvider = {
     if (obj.type === 'assistant') return extractClaudeAssistantMessageText(obj)
     return ''
   },
-  buildNativeLaunchPlan: (req, customCommand) => {
+  buildNativeLaunchPlan: (req, customCommand, platformOverride) => {
     if (req.mode === 'terminal' || req.mode === 'iterm') {
-      return buildTerminalLaunchPlan(req, customCommand)
+      return buildTerminalLaunchPlan(req, customCommand, platformOverride)
     }
     const id = encodeURIComponent(stripControlChars(req.sessionId))
     return {
@@ -943,9 +949,9 @@ const DEEPSEEK_HARNESS_PROVIDER: AgentProvider = {
     }
     return ''
   },
-  buildNativeLaunchPlan: (req, customCommand) => {
+  buildNativeLaunchPlan: (req, customCommand, platformOverride) => {
     if (req.mode === 'terminal' || req.mode === 'iterm') {
-      return buildTerminalLaunchPlan(req, customCommand)
+      return buildTerminalLaunchPlan(req, customCommand, platformOverride)
     }
     const appName = TOOL_LABELS['deepseek-harness']
     return {

@@ -211,6 +211,7 @@ export interface AppSettings {
   includedCalendars: string[]
   defaultWriteCalendar?: string
   notifyOnReplyComplete?: boolean
+  closeToTrayOnClose?: boolean
   /** Daily auto-dispatch budget limit in USD. `null` disables the global daily cap; defaults to 15. */
   dailyDispatchBudgetUsd?: number | null
   enabledAgents?: Record<ToolType, boolean>

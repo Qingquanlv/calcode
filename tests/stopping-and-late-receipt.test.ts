@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { writeFakeNodeCli } from './helpers/fake-cli'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import type { AgentAdapter } from '../src/main/adapters/types'
 import {
@@ -48,7 +49,7 @@ function createTempRepo(): string {
   return repoDir
 }
 
-async function waitForCondition(predicate: () => boolean, timeoutMs = 4_000): Promise<void> {
+async function waitForCondition(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!predicate()) {
     if (Date.now() >= deadline) {
@@ -62,7 +63,7 @@ afterEach(() => {
   setLanguagePreference('system')
   vi.restoreAllMocks()
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -411,18 +412,19 @@ describe('Issue #43: stop starting subtask, late session receipt auto-stop, and 
     const wtRoot = makeTempDir('calcode-issue43-proc-wt-')
     const binDir = makeTempDir('calcode-issue43-bin-')
     const markerFile = join(binDir, 'started.txt')
-    const fakeCli = join(binDir, 'fake-codex')
 
     // Simulated CLI: writes marker immediately, delays emitting session ID, then keeps Turn 1 running.
-    writeFileSync(
-      fakeCli,
-      `#!/bin/sh
-echo "started" > "${markerFile}"
-sleep 5
-echo '{"type":"thread.started","thread_id":"should-never-bind"}'
-sleep 30
-`,
-      { mode: 0o700 }
+    const fakeCli = writeFakeNodeCli(
+      binDir,
+      'fake-codex',
+      [
+        'const fs = require("node:fs");',
+        `fs.writeFileSync(${JSON.stringify(markerFile)}, "started\\n");`,
+        'setTimeout(() => {',
+        '  process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "should-never-bind" }) + "\\n");',
+        '}, 5000);',
+        'setTimeout(() => {}, 30000);'
+      ].join('\n')
     )
 
     const settingsStore = new SettingsStore(db)
@@ -457,6 +459,7 @@ sleep 30
       ghExecFn: vi.fn(async () => ({ ok: false, stdout: '', stderr: 'no gh' }))
     })
 
+    let tickPromise: Promise<void> | undefined
     try {
       const created = workTaskService.createScheduledTask({
         title: 'Real Subprocess Stop Test',
@@ -470,7 +473,7 @@ sleep 30
         endAt: baseNow + 30 * 60_000
       })
 
-      const tickPromise = scheduler.tick()
+      tickPromise = scheduler.tick()
       await waitForCondition(() => existsSync(markerFile))
 
       const stopRes = await workTaskService.stopSubtask(created.event.eventId, 'manual_stop')
@@ -495,6 +498,7 @@ sleep 30
       launcher.stopAll()
       scheduler.stop()
       githubService.stop()
+      await tickPromise?.catch(() => {})
       db.close()
     }
   })
@@ -505,19 +509,19 @@ sleep 30
     const wtRoot = makeTempDir('calcode-issue43-trap-wt-')
     const binDir = makeTempDir('calcode-issue43-trap-bin-')
     const markerFile = join(binDir, 'trap-started.txt')
-    const fakeCli = join(binDir, 'fake-codex-trap')
 
     // Simulated CLI traps SIGTERM, emits a late thread.started receipt, then exits.
-    writeFileSync(
-      fakeCli,
-      `#!/bin/sh
-trap 'echo '\''{"type":"thread.started","thread_id":"late-trapped-sess"}'\''; exit 0' TERM
-echo "started" > "${markerFile}"
-while true; do
-  sleep 0.1
-done
-`,
-      { mode: 0o700 }
+    const fakeCli = writeFakeNodeCli(
+      binDir,
+      'fake-codex-trap',
+      [
+        'const fs = require("node:fs");',
+        'process.on("SIGTERM", () => {',
+        '  process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "late-trapped-sess" }) + "\\n", () => process.exit(0));',
+        '});',
+        `fs.writeFileSync(${JSON.stringify(markerFile)}, "started\\n");`,
+        'setInterval(() => {}, 100);'
+      ].join('\n')
     )
 
     const settingsStore = new SettingsStore(db)
@@ -554,6 +558,7 @@ done
       ghExecFn: vi.fn(async () => ({ ok: false, stdout: '', stderr: 'no gh' }))
     })
 
+    let tickPromise: Promise<void> | undefined
     try {
       const created = workTaskService.createScheduledTask({
         title: 'Trapped SIGTERM Late Receipt',
@@ -567,7 +572,7 @@ done
         endAt: baseNow + 30 * 60_000
       })
 
-      const tickPromise = scheduler.tick()
+      tickPromise = scheduler.tick()
       await waitForCondition(() => existsSync(markerFile))
 
       const stopRes = await workTaskService.stopSubtask(created.event.eventId, 'manual_stop')
@@ -588,6 +593,7 @@ done
       launcher.stopAll()
       scheduler.stop()
       githubService.stop()
+      await tickPromise?.catch(() => {})
       db.close()
     }
   })
@@ -709,13 +715,10 @@ done
     const repoDir = createTempRepo()
     const wtRoot = makeTempDir('calcode-bug1-wt-')
     const binDir = makeTempDir('calcode-bug1-bin-')
-    const fakeCli = join(binDir, 'fake-codex-ok')
-    writeFileSync(
-      fakeCli,
-      `#!/bin/sh
-echo '{"type":"thread.started","thread_id":"retry-ok-sess"}'
-`,
-      { mode: 0o700 }
+    const fakeCli = writeFakeNodeCli(
+      binDir,
+      'fake-codex-ok',
+      'console.log(JSON.stringify({ type: "thread.started", thread_id: "retry-ok-sess" }));'
     )
 
     const settingsStore = new SettingsStore(db)

@@ -1,5 +1,6 @@
 import type { MouseEvent, ReactNode, RefObject } from 'react'
 import { getLocale, t } from '../../../shared/i18n'
+import { isMacPlatform } from '../../../shared/platform'
 import { overlapsRange } from '../../../shared/calendar-events'
 import type { CalendarEventItem } from '../../../shared/types'
 import {
@@ -205,7 +206,7 @@ export function CalendarMonthGrid({
                             onApplyRangeSelection(ev)
                             return
                           }
-                          const additive = e.metaKey
+                          const additive = isMacPlatform() ? e.metaKey : (e.ctrlKey || e.metaKey)
                           const wasSelected = selectedEventIdSet.has(ev.eventId)
                           onSelectEvent(ev.eventId, additive)
                           if (!e.detail) {

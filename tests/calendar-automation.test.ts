@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { writeFakeNodeCli } from './helpers/fake-cli'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { SettingsStore } from '../src/main/services/settings-store'
 import {
@@ -187,7 +188,7 @@ describe('Project Git service & centralized Worktree creation', () => {
     await expect(createGitWorktree({
       ...input, previous: { ...previous, worktreePath: join(other, 'demo', 'fix') }
     })).rejects.toThrow()
-    symlinkSync(other, join(worktreesRoot, 'demo'), 'dir')
+    symlinkSync(other, join(worktreesRoot, 'demo'), process.platform === 'win32' ? 'junction' : 'dir')
     await expect(createGitWorktree({ ...input, previous })).rejects.toThrow()
     expect(existsSync(join(other, 'fix'))).toBe(false)
     execFileSync('git', ['branch', previous.branchName], { cwd: repoPath })
@@ -294,8 +295,11 @@ describe('Project Git service & centralized Worktree creation', () => {
 describe('Agent launcher command specs & JSON session ID parsing', () => {
   it('does not claim a Claude session from a local UUID on failure or a silent exit', async () => {
     const dir = makeTempDir('calcode-claude-')
-    const stub = join(dir, 'fake claude')
-    writeFileSync(stub, '#!/bin/sh\nsleep 0.5\necho "login failed" >&2\nexit 1\n', { mode: 0o700 })
+    const stub = writeFakeNodeCli(
+      dir,
+      'fake claude',
+      'setTimeout(() => { process.stderr.write("login failed\\n", () => process.exit(1)); }, 500);'
+    )
     const cache = new AppCacheDb(':memory:')
     const settingsStore = new SettingsStore(cache)
     settingsStore.saveSettings({ agentCommands: { 'claude-code': stub } })
@@ -306,30 +310,34 @@ describe('Agent launcher command specs & JSON session ID parsing', () => {
         .catch((err) => err)
       expect(firstErr).toBeInstanceOf(UncertainAgentLaunchError)
       expect(firstErr.message).toContain('login failed')
-      writeFileSync(stub, `#!/bin/sh
-echo '{"type":"result","is_error":true,"session_id":"draft"}'
-`)
+      writeFakeNodeCli(
+        dir,
+        'fake claude',
+        'console.log(JSON.stringify({ type: "result", is_error: true, session_id: "draft" }));'
+      )
       await expect(launcher.launchSession({ tool: 'claude-code', title: 'test', prompt: 'test' }))
         .rejects.toBeInstanceOf(UncertainAgentLaunchError)
-      writeFileSync(stub, `#!/bin/sh
-echo '{"type":"system","session_id":"other"}'
-printf '{"type":"system","session_id":"%s"}' "$3"
-`)
+      writeFakeNodeCli(
+        dir,
+        'fake claude',
+        [
+          'console.log(JSON.stringify({ type: "system", session_id: "other" }));',
+          'process.stdout.write(JSON.stringify({ type: "system", session_id: process.argv[4] }));'
+        ].join('\n')
+      )
       const result = await launcher.launchSession({ tool: 'claude-code', title: 'test', prompt: 'test' })
       expect(result.sessionId).toMatch(/^[a-f0-9-]{36}$/)
-      writeFileSync(stub, '#!/bin/sh\nexit 0\n')
+      writeFakeNodeCli(dir, 'fake claude', 'process.exit(0);')
       await expect(launcher.launchSession({ tool: 'claude-code', title: 'test', prompt: 'test' }))
         .rejects.toBeInstanceOf(UncertainAgentLaunchError)
 
       // AGY NDJSON error envelope is surfaced in launch errors when CLI exits before init
-      const agyStub = join(dir, 'fake-agy')
-      writeFileSync(
-        agyStub,
-        `#!/bin/sh
-echo '{"event":"result","result":{"conversation_id":"","status":"ERROR","error":"invalid model selection: conflicts with --effort=medium"}}'
-exit 1
-`,
-        { mode: 0o700 }
+      const agyStub = writeFakeNodeCli(
+        dir,
+        'fake-agy',
+        [
+          'process.stdout.write(JSON.stringify({ event: "result", result: { conversation_id: "", status: "ERROR", error: "invalid model selection: conflicts with --effort=medium" } }) + "\\n", () => process.exit(1));'
+        ].join('\n')
       )
       settingsStore.saveSettings({ agentCommands: { agy: agyStub } })
       const agyErr = await launcher
@@ -351,9 +359,12 @@ exit 1
 
   it('builds the picker without running version checks or disabled commands', async () => {
     const dir = makeTempDir('calcode-options-')
-    const binary = join(dir, 'fake CLI')
     const marker = join(dir, 'called')
-    writeFileSync(binary, `#!/bin/sh\necho "$@" >> "${marker}"\n`, { mode: 0o700 })
+    const binary = writeFakeNodeCli(
+      dir,
+      'fake CLI',
+      `require("node:fs").appendFileSync(${JSON.stringify(marker)}, process.argv.slice(2).join(" ") + "\\n");`
+    )
     const cache = new AppCacheDb(':memory:')
     const settings = new SettingsStore(cache)
     const enabledAgents = settings.getSettings().enabledAgents!
@@ -361,6 +372,7 @@ exit 1
     settings.saveSettings({ enabledAgents: { ...enabledAgents, opencode: false }, agentCommands })
     try {
       vi.stubEnv('HOME', dir)
+      if (process.platform === 'win32') vi.stubEnv('USERPROFILE', dir)
       expect(homedir()).toBe(dir)
       mkdirSync(join(dir, '.codex'))
       writeFileSync(join(dir, '.codex', 'config.toml'), 'model = "fixture-codex"')
@@ -400,13 +412,16 @@ exit 1
 
   it('rejects a missing working directory and tracks completion after a CLI returns its ID', async () => {
     const dir = makeTempDir('calcode-cli-')
-    const stub = join(dir, 'fake-agent')
-    writeFileSync(stub, `#!/bin/sh
-echo '{"type":"item.started","thread_id":"child"}'
-echo '{"session_id":"not-the-thread"}'
-echo '{"thread_id":"untyped"}'
-echo '{"type":"thread.started","thread_id":"test-session"}'
-`, { mode: 0o700 })
+    const stub = writeFakeNodeCli(
+      dir,
+      'fake-agent',
+      [
+        'console.log(JSON.stringify({ type: "item.started", thread_id: "child" }));',
+        'console.log(JSON.stringify({ session_id: "not-the-thread" }));',
+        'console.log(JSON.stringify({ thread_id: "untyped" }));',
+        'console.log(JSON.stringify({ type: "thread.started", thread_id: "test-session" }));'
+      ].join('\n')
+    )
     const cache = new AppCacheDb(':memory:')
     const settingsStore = new SettingsStore(cache)
     settingsStore.saveSettings({ agentCommands: { codex: stub } })
