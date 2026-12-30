@@ -83,6 +83,10 @@ export const registerBoardAndSettingsIpc: IpcRegistrar = ({ deps, handle }) => {
   handle('saveSettings', async patch => {
     const saved = await orchestrator.saveSettings(patch)
     if (patch.enabledAgents !== undefined) triageQueueService?.notifyBoardUpdated()
+    if (patch.dailyDispatchBudgetUsd !== undefined) {
+      calendarSessionScheduler?.requestTick?.()
+      deps.onAutomationMutated?.()
+    }
     return saved
   })
   handle('saveLlmProvider', input => settingsStore.saveLlmProvider(input))

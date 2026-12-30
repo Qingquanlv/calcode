@@ -211,6 +211,8 @@ export interface AppSettings {
   includedCalendars: string[]
   defaultWriteCalendar?: string
   notifyOnReplyComplete?: boolean
+  /** Daily auto-dispatch budget limit in USD. `null` disables the global daily cap; defaults to 15. */
+  dailyDispatchBudgetUsd?: number | null
   enabledAgents?: Record<ToolType, boolean>
   agentCommands?: Partial<Record<ToolType, string>>
   /** Per-agent interaction mode matching Orca's 聊天 / CLI toggle. Defaults to 'chat'. */

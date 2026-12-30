@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { CalendarSessionScheduler } from '../src/main/services/calendar-session-scheduler'
-import { createDispatchBudgetReader, evaluateTagAndDailyBudget } from '../src/main/services/tag-budget-guard'
+import { SettingsStore } from '../src/main/services/settings-store'
+import { createDispatchBudgetReader, DEFAULT_DAILY_BUDGET_USD, evaluateTagAndDailyBudget } from '../src/main/services/tag-budget-guard'
 import { proposePlanRevision } from '../src/main/services/tag-plan'
 import {
   probeApprovalCapability,
@@ -224,5 +225,85 @@ describe('Tasks 8-9: Tag/daily budget guard, controlled replan & executor single
     const tagAuto = db.getCalendarAutomation(tagEvent.eventId)!
     expect(tagAuto.status).toBe('queued')
     expect(tagAuto.lastError).toContain('$6.00')
+  })
+
+  it('persists configurable dailyDispatchBudgetUsd (default, custom, and unlimited) and honors it in dispatch budget reader', async () => {
+    const store = new SettingsStore(db)
+    expect(store.getSettings().dailyDispatchBudgetUsd).toBe(DEFAULT_DAILY_BUDGET_USD)
+
+    const today = new Date(NOW).setHours(0, 0, 0, 0)
+    const ev = db.createLocalCalendarEvent({ title: '高消耗任务', startAt: at(-10), endAt: NOW })
+    db.upsertCalendarAutomation(ev.eventId, {
+      tagId: null,
+      agentTool: 'codex',
+      autoCreateSession: true,
+      createWorktree: false,
+      projectId: null
+    })
+    db.updateCalendarAutomationRuntime(ev.eventId, {
+      status: 'created',
+      runState: 'completed',
+      createdSessionId: 'expensive-sess',
+      closedAt: NOW
+    })
+
+    const read = createDispatchBudgetReader(
+      db,
+      async () => ({
+        tool: 'codex',
+        sessionId: 'expensive-sess',
+        title: '高消耗任务',
+        status: 'answered',
+        startedAt: today,
+        endedAt: NOW,
+        lastMessageTs: NOW,
+        turns: [],
+        tokenSamples: [{ timestamp: today + 1000, costUsd: 103.57, inputTokens: 100, cachedTokens: 0, outputTokens: 0 }]
+      }),
+      () => store.getDailyDispatchBudgetUsd()
+    )
+
+    // Default ($15): blocks dispatch at $103.57
+    const defaultSpend = await read(null, NOW)
+    expect(defaultSpend.dailyBudgetUsd).toBe(15)
+    expect(
+      evaluateTagAndDailyBudget({
+        cache: db,
+        tagId: null,
+        tagSpentUsd: 0,
+        dailySpentUsd: defaultSpend.dailySpentUsd,
+        dailyBudgetUsd: defaultSpend.dailyBudgetUsd
+      })
+    ).toMatchObject({ level: 'exceeded_100', shouldBlockDispatch: true, blockedBy: 'daily' })
+
+    // Raised to $200: unblocks dispatch
+    const raised = store.saveSettings({ dailyDispatchBudgetUsd: 200 })
+    expect(raised.dailyDispatchBudgetUsd).toBe(200)
+    const raisedSpend = await read(null, NOW)
+    expect(raisedSpend.dailyBudgetUsd).toBe(200)
+    expect(
+      evaluateTagAndDailyBudget({
+        cache: db,
+        tagId: null,
+        tagSpentUsd: 0,
+        dailySpentUsd: raisedSpend.dailySpentUsd,
+        dailyBudgetUsd: raisedSpend.dailyBudgetUsd
+      })
+    ).toMatchObject({ level: 'ok', shouldBlockDispatch: false })
+
+    // Set to unlimited (null): unblocks dispatch at any spend
+    const unlimited = store.saveSettings({ dailyDispatchBudgetUsd: null })
+    expect(unlimited.dailyDispatchBudgetUsd).toBeNull()
+    const unlimitedSpend = await read(null, NOW)
+    expect(unlimitedSpend.dailyBudgetUsd).toBeNull()
+    expect(
+      evaluateTagAndDailyBudget({
+        cache: db,
+        tagId: null,
+        tagSpentUsd: 0,
+        dailySpentUsd: unlimitedSpend.dailySpentUsd,
+        dailyBudgetUsd: unlimitedSpend.dailyBudgetUsd
+      })
+    ).toMatchObject({ level: 'ok', shouldBlockDispatch: false })
   })
 })

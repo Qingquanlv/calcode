@@ -21,6 +21,7 @@ import type {
 } from '../../shared/types'
 import type { ConnectionResult, ModelProbe, OnboardingAction } from '../../shared/onboarding'
 import { buildOpenAiHeaders, callChatCompletion, extractChoiceText, fetchModelJson } from './openai-client'
+import { DEFAULT_DAILY_BUDGET_USD } from './tag-budget-guard'
 
 export interface SafeStorageAdapter {
   isEncryptionAvailable(): boolean
@@ -39,6 +40,8 @@ const KEY_INCLUDED_CALENDARS = 'settings_included_calendars'
 const KEY_DEFAULT_WRITE_CALENDAR = 'settings_default_write_calendar'
 const KEY_API_KEY_ENCRYPTED = 'api_key_encrypted'
 const KEY_NOTIFY_ON_REPLY = 'settings_notify_on_reply'
+const KEY_DAILY_DISPATCH_BUDGET_USD = 'settings_daily_dispatch_budget_usd'
+const DAILY_DISPATCH_BUDGET_BOUNDS = { min: 1, max: 100_000 }
 const KEY_ENABLED_AGENTS = 'settings_enabled_agents'
 const KEY_ONBOARDING = 'onboarding_v2'
 const KEY_AGENT_COMMANDS = 'settings_agent_commands'
@@ -694,6 +697,18 @@ export class SettingsStore {
     return this.cache.getSetting(KEY_DEFAULT_WRITE_CALENDAR) ?? ''
   }
 
+  getDailyDispatchBudgetUsd(): number | null {
+    const raw = this.cache.getSetting(KEY_DAILY_DISPATCH_BUDGET_USD)
+    if (raw === null) return DEFAULT_DAILY_BUDGET_USD
+    const trimmed = raw.trim().toLowerCase()
+    if (!trimmed || trimmed === 'unlimited' || trimmed === 'null') return null
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed) || parsed < DAILY_DISPATCH_BUDGET_BOUNDS.min) {
+      return DEFAULT_DAILY_BUDGET_USD
+    }
+    return Number(Math.min(DAILY_DISPATCH_BUDGET_BOUNDS.max, parsed).toFixed(2))
+  }
+
   /** Returns public application settings without exposing the raw API key. */
   getSettings(): AppSettings {
     const llmProviders = this.getLlmProviders()
@@ -740,6 +755,7 @@ export class SettingsStore {
       includedCalendars,
       defaultWriteCalendar: this.getDefaultWriteCalendar(),
       notifyOnReplyComplete: this.replyNotificationsEnabled(),
+      dailyDispatchBudgetUsd: this.getDailyDispatchBudgetUsd(),
       ...agentSettings,
       llmProviders,
       activeLlmProviderId: activeLlmProviderId || undefined,
@@ -805,6 +821,23 @@ export class SettingsStore {
 
     if (patch.notifyOnReplyComplete !== undefined) {
       this.cache.setSetting(KEY_NOTIFY_ON_REPLY, patch.notifyOnReplyComplete ? 'true' : 'false')
+    }
+
+    if (patch.dailyDispatchBudgetUsd !== undefined) {
+      if (patch.dailyDispatchBudgetUsd === null) {
+        this.cache.setSetting(KEY_DAILY_DISPATCH_BUDGET_USD, 'unlimited')
+      } else if (
+        typeof patch.dailyDispatchBudgetUsd === 'number' &&
+        Number.isFinite(patch.dailyDispatchBudgetUsd)
+      ) {
+        const clamped = Number(
+          Math.max(
+            DAILY_DISPATCH_BUDGET_BOUNDS.min,
+            Math.min(DAILY_DISPATCH_BUDGET_BOUNDS.max, patch.dailyDispatchBudgetUsd)
+          ).toFixed(2)
+        )
+        this.cache.setSetting(KEY_DAILY_DISPATCH_BUDGET_USD, String(clamped))
+      }
     }
 
     if (patch.enabledAgents !== undefined) {
