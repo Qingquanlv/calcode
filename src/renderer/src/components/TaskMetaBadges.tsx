@@ -3,6 +3,7 @@ import {
   CircleCheck,
   CircleMinus,
   CircleQuestionMark,
+  ClipboardCheck,
   Clock3,
   FileX,
   LoaderCircle,
@@ -144,10 +145,11 @@ export function TaskMetaBadges({
   )
 }
 
-const STATUS_ICONS: Record<SessionStatus | 'unavailable', LucideIcon> = {
+const STATUS_ICONS: Record<SessionStatus | 'unavailable' | 'ready_review', LucideIcon> = {
   answering: LoaderCircle,
   questioning: CircleQuestionMark,
   answered: Clock3,
+  ready_review: ClipboardCheck,
   completed: CircleCheck,
   cancelled: CircleMinus,
   error: CircleAlert,
@@ -155,10 +157,19 @@ const STATUS_ICONS: Record<SessionStatus | 'unavailable', LucideIcon> = {
   unavailable: FileX
 }
 
+const READY_REVIEW_STYLE = {
+  bg: '#ECFDF5',
+  text: '#047857',
+  border: '#6EE7B7',
+  dashed: false
+}
+
 export interface TaskStatusBadgeProps {
   status: SessionStatus
   /** True when a previously bound session is no longer readable on disk. */
   unavailable?: boolean
+  /** True when the row has an active triage item awaiting human review. */
+  readyReview?: boolean
   size?: 'xs' | 'sm'
   className?: string
 }
@@ -166,17 +177,22 @@ export interface TaskStatusBadgeProps {
 export function TaskStatusBadge({
   status,
   unavailable = false,
+  readyReview = false,
   size = 'xs',
   className = ''
 }: TaskStatusBadgeProps) {
-  const displayStatus = unavailable ? 'unavailable' : status
+  const displayStatus = unavailable ? 'unavailable' : readyReview ? 'ready_review' : status
   const Icon = STATUS_ICONS[displayStatus]
   const showError = displayStatus === 'error'
-  const meta = STATUS_META[unavailable ? 'unlinked' : status]
-  const label = unavailable ? t(UNAVAILABLE_SESSION_LABEL) : meta.label
+  const isReadyReview = displayStatus === 'ready_review'
+  const statusMeta = STATUS_META[unavailable ? 'unlinked' : status]
+  const meta = isReadyReview ? READY_REVIEW_STYLE : statusMeta
+  const label = unavailable ? t(UNAVAILABLE_SESSION_LABEL) : isReadyReview ? t('待验收') : statusMeta.label
   const description = unavailable
     ? t('已绑定的会话暂时无法读取，可重新绑定或刷新')
-    : meta.description
+    : isReadyReview
+      ? STATUS_META.answered.description
+      : statusMeta.description
   const sizeClass = size === 'sm' ? 'gap-1 px-1.5 text-[11.5px]' : 'gap-0.5 px-1 text-[10.5px]'
 
   return (

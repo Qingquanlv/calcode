@@ -6,6 +6,7 @@ import type {
   AgentLauncherTool,
   AgentLaunchOption,
   CalendarLaunchMode,
+  ExecutionSkillSummary,
   ProjectRecord,
   TagRecord,
   TaskPriority
@@ -40,6 +41,8 @@ export function MobileQuickCreateSheet({
   const [priority, setPriority] = useState<TaskPriority>('P1')
   const [agentTool, setAgentTool] = useState<AgentLauncherTool | ''>('')
   const [agentModel, setAgentModel] = useState('')
+  const [executionSkill, setExecutionSkill] = useState<string>('')
+  const [availableSkills, setAvailableSkills] = useState<ExecutionSkillSummary[]>([])
   const [launchMode, setLaunchMode] = useState<CalendarLaunchMode | 'backlog'>('immediate')
   const [startAtStr, setStartAtStr] = useState(() => toLocalInput(Date.now() + 5 * 60_000))
   const [durationMin, setDurationMin] = useState(60)
@@ -68,6 +71,7 @@ export function MobileQuickCreateSheet({
       setStartAtStr(toLocalInput(Date.now() + 5 * 60_000))
     }
     setDurationMin(60)
+    setExecutionSkill('')
     const defaultAgent = agentOptions.find((a) => a.enabled && a.detected) ?? agentOptions[0]
     if (defaultAgent) {
       setAgentTool(defaultAgent.tool)
@@ -108,7 +112,34 @@ export function MobileQuickCreateSheet({
     }
   }, [isOpen, onToast])
 
+  useEffect(() => {
+    if (!isOpen) return
+    const listSkills = window.api?.listExecutionSkills
+    if (!listSkills) {
+      setAvailableSkills([])
+      return
+    }
+    let active = true
+    void listSkills(projectId || null)
+      .then((items) => {
+        if (active) setAvailableSkills(items)
+      })
+      .catch(() => {
+        if (active) setAvailableSkills([])
+      })
+    return () => {
+      active = false
+    }
+  }, [isOpen, projectId])
+
   const selectedAgent = agentOptions.find((a) => a.tool === agentTool) ?? null
+  const selectedProject = projects.find((p) => p.id === projectId) ?? null
+  const nativeSkills = agentTool
+    ? availableSkills.filter((skill) => skill.nativeTools.includes(agentTool))
+    : availableSkills
+  const fallbackSkills = agentTool
+    ? availableSkills.filter((skill) => !skill.nativeTools.includes(agentTool))
+    : []
 
   const handleToggleVoice = async () => {
     if (recording) {
@@ -172,6 +203,11 @@ export function MobileQuickCreateSheet({
         priority,
         agentTool: agentTool || null,
         agentModel: agentModel || null,
+        ...(executionSkill === '__none__'
+          ? { executionSkill: null }
+          : executionSkill
+            ? { executionSkill }
+            : {}),
         autoCreateSession: Boolean(agentTool),
         createWorktree: Boolean(project && createWorktree),
         launchMode,
@@ -363,6 +399,9 @@ export function MobileQuickCreateSheet({
                   {[
                     priority,
                     tags.find((tag) => tag.id === tagId)?.name,
+                    executionSkill === '__none__'
+                      ? null
+                      : executionSkill || selectedProject?.executionSkill,
                     projectId && createWorktree && 'Git Worktree'
                   ]
                     .filter(Boolean)
@@ -391,6 +430,37 @@ export function MobileQuickCreateSheet({
                   </select>
                 </label>
               </div>
+              <label className="form-field">
+                {t('执行技能')}
+                <select value={executionSkill} onChange={(e) => setExecutionSkill(e.target.value)}>
+                  <option value="">
+                    {selectedProject?.executionSkill?.trim()
+                      ? t('跟随项目默认（{0}）', selectedProject.executionSkill.trim())
+                      : t('不使用技能（标准直跑）')}
+                  </option>
+                  {selectedProject?.executionSkill?.trim() && (
+                    <option value="__none__">{t('不使用技能（标准直跑）')}</option>
+                  )}
+                  {nativeSkills.length > 0 && (
+                    <optgroup label={t('可用技能')}>
+                      {nativeSkills.map((skill) => (
+                        <option key={skill.id} value={skill.id}>
+                          {skill.id}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {fallbackSkills.length > 0 && (
+                    <optgroup label={t('其他引擎技能（将降级读取 SKILL.md）')}>
+                      {fallbackSkills.map((skill) => (
+                        <option key={skill.id} value={skill.id}>
+                          {skill.id}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+              </label>
               {projectId && (
                 <label className="flex items-center gap-2 text-sm min-h-11">
                   <input

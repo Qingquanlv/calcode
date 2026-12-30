@@ -293,6 +293,7 @@ export function createDeterministicTriggerDispatcher(
         launchMode: 'immediate',
         bindingId: binding.id,
         preRunPrompt: binding.preRunPrompt ?? null,
+        executionSkill: binding.executionSkill ?? project?.executionSkill ?? null,
         deliveryMode,
         durationMin,
         startAt: nowMs,

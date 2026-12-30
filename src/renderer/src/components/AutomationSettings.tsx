@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import type {
   AgentLaunchOption,
+  ExecutionSkillSummary,
   GithubAuthStatus,
   GithubAutomationConfig,
   GithubAutomationSnapshot,
@@ -17,6 +18,7 @@ import type {
   RepositoryProvider
 } from '../../../shared/types'
 import { AgentLauncherPicker } from './AgentLauncherPicker'
+import { ExecutionSkillPicker } from './ExecutionSkillPicker'
 import { gitlabLoginCommand, normalizeGitlabHost, providerName, repositoryLabel } from '../../../shared/github'
 import { automationConnections, bindingDraft, bindingInput, changeBindingSource, type BindingDraft } from '../utils/automation-binding'
 import { deliveryModeLabel, deliveryModeRequiresWorktree } from '../utils/project-workflow'
@@ -353,6 +355,8 @@ export function BindingEditor({
   }, [binding?.id, binding?.enabled, binding?.trustMode])
   const [projects, setProjects] = useState<ProjectRecord[]>(initialProjects)
   const [agentOptions, setAgentOptions] = useState<AgentLaunchOption[]>([])
+  const [skills, setSkills] = useState<ExecutionSkillSummary[]>([])
+  const [loadingSkills, setLoadingSkills] = useState(false)
   const [repos, setRepos] = useState<GithubRepoSummary[]>([])
   const [loadingRepos, setLoadingRepos] = useState(false)
   const savingBinding = pendingActions.has('save-binding')
@@ -381,6 +385,34 @@ export function BindingEditor({
       active = false
     }
   }, [settingsRevision, onToast])
+
+  useEffect(() => {
+    const listSkills = window.api?.listExecutionSkills
+    if (!listSkills) {
+      setSkills([])
+      setLoadingSkills(false)
+      return
+    }
+    let active = true
+    setLoadingSkills(true)
+    void listSkills(editingBinding.projectId ?? null)
+      .then((items) => {
+        if (active) setSkills(items)
+      })
+      .catch(() => {
+        if (active) setSkills([])
+      })
+      .finally(() => {
+        if (active) setLoadingSkills(false)
+      })
+    return () => {
+      active = false
+    }
+  }, [editingBinding.projectId])
+
+  const selectedBindingProject = editingBinding.projectId
+    ? projects.find((p) => p.id === editingBinding.projectId) ?? null
+    : null
 
   const { provider, host } = editingBinding
   const worktreeLockedByDelivery = deliveryModeRequiresWorktree(editingBinding.deliveryMode)
@@ -889,8 +921,26 @@ export function BindingEditor({
         </div>
       </div>
 
-      {/* Listener-scoped Pre-run Prompt & Post-run Action */}
+      {/* Listener-scoped Execution Skill, Pre-run Prompt & Post-run Action */}
       <div className="p-3 rounded-lg bg-white border border-[#E5E7EB] space-y-3">
+        <div className="space-y-1">
+          <span className="block font-medium text-[#4E5969]">{t('执行技能（可选）')}</span>
+          <ExecutionSkillPicker
+            value={editingBinding.executionSkill}
+            onChange={(next) => setEditingBinding({ ...editingBinding, executionSkill: next })}
+            skills={skills}
+            loading={loadingSkills}
+            disabled={savingBinding}
+            agentTool={editingBinding.agentSelection.agentTool}
+            emptyLabel={
+              selectedBindingProject?.executionSkill?.trim()
+                ? t('跟随项目默认（{0}）', selectedBindingProject.executionSkill.trim())
+                : t('不使用技能（标准直跑）')
+            }
+            ariaLabel={t('执行技能（可选）')}
+          />
+        </div>
+
         <label className="block space-y-1">
           <span className="block font-medium text-[#4E5969]">{t('执行前补充 Prompt')}</span>
           <textarea

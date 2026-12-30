@@ -204,6 +204,12 @@ export class WorkTaskService {
       input.preRunPrompt !== undefined
         ? (input.preRunPrompt?.trim() || null)
         : ((boundListener ? boundListener.preRunPrompt : project?.preRunPrompt) ?? null)
+    const executionSkill =
+      input.executionSkill !== undefined
+        ? (input.executionSkill?.trim() || null)
+        : ((boundListener
+            ? (boundListener.executionSkill ?? project?.executionSkill)
+            : project?.executionSkill) ?? null)
     const requiresWorktree =
       Boolean(projectId) && (deliveryMode === 'push' || deliveryMode === 'create_pr')
     const baseBranch = input.baseBranch?.trim() || null
@@ -269,6 +275,7 @@ export class WorkTaskService {
         launchMode,
         bindingId: input.bindingId ?? null,
         preRunPrompt,
+        executionSkill,
         deliveryMode
       }, legacyAuto ? 'auto' : handoffGate)
 

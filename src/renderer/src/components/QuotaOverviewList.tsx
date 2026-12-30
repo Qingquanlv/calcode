@@ -8,6 +8,7 @@ import {
   formatQuotaRemaining,
   primaryQuotaSummary,
   quotaReasonLabel,
+  quotaRemainingPct,
   type MergedQuotaRow
 } from '../utils/quota-format'
 import { ProviderBrandIcon } from './ProviderBrandIcon'
@@ -74,17 +75,17 @@ export function pctToneClass(pct: number): string {
 }
 
 export function QuotaMiniBar({ pct, label }: { pct: number; label?: string }) {
-  const clamped = Math.min(100, Math.max(0, pct))
+  const remaining = quotaRemainingPct(pct)
   return (
     <span
       className="relative inline-flex h-1.5 w-10 shrink-0 overflow-hidden rounded-full"
       style={{ backgroundColor: 'var(--q-bar-track, rgba(226,232,240,0.9))' }}
     >
-      <progress className="sr-only" value={clamped} max={100} aria-label={label ?? t('使用量')} />
+      <progress className="sr-only" value={remaining} max={100} aria-label={label ?? t('使用量')} />
       <span
         className="h-full rounded-full transition-[width] duration-300"
         style={{
-          width: `${clamped > 0 ? Math.max(10, clamped) : 0}%`,
+          width: `${remaining > 0 ? Math.max(10, remaining) : 0}%`,
           backgroundColor: barColor(pct)
         }}
       />
@@ -94,6 +95,7 @@ export function QuotaMiniBar({ pct, label }: { pct: number; label?: string }) {
 
 function DetailMeter({ label, value, now }: { label: string; value: QuotaWindow | null; now: number }) {
   const pct = value?.usedPct ?? 0
+  const remaining = quotaRemainingPct(pct)
   const reset = value?.resetAt
   return (
     <div className="space-y-1">
@@ -103,7 +105,7 @@ function DetailMeter({ label, value, now }: { label: string; value: QuotaWindow 
           <span className="flex items-center gap-1.5 tabular-nums">
             <span className="font-medium" style={{ color: pctColor(pct) }}>
               {pct >= 80 && <AlertTriangle className="mr-0.5 inline size-3" />}
-              {t('已用 {0}%', Math.floor(pct * 10) / 10)}
+              {t('剩余 {0}%', remaining)}
               {pct >= 100 && ` ${t('已用尽')}`}
             </span>
             {reset != null && (
@@ -118,7 +120,7 @@ function DetailMeter({ label, value, now }: { label: string; value: QuotaWindow 
       </div>
       {value && (
         <>
-          <progress className="block h-1.5 w-full accent-blue-600" value={pct} max={100} aria-label={label} />
+          <progress className="block h-1.5 w-full accent-blue-600" value={remaining} max={100} aria-label={label} />
           {reset != null && (
             <p className="text-[11px]" style={{ color: 'var(--q-muted)' }}>
               {t('重置于 {0}', new Date(reset).toLocaleString(getLocale()))}
@@ -324,7 +326,7 @@ export function QuotaOverviewList({
                       className={mobile ? 'font-medium' : 'w-10 text-right font-semibold'}
                       style={{ color: pctColor(summary.pct) }}
                     >
-                      {mobile ? t('已用 {0}%', Math.floor(summary.pct * 10) / 10) : formatQuotaPct(summary.pct)}
+                      {mobile ? t('剩余 {0}%', quotaRemainingPct(summary.pct)) : formatQuotaPct(summary.pct)}
                     </span>
                   </>
                 ) : item.prepaidBalance ? (

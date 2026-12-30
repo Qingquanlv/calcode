@@ -95,6 +95,7 @@ export function workSnapshot(cache: AppCacheDb): WorkSnapshot {
       eventId,
       title,
       ...(task.handoffGate ? { handoffGate: task.handoffGate } : {}),
+      ...(task.executionSkill ? { executionSkill: task.executionSkill } : {}),
       ...(status === 'queued' && task.lastError && !closedAt ? { queueReason: task.lastError } : {}),
       endAt,
       projectId,

@@ -23,6 +23,7 @@ export type WorkTask = Pick<
   | 'tagName'
   | 'projectId'
   | 'priority'
+  | 'executionSkill'
   | 'dependsOnEventIds'
   | 'runState'
   | 'status'

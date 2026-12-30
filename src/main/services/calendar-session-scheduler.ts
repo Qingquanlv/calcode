@@ -28,6 +28,7 @@ import {
   type LaunchAgentSessionInput,
   type LaunchAgentSessionResult
 } from './agent-launcher-service'
+import { resolveExecutionSkillById } from './execution-skill-discovery'
 import type { DetachedCliRunner } from './detached-cli-runner'
 import {
   type CreateWorktreeInput,
@@ -1038,6 +1039,16 @@ export class CalendarSessionScheduler {
       const effectivePreRunPrompt = hasSubtaskSnapshot
         ? (automation.preRunPrompt ?? null)
         : ((boundListener ? boundListener.preRunPrompt : project?.preRunPrompt) ?? null)
+      const effectiveExecutionSkillId = hasSubtaskSnapshot
+        ? (automation.executionSkill ?? null)
+        : ((boundListener
+            ? (boundListener.executionSkill ?? project?.executionSkill)
+            : project?.executionSkill) ?? null)
+      const resolvedExecutionSkill = effectiveExecutionSkillId
+        ? (resolveExecutionSkillById(effectiveExecutionSkillId, {
+            projectRootPath: project?.rootPath ?? workingDir
+          }) ?? { id: effectiveExecutionSkillId })
+        : null
       const effectiveDeliveryMode =
         automation.deliveryMode ?? boundListener?.deliveryMode ?? project?.deliveryMode ?? 'local_only'
 
@@ -1082,6 +1093,7 @@ export class CalendarSessionScheduler {
           baseBranch: automation.baseBranch,
           preRunPrompt: [effectivePreRunPrompt,scopedProfile(cache,automation.tagId,automation.projectId).context]
             .filter(Boolean).join('\n\n') || null,
+          executionSkill: resolvedExecutionSkill,
           deliveryMode: effectiveDeliveryMode,
           sourceTriggers,
           sharedTagDir,

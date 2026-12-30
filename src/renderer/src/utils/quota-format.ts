@@ -33,9 +33,19 @@ export function quotaReasonLabel(code: QuotaReason): string {
   }[code]
 }
 
-export function formatQuotaPct(pct: number): string {
-  const floored = Math.floor(pct * 10) / 10
-  return Number.isInteger(floored) ? `${floored}%` : `${floored.toFixed(1)}%`
+export function quotaRemainingPct(usedPct: number): number {
+  const clamped = Math.min(100, Math.max(0, usedPct))
+  if (clamped >= 100) return 0
+  if (clamped <= 0) return 100
+  const rounded = Math.round((100 - clamped) * 10) / 10
+  if (rounded <= 0) return 0.1
+  if (rounded >= 100) return 99.9
+  return rounded
+}
+
+export function formatQuotaPct(usedPct: number): string {
+  const remaining = quotaRemainingPct(usedPct)
+  return Number.isInteger(remaining) ? `${remaining}%` : `${remaining.toFixed(1)}%`
 }
 
 export function formatQuotaRemaining(ms: number): string {

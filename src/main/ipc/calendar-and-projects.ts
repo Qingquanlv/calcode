@@ -12,6 +12,10 @@ import type {
 } from '../../shared/types'
 import type { AppCacheDb } from '../db/app-cache'
 import { getAgentLaunchOptions } from '../services/agent-launcher-service'
+import {
+  discoverExecutionSkills,
+  stripExecutionSkillPaths
+} from '../services/execution-skill-discovery'
 import { ensureAntigravityClientSidecar } from '../services/antigravity-client-bridge'
 import { isDesktopAppInstalled } from '../services/cli-runtime'
 import {
@@ -223,6 +227,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       name: input.name,
       rootPath: input.rootPath,
       preRunPrompt: input.preRunPrompt,
+      executionSkill: input.executionSkill,
       deliveryMode: input.deliveryMode
     })
     if (!updated) return null
@@ -243,6 +248,13 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       return { isGitRepo: false, defaultBranch: null, branches: [] }
     }
     return listGitBranches(project.rootPath)
+  })
+
+  handle('listExecutionSkills', (projectId) => {
+    const project = projectId ? cache.getProjectById(projectId) : null
+    return discoverExecutionSkills({ projectRootPath: project?.rootPath ?? null }).map(
+      stripExecutionSkillPaths
+    )
   })
 
   handle('getAgentLaunchOptions', () => getAgentLaunchOptions(settingsStore))

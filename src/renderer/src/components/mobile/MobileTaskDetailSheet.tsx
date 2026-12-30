@@ -11,6 +11,7 @@ import {
   MessageSquare,
   Play,
   Send,
+  Sparkles,
   Square,
   Trash2
 } from 'lucide-react'
@@ -494,6 +495,12 @@ export function MobileTaskDetailSheet({
           <div className="flex gap-2 items-center text-sm text-[var(--m-warn)]">
             <Link2 size={15} />
             {row.dependencyReason || t('等待前置依赖')}
+          </div>
+        )}
+        {automation?.executionSkill?.trim() && (
+          <div className="flex items-center gap-1.5 text-mobile-meta text-[var(--m-text-secondary)]">
+            <Sparkles className="w-3.5 h-3.5 shrink-0 text-[var(--m-primary)]" />
+            <span className="truncate font-mono">{t('执行技能：{0}', automation.executionSkill.trim())}</span>
           </div>
         )}
         {errorText && <DetailNote key={'error' + eventId} heading={t('失败原因')} text={errorText} warning />}

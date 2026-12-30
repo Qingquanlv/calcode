@@ -32,6 +32,7 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'getCalendarCache', scope: 'read' },
   { method: 'listProjects', scope: 'read' },
   { method: 'listProjectGitBranches', scope: 'read' },
+  { method: 'listExecutionSkills', scope: 'read' },
   { method: 'getAgentLaunchOptions', scope: 'read' },
   { method: 'listCalendarAutomations', scope: 'read' },
   { method: 'listTags', scope: 'read' },

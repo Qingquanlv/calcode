@@ -110,12 +110,12 @@ export const AppSidebar = memo(function AppSidebar({
           type="button"
           onClick={onOpenSettings}
           title={collapsed ? t('应用设置') : undefined}
-          className={`w-full h-[34px] px-2.5 rounded-lg flex items-center gap-2.5 text-xs font-medium text-[#4E5969] hover:bg-[#EBEDF0] hover:text-[#1F2329] transition-colors cursor-pointer ${
-            collapsed ? 'justify-center flex-col gap-1 h-11 px-0' : ''
+          className={`w-full rounded-lg flex items-center text-xs font-medium text-[#4E5969] hover:bg-[#EBEDF0] hover:text-[#1F2329] transition-colors cursor-pointer ${
+            collapsed ? 'justify-center flex-col gap-1 h-[48px] px-0' : 'h-[34px] px-2.5 gap-2.5'
           }`}
         >
           <Settings className="w-4 h-4 shrink-0 text-[#646A73]" />
-          <span className="truncate text-[11px]">{t('设置')}</span>
+          <span className="truncate text-[11px] leading-tight">{t('设置')}</span>
         </button>
 
         <button
@@ -123,8 +123,8 @@ export const AppSidebar = memo(function AppSidebar({
           onClick={onToggleCollapse}
           aria-expanded={!collapsed}
           title={collapsed ? t('展开侧边栏') : t('收起侧边栏')}
-          className={`w-full h-[30px] px-2.5 rounded-lg flex items-center gap-2 text-xs text-text-secondary hover:bg-[#EBEDF0] hover:text-[#1F2329] transition-colors cursor-pointer ${
-            collapsed ? 'justify-center px-0' : ''
+          className={`w-full h-[30px] rounded-lg flex items-center text-xs text-text-secondary hover:bg-[#EBEDF0] hover:text-[#1F2329] transition-colors cursor-pointer ${
+            collapsed ? 'justify-center px-0' : 'px-2.5 gap-2'
           }`}
         >
           {collapsed ? (

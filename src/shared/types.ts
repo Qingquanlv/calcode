@@ -72,6 +72,7 @@ import type {
   RescheduleCalendarEventResult,
   RestoreCalendarAutomationResult,
   SaveProjectWorkflowInput,
+  ExecutionSkillSummary,
   StopSubtaskResult,
   SubtaskDeliverySnapshot,
   SubtaskPublishActionInput,
@@ -302,6 +303,7 @@ export interface ElectronAPI {
   saveProjectWorkflow(input: SaveProjectWorkflowInput): Promise<ProjectRecord | null>
   deleteProject(projectId: string): Promise<{ ok: boolean }>
   listProjectGitBranches(projectId: string): Promise<GitBranchListResult>
+  listExecutionSkills(projectId?: string | null): Promise<ExecutionSkillSummary[]>
   getAgentLaunchOptions(): Promise<AgentLaunchOption[]>
   listCalendarAutomations(): Promise<CalendarEventAutomation[]>
   saveCalendarAutomation(

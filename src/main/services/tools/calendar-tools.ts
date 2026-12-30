@@ -147,6 +147,10 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
           baseBranch: {
             type: 'string',
             description: '可选，创建 Worktree 时的源分支名（如 main）'
+          },
+          executionSkill: {
+            type: 'string',
+            description: '可选，规范执行技能 ID（如 pstack:poteto-mode、tdd）。仅在用户明确要求使用某技能时传入（先调用 list_execution_skills 核实精确 ID）；传空字符串显式禁用项目默认；用户未提技能时请省略以继承项目默认。'
           }
         },
         required: ['title', 'startAt', 'endAt']
@@ -363,6 +367,12 @@ export function executeCalendarTool(
     const effectiveDeliveryMode = resolvedBinding?.deliveryMode ?? 'local_only'
     const effectivePreRunPrompt =
       (resolvedBinding ? resolvedBinding.preRunPrompt : project?.preRunPrompt) ?? null
+    const hasExplicitExecutionSkill = rawArgs.executionSkill !== undefined
+    const effectiveExecutionSkill = hasExplicitExecutionSkill
+      ? (typeof rawArgs.executionSkill === 'string' ? rawArgs.executionSkill.trim() || null : null)
+      : ((resolvedBinding
+          ? (resolvedBinding.executionSkill ?? project?.executionSkill)
+          : project?.executionSkill) ?? null)
     const requiresWorktree =
       Boolean(effectiveProjectId) &&
       (effectiveDeliveryMode === 'push' || effectiveDeliveryMode === 'create_pr')
@@ -401,7 +411,9 @@ export function executeCalendarTool(
         allowEarlyStart ||
         dependsOnEventIds.length > 0 ||
         createWorktree ||
-        rawArgs.launchMode
+        rawArgs.launchMode ||
+        hasExplicitExecutionSkill ||
+        Boolean(effectiveExecutionSkill)
     )
     const reviewScope = typeof rawArgs.reviewScope === 'string' ? rawArgs.reviewScope : undefined
     if (rawArgs.reviewScope != null && (!reviewScope || allDay || hasAutomation ||
@@ -435,6 +447,7 @@ export function executeCalendarTool(
             launchMode,
             bindingId: resolvedBinding?.id ?? null,
             preRunPrompt: effectivePreRunPrompt,
+            executionSkill: effectiveExecutionSkill,
             deliveryMode: effectiveDeliveryMode
           })
         }
@@ -553,6 +566,7 @@ export function executeCalendarTool(
             launchMode: existingAuto.launchMode ?? 'scheduled',
             bindingId: existingAuto.bindingId ?? null,
             preRunPrompt: existingAuto.preRunPrompt ?? null,
+            executionSkill: existingAuto.executionSkill ?? null,
             ...(existingAuto.deliveryMode ? { deliveryMode: existingAuto.deliveryMode } : {}),
             ...(existingAuto.status === 'pending' ||
             existingAuto.status === 'queued' ||
@@ -652,6 +666,7 @@ export function executeCalendarTool(
               launchMode: existingAuto.launchMode,
               bindingId: existingAuto.bindingId,
               preRunPrompt: existingAuto.preRunPrompt,
+              executionSkill: existingAuto.executionSkill,
               deliveryMode: existingAuto.deliveryMode
             })
           } else if (

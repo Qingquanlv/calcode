@@ -49,7 +49,7 @@ export const MANUAL_CHAT_TOOLS: OpenAiToolDefinition[] = [
 
 // Keep preview permissions fail-closed when new tools are added.
 const TAG_PREVIEW_TOOLS = new Set([
-  'load_skill', 'memory_search', 'memory_get', 'list_calendar_events', 'inspect_automation_status',
+  'load_skill', 'list_execution_skills', 'memory_search', 'memory_get', 'list_calendar_events', 'inspect_automation_status',
   'list_tasks', 'get_session_turns', 'search_sessions', 'search_chat_history', 'get_dashboard_metrics',
   'list_repo_work_items', 'get_repo_work_item', 'propose_tag_plan'
 ])
@@ -62,6 +62,7 @@ export function formatToolDisplayLabel(name: string, args: Record<string, unknow
   switch (name) {
     case 'propose_tag_plan': return t('拆解任务')
     case 'load_skill':
+    case 'list_execution_skills':
     case 'memory_search':
     case 'memory_get':
     case 'memory_write':
@@ -154,6 +155,7 @@ export async function executeCalCodeTool(
     }
     switch (name) {
       case 'load_skill':
+      case 'list_execution_skills':
       case 'memory_search':
       case 'memory_get':
       case 'memory_write':

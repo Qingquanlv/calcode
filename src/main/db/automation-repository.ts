@@ -54,6 +54,7 @@ interface GithubBindingRow {
   auto_create_session: number
   create_worktree: number
   pre_run_prompt?: string | null
+  execution_skill?: string | null
   delivery_mode?: string | null
   agent_tool: string | null
   agent_model: string | null
@@ -211,6 +212,7 @@ export class AutomationRepository {
       autoCreateSession: Boolean(row.auto_create_session),
       createWorktree: Boolean(row.create_worktree),
       preRunPrompt: row.pre_run_prompt?.trim() || null,
+      executionSkill: row.execution_skill?.trim() || null,
       deliveryMode: isProjectDeliveryMode(row.delivery_mode) ? row.delivery_mode : 'local_only',
       agentTool: (row.agent_tool as AgentLauncherTool | null) ?? null,
       agentModel: row.agent_model,
@@ -299,6 +301,10 @@ export class AutomationRepository {
       input.preRunPrompt !== undefined
         ? (input.preRunPrompt ?? '').trim() || null
         : (existing?.preRunPrompt ?? null)
+    const nextExecutionSkill =
+      input.executionSkill !== undefined
+        ? (input.executionSkill ?? '').trim() || null
+        : (existing?.executionSkill ?? null)
     const nextDeliveryMode: ProjectDeliveryMode =
       input.deliveryMode !== undefined
         ? isProjectDeliveryMode(input.deliveryMode)
@@ -313,14 +319,14 @@ export class AutomationRepository {
           id, name, repo, project_id, project_name, project_path, default_branch,
           enabled, trust_mode, listen_issues, listen_prs, listen_comments, listen_ci,
           labels_json, allowed_humans_json, allowed_bots_json,
-          auto_create_session, create_worktree, pre_run_prompt, delivery_mode,
+          auto_create_session, create_worktree, pre_run_prompt, execution_skill, delivery_mode,
           agent_tool, agent_model, agent_effort,
           default_duration_min, ci_urgent, poll_interval_sec,
           reply_mode, reply_on_accept, reply_on_attention, reply_on_ready,
           auto_select_agent,
           baseline_at, last_poll_at, last_ci_state_json, last_error, created_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO UPDATE SET
           name = excluded.name,
           repo = excluded.repo,
@@ -340,6 +346,7 @@ export class AutomationRepository {
           auto_create_session = excluded.auto_create_session,
           create_worktree = excluded.create_worktree,
           pre_run_prompt = excluded.pre_run_prompt,
+          execution_skill = excluded.execution_skill,
           delivery_mode = excluded.delivery_mode,
           agent_tool = excluded.agent_tool,
           agent_model = excluded.agent_model,
@@ -381,6 +388,7 @@ export class AutomationRepository {
         (input.autoCreateSession ?? existing?.autoCreateSession ?? true) ? 1 : 0,
         (input.createWorktree ?? existing?.createWorktree ?? true) ? 1 : 0,
         nextPreRunPrompt,
+        nextExecutionSkill,
         nextDeliveryMode,
         input.agentTool !== undefined ? input.agentTool : (existing?.agentTool ?? null),
         input.agentModel !== undefined ? input.agentModel : (existing?.agentModel ?? null),

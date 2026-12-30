@@ -72,6 +72,7 @@ export interface GithubTriggerBinding extends RepositorySource {
   autoCreateSession: boolean
   createWorktree: boolean
   preRunPrompt?: string | null
+  executionSkill?: string | null
   deliveryMode?: ProjectDeliveryMode
   agentTool: AgentLauncherTool | null
   agentModel: string | null
@@ -114,6 +115,7 @@ export interface GithubTriggerBindingInput extends RepositorySource {
   autoCreateSession?: boolean
   createWorktree?: boolean
   preRunPrompt?: string | null
+  executionSkill?: string | null
   deliveryMode?: ProjectDeliveryMode
   agentTool?: AgentLauncherTool | null
   agentModel?: string | null

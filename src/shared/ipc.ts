@@ -47,6 +47,7 @@ export const IPC_REQUESTS = {
   saveProjectWorkflow: 'projects:save-workflow',
   deleteProject: 'projects:delete',
   listProjectGitBranches: 'projects:git-branches',
+  listExecutionSkills: 'skills:list-execution',
   getAgentLaunchOptions: 'agents:launch-options',
   listCalendarAutomations: 'calendar:automations-list',
   saveCalendarAutomation: 'calendar:automation-save',

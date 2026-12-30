@@ -18,7 +18,7 @@ function identity(cache: AppCacheDb, task: CalendarEventAutomation, event: Calen
     day(at), event.eventId, event.title, event.notes, event.startAt, event.endAt, event.allDay,
     task.tagId, task.projectId, task.projectPath, task.agentTool, task.agentModel, task.agentEffort,
     task.createWorktree, task.worktreePath, task.worktreeBranch, task.baseBranch, task.launchMode,
-    task.dependsOnEventIds, task.handoffGate, task.preRunPrompt, task.description,
+    task.dependsOnEventIds, task.handoffGate, task.preRunPrompt, task.executionSkill, task.description,
     scopedProfile(cache, task.tagId, task.projectId)
   ])
 }

@@ -575,6 +575,16 @@ function splitLeadingSlashCommands(
   return { slashLines, remainingText }
 }
 
+export interface LaunchExecutionSkillInput {
+  id: string
+  name?: string | null
+  skillPath?: string | null
+  pathsByTool?: Partial<Record<ToolType, string>>
+  claudeCommand?: string | null
+  codexTrigger?: string | null
+  nativeTools?: ToolType[]
+}
+
 /** The suffix distinguishes occurrences in a picker. Only CLI receipts establish identity. */
 export function buildCalendarSession(
   ev: Pick<CalendarEventItem, 'eventId' | 'title' | 'projectName' | 'startAt' | 'endAt' | 'notes'>,
@@ -584,6 +594,7 @@ export function buildCalendarSession(
     worktreePath?: string | null
     baseBranch?: string | null
     preRunPrompt?: string | null
+    executionSkill?: LaunchExecutionSkillInput | null
     deliveryMode?: ProjectDeliveryMode
     sourceTriggers?: WorkerSourceTriggerContext[]
     sharedTagDir?: {
@@ -641,11 +652,58 @@ export function buildCalendarSession(
   if (sourceSection) lines.push('', sourceSection)
 
   const { slashLines, remainingText: remainingPreRun } = splitLeadingSlashCommands(opts.preRunPrompt)
-  if (opts.tool === 'claude-code' && slashLines.length > 0) {
+  const runtimeLines: string[] = []
+  const skillId = opts.executionSkill?.id?.trim() || null
+  const preferredSkillPath =
+    opts.executionSkill?.pathsByTool?.[opts.tool] ?? opts.executionSkill?.skillPath ?? null
+
+  if (skillId) {
+    if (opts.tool === 'claude-code') {
+      const cmd = opts.executionSkill?.claudeCommand?.trim() || null
+      if (cmd) {
+        const dedupedSlash = slashLines.filter((line) => line !== cmd)
+        lines.unshift(cmd, ...dedupedSlash)
+      } else {
+        if (slashLines.length > 0) lines.unshift(...slashLines)
+        runtimeLines.push(
+          preferredSkillPath
+            ? t('- 请先读取并严格遵循技能文件 `{0}`（技能：{1}）的工作流执行本任务。', preferredSkillPath, skillId)
+            : t('- 请按执行技能「{0}」的工作流执行本任务。', skillId)
+        )
+      }
+    } else if (opts.tool === 'codex') {
+      const trigger = opts.executionSkill?.codexTrigger?.trim() || null
+      const insertAt = promptTitle ? 1 : 0
+      if (trigger) {
+        lines.splice(insertAt, 0, trigger)
+        if (preferredSkillPath) {
+          runtimeLines.push(
+            t('- 如 `{0}` 未自动展开，请先读取技能文件 `{1}` 并严格遵循其流程执行。', trigger, preferredSkillPath)
+          )
+        }
+      } else {
+        lines.splice(
+          insertAt,
+          0,
+          preferredSkillPath
+            ? t('执行技能：{0}（请先读取并遵循 `{1}`）', skillId, preferredSkillPath)
+            : t('执行技能：{0}（请按该技能的工作流执行本任务）', skillId)
+        )
+      }
+    } else {
+      const insertAt = promptTitle ? 1 : 0
+      lines.splice(
+        insertAt,
+        0,
+        preferredSkillPath
+          ? t('执行技能：{0}（请先读取并遵循 `{1}`）', skillId, preferredSkillPath)
+          : t('执行技能：{0}（请按该技能的工作流执行本任务）', skillId)
+      )
+    }
+  } else if (opts.tool === 'claude-code' && slashLines.length > 0) {
     lines.unshift(...slashLines)
   }
 
-  const runtimeLines: string[] = []
   if (opts.tool === 'agy') {
     runtimeLines.push(
       t('- 当前由 CalCode 以无头单轮模式运行 AGY CLI：请在同一轮内直接并行调用读取、搜索或命令工具完成任务，不要调用 `invoke_subagent` / `dispatching-parallel-agents` 等需要跨轮异步等待回调的后台子智能体（单轮结束后无头进程退出会中断未完成的后台子智能体）。')
@@ -655,11 +713,20 @@ export function buildCalendarSession(
     runtimeLines.push(
       t('- 仅在当前分支 `{0}` 的隔离 Worktree 中修改代码，切勿切回主分支直接修改。', opts.worktreeBranch)
     )
+    if (skillId) {
+      runtimeLines.push(
+        t('- 当前任务已运行在 CalCode 分配的隔离 Worktree 中，切勿再执行 `git worktree add` 创建嵌套工作树或切换其他分支。')
+      )
+    }
   }
   const deliveryMode: ProjectDeliveryMode = opts.deliveryMode ?? 'local_only'
   if (opts.worktreeBranch && (deliveryMode === 'push' || deliveryMode === 'create_pr')) {
     runtimeLines.push(
       t('- 远端推送与创建 PR/MR 将在你结束后由 CalCode 宿主流水线统一执行；请只做本地修改或本地 commit，不要自行执行 `git push`、`gh pr create`、`glab mr create` 或合并操作。')
+    )
+  } else if (opts.worktreeBranch && skillId) {
+    runtimeLines.push(
+      t('- 除非任务备注明确要求推送或提 PR，否则请在完成本地验证与本地 commit 后即止步，切勿自行执行 `git push`、`gh pr create`、`glab mr create`、合并分支或清理 Worktree。')
     )
   }
   if (remainingPreRun) {

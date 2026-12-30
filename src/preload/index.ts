@@ -58,6 +58,7 @@ const api: Required<ElectronAPI> = {
   saveProjectWorkflow: request('saveProjectWorkflow'),
   deleteProject: request('deleteProject'),
   listProjectGitBranches: request('listProjectGitBranches'),
+  listExecutionSkills: request('listExecutionSkills'),
   getAgentLaunchOptions: request('getAgentLaunchOptions'),
   listCalendarAutomations: request('listCalendarAutomations'),
   saveCalendarAutomation: request('saveCalendarAutomation'),

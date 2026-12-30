@@ -1684,6 +1684,7 @@ export class TaskChatService {
                   launchMode: currentAuto.launchMode,
                   bindingId: currentAuto.bindingId,
                   preRunPrompt: currentAuto.preRunPrompt,
+                  executionSkill: currentAuto.executionSkill,
                   deliveryMode: currentAuto.deliveryMode
                 })
               } else if (previousPriority) {

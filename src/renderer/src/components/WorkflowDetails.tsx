@@ -118,14 +118,18 @@ const actionClass = 'inline-flex h-7 items-center justify-center gap-1.5 rounded
 
 type ExternalWorkflowProps = Extract<WorkflowDetailsProps, { binding: GithubTriggerBinding }>
 
-function WorkflowConfiguration({ binding, onEdit, onDeleteBinding, pendingActions, panelId, open }: Pick<
-  ExternalWorkflowProps, 'binding' | 'onEdit' | 'onDeleteBinding' | 'pendingActions'
+function WorkflowConfiguration({ project, binding, onEdit, onDeleteBinding, pendingActions, panelId, open }: Pick<
+  ExternalWorkflowProps, 'project' | 'binding' | 'onEdit' | 'onDeleteBinding' | 'pendingActions'
 > & {
   panelId: string
   open: boolean
 }) {
   const deleting = pendingActions.has(`delete:${binding.id}`)
   const source = [providerName(binding), workflowEventBadges(binding).join(' / ')].filter(Boolean).join(' · ')
+  const skillSummary = binding.executionSkill?.trim()
+    || (project?.executionSkill?.trim()
+      ? t('跟随项目默认（{0}）', project.executionSkill.trim())
+      : t('未设置'))
   return (
     <div id={panelId} hidden={!open} className="mt-3 border-t border-[#EBEDF0] pt-3 text-xs">
       <dl className="grid grid-cols-[max-content_minmax(0,1fr)] gap-x-5 gap-y-2 leading-5 [overflow-wrap:anywhere]">
@@ -146,6 +150,8 @@ function WorkflowConfiguration({ binding, onEdit, onDeleteBinding, pendingAction
         )}
         <dt className="text-text-secondary">{t('交付')}</dt>
         <dd>{deliveryModeLabel(binding.deliveryMode)}</dd>
+        <dt className="text-text-secondary">{t('执行技能')}</dt>
+        <dd className="font-mono">{skillSummary}</dd>
         <dt className="text-text-secondary">{t('执行前提示词')}</dt>
         <dd className="max-w-[90ch] whitespace-pre-wrap">{binding.preRunPrompt?.trim() || t('未设置')}</dd>
       </dl>
@@ -240,6 +246,11 @@ function WorkflowHeader(props: WorkflowDetailsProps) {
           <AlertTriangle className="size-4 shrink-0" />
           {t('上次拉取异常：{0}', binding.lastError)}
         </div>
+      )}
+      {!binding && project?.executionSkill?.trim() && (
+        <p className="mt-1.5 text-xs text-text-secondary">
+          {t('默认执行技能：{0}', project.executionSkill.trim())}
+        </p>
       )}
       {binding && <WorkflowConfiguration {...props} open={showConfig} panelId={panelId} />}
     </div>

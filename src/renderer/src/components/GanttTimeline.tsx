@@ -351,7 +351,7 @@ export function GanttTimeline({
                         locatedRows?.has(row.rowId)
                           ? 'bg-[#78A6FF]/90'
                           : isSelected
-                            ? 'bg-[#EDF3FF]'
+                            ? 'bg-[#93B8FF]/85'
                             : isAttached
                               ? 'bg-[#E2ECFF]/80'
                               : hoveredRowId === row.rowId

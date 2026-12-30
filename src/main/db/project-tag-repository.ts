@@ -14,7 +14,7 @@ import {
 import type { RunInTransaction } from './schema'
 
 const PROJECT_COLUMNS =
-  "id, name, root_path AS rootPath, pre_run_prompt AS preRunPrompt, COALESCE(delivery_mode, 'local_only') AS deliveryMode, created_at AS createdAt, updated_at AS updatedAt"
+  "id, name, root_path AS rootPath, pre_run_prompt AS preRunPrompt, execution_skill AS executionSkill, COALESCE(delivery_mode, 'local_only') AS deliveryMode, created_at AS createdAt, updated_at AS updatedAt"
 
 export interface ProjectTagRepositoryDeps {
   runInTransaction: RunInTransaction
@@ -61,6 +61,7 @@ export class ProjectTagRepository {
     return {
       ...row,
       preRunPrompt: row.preRunPrompt?.trim() || null,
+      executionSkill: row.executionSkill?.trim() || null,
       deliveryMode: isProjectDeliveryMode(row.deliveryMode) ? row.deliveryMode : 'local_only'
     }
   }
@@ -112,6 +113,7 @@ export class ProjectTagRepository {
       name?: string
       rootPath?: string
       preRunPrompt?: string | null
+      executionSkill?: string | null
       deliveryMode?: ProjectDeliveryMode
     }
   ): ProjectRecord | null {
@@ -150,13 +152,14 @@ export class ProjectTagRepository {
       this.db
         .prepare(`
         UPDATE projects
-        SET name = ?, root_path = ?, pre_run_prompt = ?, delivery_mode = ?, updated_at = ?
+        SET name = ?, root_path = ?, pre_run_prompt = ?, execution_skill = ?, delivery_mode = ?, updated_at = ?
         WHERE id = ?
       `)
         .run(
           nextName,
           nextRootPath,
           normalizeText(patch.preRunPrompt, existing.preRunPrompt),
+          normalizeText(patch.executionSkill, existing.executionSkill),
           nextDeliveryMode,
           now,
           projectId

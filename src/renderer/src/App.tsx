@@ -1228,7 +1228,9 @@ export function App() {
         projectName: event.projectName,
         startAt: event.startAt
       }
-      const existing = findCalendarSubsessionRow(visibleRows.current, target)
+      const existing =
+        findCalendarSubsessionRow(openTaskTabsRef.current, target) ??
+        findCalendarSubsessionRow(visibleRows.current, target)
       if (existing) {
         handleSelectRow(existing)
         return

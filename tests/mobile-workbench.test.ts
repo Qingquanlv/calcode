@@ -294,13 +294,13 @@ describe('Android workspace', () => {
       )
       const button = host.querySelector('button[aria-expanded]')!
       expect(button.textContent).toContain(row.name)
-      expect(button.textContent).toContain('12.5%')
+      expect(button.textContent).toContain('87.5%')
       expect(button.classList.contains('flex-wrap')).toBe(variant === 'mobile')
       expect(button.querySelector('.truncate') !== null).toBe(variant === 'desktop')
       expect(button.querySelector('progress') !== null).toBe(variant === 'desktop')
       await click('button[aria-expanded="false"]')
       expect(host.querySelector('button[aria-expanded="true"]')).toBeTruthy()
-      expect(host.querySelector('progress[aria-label="周"]')?.getAttribute('value')).toBe('12.5')
+      expect(host.querySelector('progress[aria-label="周"]')?.getAttribute('value')).toBe('87.5')
       expect(host.textContent).toContain('距重置还有')
       await click('button[aria-expanded="true"]')
     }
@@ -328,7 +328,7 @@ describe('Android workspace', () => {
       api('First', 5), api('Peak', 82.37), api('Expired', 97, 900), api('Old', 99, 3_000, 'stale'), ...other
     ]
     await show(items)
-    expect(host.querySelector('.quota-preview[data-high]')?.textContent).toBe('Peak 已用 82.3%')
+    expect(host.querySelector('.quota-preview[data-high]')?.textContent).toBe('Peak 剩余 17.6%')
     expect(host.textContent).not.toContain('Wallet')
     expect(host.textContent).not.toContain('OpenCode')
     await click('[data-mobile-quota-strip]')
@@ -1593,7 +1593,7 @@ describe('Android workspace', () => {
     // Profile tab omits masthead, opens MobileDashboardView, diagnose jumps to Main Chat, and Back restores Dashboard
     await click('[data-mobile-nav-tab="profile"]')
     expect(host.querySelector('.mast')).toBeNull()
-    expect(host.querySelector('[data-mobile-profile-quota]')?.textContent).toContain('68%')
+    expect(host.querySelector('[data-mobile-profile-quota]')?.textContent).toContain('32%')
     expect(host.textContent).not.toContain('暂不支持配额')
     await click('[data-mobile-profile-quota]')
     expect(host.querySelector('[role="dialog"]')?.textContent).toContain('暂不支持配额')

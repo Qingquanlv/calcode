@@ -632,6 +632,7 @@ export function ProjectGroupTable({
                   const isSelected =
                     selectedRowId === row.rowId ||
                     (workbench?.panel === 'review' && workbench.selected?.item?.rowId === row.rowId)
+                  const isAttached = Boolean(attachedRowIds?.has(row.rowId))
                   const brandPreset = toolToBrandPreset(row.tool)
                   const toolMeta = row.tool ? TOOL_META[row.tool] : null
                   return (
@@ -649,10 +650,12 @@ export function ProjectGroupTable({
                       style={{ height: TASK_ROW_HEIGHT }}
                       className={`w-full border-t first:border-t-0 border-[#F0F1F4] flex items-center justify-center transition-colors cursor-pointer ${
                         isSelected
-                          ? 'bg-[#EDF3FF] shadow-[inset_3px_0_0_#245BDB] text-[#1F2329]'
-                          : hoveredRowId === row.rowId
-                            ? 'bg-[#F7F9FC] text-[#1F2329]'
-                            : 'bg-white text-[#4E5969]'
+                          ? 'bg-[#93B8FF] shadow-[inset_4px_0_0_#1E40AF] text-[#1F2329]'
+                          : isAttached
+                            ? 'bg-[#E2ECFF] shadow-[inset_2px_0_0_#60A5FA] text-[#1F2329]'
+                            : hoveredRowId === row.rowId
+                              ? 'bg-[#F7F9FC] text-[#1F2329]'
+                              : 'bg-white text-[#4E5969]'
                       }`}
                     >
                       {brandPreset ? (
@@ -728,6 +731,7 @@ export function ProjectGroupTable({
                 const showRowTagChip = Boolean(!isTagGroup && rowTagTitle)
                 const projectLabel = project || t('未关联项目')
                 const tagHint = rowTagTitle ? t(' · 标签: {0}', rowTagTitle) : ''
+                const skillHint = task?.executionSkill?.trim() ? t(' · 技能: {0}', task.executionSkill.trim()) : ''
                 const sessionHint = row.sessionTitle && row.sessionTitle !== row.taskTitle
                   ? t(' · 会话: {0}', row.sessionTitle)
                   : ''
@@ -761,7 +765,7 @@ export function ProjectGroupTable({
                       locatedRows?.has(row.rowId)
                         ? 'bg-[#78A6FF]'
                         : isSelected
-                          ? 'bg-[#EDF3FF] shadow-[inset_3px_0_0_#245BDB]'
+                          ? 'bg-[#93B8FF] shadow-[inset_4px_0_0_#1E40AF]'
                           : affected ? 'bg-amber-50' : isAttached
                             ? 'bg-[#E2ECFF] shadow-[inset_2px_0_0_#60A5FA]'
                             : hoveredRowId === row.rowId
@@ -777,7 +781,7 @@ export function ProjectGroupTable({
                           type="button"
                           aria-pressed={isSelected}
                           aria-describedby={metadataId}
-                          title={`[${projectLabel}] ${row.taskTitle}${tagHint}${sessionHint}${clickHint}`}
+                          title={`[${projectLabel}] ${row.taskTitle}${tagHint}${skillHint}${sessionHint}${clickHint}`}
                           className={`flex-1 min-w-0 truncate text-left text-[13px] leading-4 cursor-pointer focus-visible:outline-primary ${
                             row.completion ? 'text-text-secondary line-through' : 'text-text-primary'
                           }`}
@@ -791,13 +795,14 @@ export function ProjectGroupTable({
                         )}
                         {dispatch
                           ? <span className="shrink-0 text-[10px] text-amber-700" title={task?.queueReason}>{dispatch}</span>
-                          : workbench && ['ready_review','answered'].includes(workbench.byRow.get(row.rowId)?.category ?? '')
-                          ? <span className="text-[10px] text-emerald-700">{t('待验收')}</span>
                           : <TaskStatusBadge
-                          status={row.status}
-                          unavailable={row.bindingSource === 'unavailable'}
-                          size={compact ? 'xs' : 'sm'}
-                        />}
+                              status={row.status}
+                              unavailable={row.bindingSource === 'unavailable'}
+                              readyReview={Boolean(
+                                workbench && ['ready_review', 'answered'].includes(workbench.byRow.get(row.rowId)?.category ?? '')
+                              )}
+                              size={compact ? 'xs' : 'sm'}
+                            />}
                         {row.dependencyState === 'waiting' && (
                           <span
                             data-dependency-badge="waiting"

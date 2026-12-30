@@ -28,11 +28,36 @@ export interface ProjectRemoteInfo {
   remoteUrl: string
 }
 
+export type ExecutionSkillSource =
+  | 'project-skill'
+  | 'agents-skill'
+  | 'codex-skill'
+  | 'claude-skill'
+  | 'claude-plugin'
+  | 'gemini-plugin'
+
+export interface ExecutionSkillSummary {
+  /** Canonical ID: '<name>' or '<plugin>:<skill>' (e.g. 'tdd', 'pstack:poteto-mode'). */
+  id: string
+  name: string
+  description: string
+  plugin: string | null
+  scope: 'project' | 'user'
+  sources: ExecutionSkillSource[]
+  /** Engines with native discovery/trigger support for this skill. */
+  nativeTools: ToolType[]
+  claudeCommand: string | null
+  codexTrigger: string | null
+  /** Heuristic hint for subagent-heavy playbooks when paired with headless AGY CLI. */
+  requiresSubagents: boolean
+}
+
 export interface SaveProjectWorkflowInput {
   projectId: string
   name?: string
   rootPath?: string
   preRunPrompt?: string | null
+  executionSkill?: string | null
   deliveryMode?: ProjectDeliveryMode
 }
 
@@ -49,6 +74,8 @@ export interface ProjectRecord {
   remoteSource?: ProjectRemoteInfo | null
   /** Manual-task pre-run prompt override for this local project. */
   preRunPrompt?: string | null
+  /** Optional default canonical execution skill ID (e.g. 'pstack:poteto-mode', 'tdd'). */
+  executionSkill?: string | null
   /** Manual-task post-run action for this local project. */
   deliveryMode?: ProjectDeliveryMode
   createdAt: number
@@ -239,6 +266,8 @@ export interface CalendarEventAutomation {
   bindingId?: string | null
   /** Snapshotted pre-run prompt bound to this subtask. */
   preRunPrompt?: string | null
+  /** Snapshotted canonical execution skill ID (explicit null disables inherited default). */
+  executionSkill?: string | null
   /** Snapshotted post-run action bound to this subtask. */
   deliveryMode?: ProjectDeliveryMode | null
   workerSummary?: string | null
@@ -285,6 +314,7 @@ export interface CalendarEventAutomationInput {
   launchMode?: CalendarLaunchMode
   bindingId?: string | null
   preRunPrompt?: string | null
+  executionSkill?: string | null
   deliveryMode?: ProjectDeliveryMode | null
   /** Optional explicit status reset (e.g. when user reschedules a missed event into the future). */
   resetStatusToPending?: boolean
@@ -337,6 +367,7 @@ export interface CreateScheduledTaskInput {
   endAt?: number
   bindingId?: string | null
   preRunPrompt?: string | null
+  executionSkill?: string | null
   deliveryMode?: ProjectDeliveryMode | null
   calendarName?: string
 }

@@ -65,7 +65,8 @@ export function calendarAutomationForSave(
     input.autoCreateSession ||
     input.allowEarlyStart ||
     (input.dependsOnEventIds?.length ?? 0) > 0 ||
-    input.createWorktree
+    input.createWorktree ||
+    Boolean(input.executionSkill?.trim())
   ) return input
 
   // Null deletes the whole record. Keep a non-default task priority even when other fields are cleared.
