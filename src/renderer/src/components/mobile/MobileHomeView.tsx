@@ -1,8 +1,10 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import {
+  BarChart3,
   Brain,
   Check,
   ChevronDown,
+  ChevronRight,
   Clock3,
   GitBranch,
   Sparkles,
@@ -58,6 +60,8 @@ export interface MobileHomeViewProps {
   onBriefingPeriodChange?: (period: BriefingPeriod) => void
   memoryPendingCount?: number
   onOpenMemoryGovernance?: () => void
+  onOpenMainChat?: () => void
+  onOpenDashboard?: () => void
   quotaSnapshot?: QuotaSnapshot | null
   quotaBusy?: boolean
   onRefreshQuota?: () => void
@@ -79,20 +83,43 @@ export interface HomeActionCard {
   prBadge: string | null
 }
 
+const STALE_RUNNING_ROW_MS = 24 * 60 * 60_000
+
 export function buildHomeOverview(
   rows: GanttRow[],
   triageItems: TriageQueueItem[],
-  automations: CalendarEventAutomation[]
+  automations: CalendarEventAutomation[],
+  nowMs?: number
 ) {
-  const rowById = new Map(rows.map((r) => [r.rowId, r]))
+  const rowById = new Map<string, GanttRow>()
+  const rowBySession = new Map<string, GanttRow>()
+  const rowByEvent = new Map<string, GanttRow>()
+  for (const r of rows) {
+    rowById.set(r.rowId, r)
+    if (r.tool && r.sessionId) rowBySession.set(`${r.tool}:${r.sessionId}`, r)
+    for (const block of r.plannedBlocks) {
+      if (block.eventId && !rowByEvent.has(block.eventId)) rowByEvent.set(block.eventId, r)
+    }
+  }
   const autoByEvent = new Map(automations.map((a) => [a.eventId, a]))
   const seenRowIds = new Set<string>()
+  const seenItemIds = new Set<string>()
   const result: HomeActionCard[] = []
 
-  // 1. Triage queue items first (highest urgency: questioning, error, waiting_human, ready_review, answered)
+  // 1. Authoritative triage queue items only (mirrors Desktop TriageInboxPanel & ChiefOfStaffService).
+  //    Never resurrect board rows that TriageQueueService already filtered out (dismissed, snoozed,
+  //    replied, locally completed, closed automations, disabled agents, or outside the rolling window).
   for (const item of triageItems) {
-    const row = rowById.get(item.rowId) ?? null
+    if (seenItemIds.has(item.itemId)) continue
+    const row =
+      rowById.get(item.rowId) ??
+      (item.tool !== 'event' && item.sessionId
+        ? rowBySession.get(`${item.tool}:${item.sessionId}`)
+        : undefined) ??
+      (item.eventId ? rowByEvent.get(item.eventId) : undefined) ??
+      null
     if (row && seenRowIds.has(row.rowId)) continue
+    seenItemIds.add(item.itemId)
     if (row) seenRowIds.add(row.rowId)
     const bucket: HomeActionCard['bucket'] =
       item.category === 'questioning'
@@ -101,43 +128,62 @@ export function buildHomeOverview(
           ? 'error'
           : 'review'
     const eventId = item.eventId ?? row?.plannedBlocks[0]?.eventId ?? null
+    const auto = eventId ? autoByEvent.get(eventId) : undefined
+    const lastTurn = row?.turns?.[row.turns.length - 1]
     const pr = item.automation?.prNumber
       ? `#${item.automation.prNumber}${item.automation.prCiStatus ? ` · ${item.automation.prCiStatus}` : ''}`
-      : null
+      : auto?.prNumber
+        ? `#${auto.prNumber}${auto.prCiStatus ? ` · ${auto.prCiStatus}` : ''}`
+        : null
     result.push({
       id: `triage:${item.itemId}`,
       bucket,
-      title: item.taskTitle,
-      projectName: item.projectName,
+      title: item.taskTitle || row?.taskTitle || '',
+      projectName: item.projectName || row?.linkedProjectName || row?.projectName || '',
       toolLabel: item.tool === 'event' ? t('计划任务') : formatCliToolLabel(item.tool),
       snippet:
         item.analysis?.blockerSummary ||
         item.latestPromptSnippet ||
         item.automation?.lastError ||
+        lastTurn?.waitingPrompt ||
+        auto?.lastError ||
+        row?.summary?.pendingOrQuestion ||
+        row?.summary?.progress ||
+        lastTurn?.assistantPreview ||
         item.reasons.join(' · '),
       row,
       triage: item,
       eventId,
-      canRetry: !!eventId && canLaunchTask(autoByEvent.get(eventId)),
-      startedAt: item.waitingSinceAt || item.startAt,
+      canRetry: !!eventId && canLaunchTask(auto),
+      startedAt: item.waitingSinceAt || item.startAt || row?.startedAt || null,
       prBadge: pr
     })
   }
 
-  // 2. Active board rows not already in triage (questioning, error, answered waiting acceptance, running)
+  // 2. Actively running rows only (for Today "Running" counter and sheet).
+  //    Ignore stale historical `answering` sessions (>24h idle without a live running automation)
+  //    that happen to fall inside the mobile calendar grid's multi-week board fetch window.
   for (const row of rows) {
     if (seenRowIds.has(row.rowId)) continue
-    if (row.status === 'completed' || row.status === 'cancelled' || row.status === 'unlinked') continue
-    const eventId = row.plannedBlocks[0]?.eventId ?? null
+    if (row.status === 'completed' || row.status === 'cancelled') continue
+    const matchedBlock = row.plannedBlocks.find((b) => autoByEvent.has(b.eventId))
+    const eventId = matchedBlock?.eventId ?? row.plannedBlocks[0]?.eventId ?? null
     const auto = eventId ? autoByEvent.get(eventId) : undefined
-    let bucket: HomeActionCard['bucket']
-    if (row.status === 'questioning') bucket = 'questioning'
-    else if (row.status === 'error' || auto?.status === 'failed' || auto?.status === 'interrupted')
-      bucket = 'error'
-    else if (row.status === 'answering' || auto?.runState === 'running') bucket = 'running'
-    else bucket = 'review' // 'answered' always requires human acceptance before closing!
+    const autoRunning = Boolean(
+      auto &&
+        !auto.closedAt &&
+        (auto.runState === 'running' || auto.status === 'running' || auto.status === 'preparing')
+    )
+    const latestActivityMs = Math.max(row.lastMessageTs ?? 0, row.endedAt ?? 0, row.startedAt ?? 0)
+    const staleAnswering =
+      !autoRunning &&
+      nowMs != null &&
+      latestActivityMs > 0 &&
+      nowMs - latestActivityMs > STALE_RUNNING_ROW_MS
+    if (!autoRunning && (row.status !== 'answering' || staleAnswering)) continue
 
-    const lastTurn = row.turns[row.turns.length - 1]
+    seenRowIds.add(row.rowId)
+    const lastTurn = row.turns?.[row.turns.length - 1]
     const snippet =
       lastTurn?.waitingPrompt ||
       auto?.lastError ||
@@ -148,7 +194,7 @@ export function buildHomeOverview(
     const pr = auto?.prNumber ? `#${auto.prNumber}${auto.prCiStatus ? ` · ${auto.prCiStatus}` : ''}` : null
     result.push({
       id: `row:${row.rowId}`,
-      bucket,
+      bucket: 'running',
       title: row.taskTitle,
       projectName: row.projectName,
       toolLabel: row.tool ? formatCliToolLabel(row.tool) : t('未绑定'),
@@ -618,7 +664,68 @@ export function MobileHomeView(props: MobileHomeViewProps) {
                   ))}
                 </div>
               )}
+              {(props.onOpenMainChat || props.onOpenDashboard) && (
+                <div className="flex items-center gap-2 pt-1">
+                  {props.onOpenMainChat && (
+                    <button
+                      type="button"
+                      data-mobile-briefing-chat=""
+                      onClick={props.onOpenMainChat}
+                      className="flex-1 min-h-[34px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white cursor-pointer"
+                      style={{ backgroundColor: 'var(--m-solid)' }}
+                    >
+                      <Sparkles size={13} />
+                      <span>{t('进入主会话')}</span>
+                    </button>
+                  )}
+                  {props.onOpenDashboard && (
+                    <button
+                      type="button"
+                      data-mobile-open-dashboard=""
+                      onClick={props.onOpenDashboard}
+                      className="min-h-[34px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
+                      style={{
+                        backgroundColor: 'var(--m-surface)',
+                        color: 'var(--m-text-primary)',
+                        border: '1px solid var(--m-border)'
+                      }}
+                    >
+                      <BarChart3 size={13} style={{ color: 'var(--m-primary)' }} />
+                      <span>
+                        {t('效能看板')}
+                        {(props.briefing.metrics.flowEfficiencyPct ?? 0) > 0
+                          ? ` · ${props.briefing.metrics.flowEfficiencyPct}%`
+                          : ''}
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
+          </section>
+        )}
+        {!props.briefing && props.onOpenDashboard && (
+          <section className="sectionwrap mt-2">
+            <button
+              type="button"
+              data-mobile-open-dashboard=""
+              onClick={props.onOpenDashboard}
+              className="w-full rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-medium cursor-pointer"
+              style={{
+                backgroundColor: 'var(--m-surface-elevated)',
+                border: '1px solid var(--m-border)',
+                color: 'var(--m-text-primary)'
+              }}
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <BarChart3 size={15} style={{ color: 'var(--m-primary)' }} />
+                <span className="font-semibold">{t('效能看板')}</span>
+                <span className="truncate" style={{ color: 'var(--m-text-muted)' }}>
+                  {t('交付、流效率、Token 与花费')}
+                </span>
+              </span>
+              <ChevronRight size={15} style={{ color: 'var(--m-text-muted)' }} />
+            </button>
           </section>
         )}
         <section className="sectionwrap">

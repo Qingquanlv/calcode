@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from 'react'
 import {
+  BarChart3,
   CheckCircle2,
   Edit3,
   Globe,
@@ -35,7 +36,6 @@ import {
   type RemoteClientSnapshot
 } from '../../platform/remote-client'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileMast } from './MobileMast'
 import { MobileQuotaList } from './MobileQuotaSection'
 
 export interface MobileProfileViewProps {
@@ -46,6 +46,7 @@ export interface MobileProfileViewProps {
   quotaBusy?: boolean
   nowMs?: number
   onRefreshQuota?: () => void
+  onOpenDashboard?: () => void
   onOpenPairFlow: (prefill?: { url?: string; label?: string }) => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
@@ -58,6 +59,7 @@ export function MobileProfileView({
   quotaBusy,
   nowMs,
   onRefreshQuota,
+  onOpenDashboard,
   onOpenPairFlow,
   onToast
 }: MobileProfileViewProps) {
@@ -148,10 +150,6 @@ export function MobileProfileView({
   return (
     <div className="mw mobile-profile flex-1 min-h-0 mobile-scroll-y">
       {toolbar}
-      <MobileMast title={t('我的')} scene="house">
-        <div className="when">{t('个人工作区')}</div>
-      </MobileMast>
-      <div className="divider" />
       <section className="sectionwrap">
         <div className="heading">
           <h2>{t('当前电脑')}</h2>
@@ -231,6 +229,25 @@ export function MobileProfileView({
           </div>
         )}
       </section>
+      {onOpenDashboard && (
+        <>
+          <div className="divider" />
+          <section className="sectionwrap prefs">
+            <button
+              type="button"
+              className="pref"
+              data-tone="brand"
+              data-mobile-profile-dashboard=""
+              onClick={onOpenDashboard}
+            >
+              <BarChart3 size={18} />
+              {t('效能看板')}
+              <span>{t('交付、流效率、Token 与花费')}</span>
+              <ChevronRight size={15} />
+            </button>
+          </section>
+        </>
+      )}
       {quotaSnapshot && onRefreshQuota && (
         <>
           <div className="divider" />

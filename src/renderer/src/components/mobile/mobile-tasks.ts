@@ -60,6 +60,7 @@ export const taskStyles = {
   cancelled: { tone: 'sub', icon: CircleX, label: () => t('已取消') }
 } as const
 export const statuses = Object.keys(taskStyles) as SessionStatus[]
+export const defaultStatuses: SessionStatus[] = statuses.filter((status) => status !== 'completed')
 export const toolLabel = (row: GanttRow) => (row.tool ? formatCliToolLabel(row.tool) : '')
 export const projectLabel = (row: GanttRow) => row.linkedProjectName || row.projectName || t('未分组')
 
@@ -68,17 +69,55 @@ export type TaskFilters = {
   project: string
   tag: string
   priority: TaskPriority | ''
-  status: SessionStatus | ''
+  statuses: SessionStatus[]
 }
-export const emptyFilters: TaskFilters = { query: '', project: '', tag: '', priority: '', status: '' }
+export const emptyFilters: TaskFilters = {
+  query: '',
+  project: '',
+  tag: '',
+  priority: '',
+  statuses: defaultStatuses
+}
+
+export function isAllStatusesSelected(selected: readonly SessionStatus[]): boolean {
+  return statuses.every((status) => selected.includes(status))
+}
+
+export function isDefaultStatusSelection(selected: readonly SessionStatus[]): boolean {
+  return (
+    selected.length === defaultStatuses.length &&
+    defaultStatuses.every((status) => selected.includes(status))
+  )
+}
+
+export function toggleStatusFilter(
+  selected: readonly SessionStatus[],
+  status: SessionStatus
+): SessionStatus[] {
+  return selected.includes(status)
+    ? selected.filter((item) => item !== status)
+    : statuses.filter((item) => item === status || selected.includes(item))
+}
+
+export function formatStatusSelectionLabel(selected: readonly SessionStatus[]): string {
+  if (isAllStatusesSelected(selected)) return t('全部状态')
+  if (selected.length === 0) return t('无选择')
+  if (selected.length === 1) return taskStyles[selected[0]].label()
+  if (selected.length === statuses.length - 1) {
+    const missing = statuses.find((status) => !selected.includes(status))!
+    return t('除{0}外', taskStyles[missing].label())
+  }
+  return selected.map((status) => taskStyles[status].label()).join(' · ')
+}
 
 export function filterTasks(rows: GanttRow[], filters: TaskFilters) {
   const q = filters.query.trim().toLowerCase()
+  const selectedStatuses = filters.statuses ?? defaultStatuses
   return rows
     .filter(
       (row) =>
         (!filters.project || projectLabel(row) === filters.project) &&
-        (!filters.status || row.status === filters.status) &&
+        selectedStatuses.includes(row.status) &&
         (!filters.tag || row.tagName === filters.tag) &&
         (!filters.priority || (row.priority ?? 'P1') === filters.priority) &&
         (!q ||

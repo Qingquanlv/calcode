@@ -120,8 +120,8 @@ const mergeCalendarRanges = mobileAppShellMod.mergeCalendarRanges as (
 
 const MobileGanttView = mobileGanttMod.MobileGanttView as ComponentType<Record<string, unknown>>
 const buildHomeOverview = mobileHomeMod.buildHomeOverview as (
-  rows: unknown[], triage: unknown[], automations: unknown[]
-) => { attentionCount: number; cards: { bucket: string }[] }
+  rows: unknown[], triage: unknown[], automations: unknown[], nowMs?: number
+) => { attentionCount: number; cards: { id: string; bucket: string; row?: unknown }[] }
 const MobileHomeView = mobileHomeMod.MobileHomeView as ComponentType<Record<string, unknown>>
 const MobileOnboardingView = mobileOnboardingMod.MobileOnboardingView as ComponentType<Record<string, unknown>>
 const MobileProfileView = mobileProfileMod.MobileProfileView as ComponentType<Record<string, unknown>>
@@ -305,7 +305,11 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       rowId: 'sample', taskTitle: '核对结果', status: 'questioning', sessionId: 'fixture',
       plannedBlocks: [], turns: [{ waitingPrompt }], tool: 'codex'
     }
-    const overview = buildHomeOverview([row], [], [])
+    const triage = [{
+      itemId: 'codex:fixture', rowId: 'sample', taskTitle: '核对结果', category: 'questioning',
+      tool: 'codex', sessionId: 'fixture', canDirectReply: false, reasons: []
+    }]
+    const overview = buildHomeOverview([row], triage, [])
     const renderHome = (isReadOnly: boolean) => renderToStaticMarkup(createElement(MobileHomeView, {
       overview, nowMs: 0, isReadOnly, onSendSessionReply: async () => {}
     }))
@@ -318,8 +322,12 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(renderHome(true)).not.toContain('aria-label="编辑回复"')
     expect(row.turns[0].waitingPrompt).toBe(waitingPrompt)
     const noSession = { ...row, sessionId: null, tool: null, plannedBlocks: [{ eventId: 'plan' }] }
+    const noSessionTriage = [{
+      itemId: 'event:plan', rowId: 'sample', eventId: 'plan', taskTitle: '核对结果',
+      category: 'questioning', tool: 'event', sessionId: 'plan', canDirectReply: false, reasons: []
+    }]
     const noReply = renderToStaticMarkup(createElement(MobileHomeView, {
-      overview: buildHomeOverview([noSession], [], []), nowMs: 0, isReadOnly: false, onSendSessionReply: vi.fn()
+      overview: buildHomeOverview([noSession], noSessionTriage, []), nowMs: 0, isReadOnly: false, onSendSessionReply: vi.fn()
     }))
     expect(noReply).not.toContain('aria-label="编辑回复"')
   })
@@ -330,8 +338,14 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       status, rowId: String(i), taskTitle: '核对清单 ' + i, tagName: '核对清单', plannedBlocks: [],
       turns: [{ waitingPrompt: '[交付包](</tmp/report/file…' }]
     }))
+    const triage = rows
+      .filter((r) => r.status === 'questioning' || r.status === 'error' || r.status === 'answered')
+      .map((r) => ({
+        itemId: `t-${r.rowId}`, rowId: r.rowId, taskTitle: r.taskTitle,
+        category: r.status, tool: 'codex', sessionId: `s-${r.rowId}`, reasons: []
+      }))
     const home = renderToStaticMarkup(createElement(MobileHomeView, {
-      overview: buildHomeOverview(rows, [], []), nowMs, isReadOnly: true,
+      overview: buildHomeOverview(rows, triage, []), nowMs, isReadOnly: true,
       rows, events: [{ eventId: 'meeting', title: '早会', startAt: nowMs, endAt: nowMs + 900000 }]
     }))
     expect(home).toContain('需要我处理')
@@ -345,15 +359,19 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(home).toContain('核对清单 3')
     expect(home).not.toContain('核对清单 4')
     expect(home).not.toContain('确认验收')
-    const tasks = renderToStaticMarkup(createElement(MobileTaskListView, { rows, projects: [], tags: [] }))
-    for (const row of rows.slice(0, -1)) expect(tasks).toContain(row.taskTitle)
-    expect(tasks).toContain('aria-expanded="false"')
-    expect(tasks).not.toContain(rows[5].taskTitle)
-    const completed = renderToStaticMarkup(createElement(MobileTaskListView, {
-      rows, filters: { query: '', project: '', tag: '', priority: '', status: 'completed' }
+    const scheduledRows = rows.map((row, i) => ({
+      ...row,
+      plannedBlocks: [{ eventId: `ev-${i}`, startAt: nowMs + i * 3600_000, endAt: nowMs + (i + 1) * 3600_000, calendarName: 'Work' }]
     }))
-    expect(completed).toContain(rows[5].taskTitle)
-    expect(completed).not.toContain(rows[0].taskTitle)
+    const tasks = renderToStaticMarkup(createElement(MobileTaskListView, { rows: scheduledRows, day: nowMs, nowMs, projects: [], tags: [] }))
+    for (const row of scheduledRows.slice(0, -1)) expect(tasks).toContain(row.taskTitle)
+    expect(tasks).toContain('aria-expanded="false"')
+    expect(tasks).not.toContain(scheduledRows[5].taskTitle)
+    const completed = renderToStaticMarkup(createElement(MobileTaskListView, {
+      rows: scheduledRows, day: nowMs, nowMs, filters: { query: '', project: '', tag: '', priority: '', statuses: ['completed'] }
+    }))
+    expect(completed).toContain(scheduledRows[5].taskTitle)
+    expect(completed).not.toContain(scheduledRows[0].taskTitle)
     expect(tasks).not.toContain('#核对清单')
   })
 
@@ -388,8 +406,12 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     const rows = [...Array(7).fill('error'), 'answered', 'questioning'].map((status, i) => ({
       rowId: String(i), taskTitle: '处理事项' + i, status, plannedBlocks: [], turns: []
     }))
+    const triage = rows.map((r) => ({
+      itemId: `t-${r.rowId}`, rowId: r.rowId, taskTitle: r.taskTitle,
+      category: r.status, tool: 'codex', sessionId: `s-${r.rowId}`, reasons: []
+    }))
     const html = renderToStaticMarkup(createElement(MobileHomeView, {
-      rows, overview: buildHomeOverview(rows, [], []), nowMs: 0, events: []
+      rows, overview: buildHomeOverview(rows, triage, []), nowMs: 0, events: []
     }))
     expect(html.match(/<article class="mobile-decision"/g)).toHaveLength(4)
     expect(html).toContain('处理事项0')
@@ -398,23 +420,28 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(html).toContain('查看全部 9 条')
   })
 
-  it('shows the view switcher and row status with shared filters collapsed', () => {
+  it('shows the calendar and gantt view switcher with shared filters collapsed', () => {
+    const day = new Date(2026, 11, 29, 9).getTime()
     const html = renderToStaticMarkup(createElement(MobileTaskListView, {
-      rows: [{ rowId: 'example', status: 'answered', taskTitle: '核对结果', sessionId: 'fixture' }],
-      projects: [], tags: []
+      rows: [{
+        rowId: 'example', status: 'answered', taskTitle: '核对结果', sessionId: 'fixture',
+        plannedBlocks: [{ eventId: 'ev-1', startAt: day, endAt: day + 3600_000, calendarName: 'Work' }]
+      }],
+      day, nowMs: day, projects: [], tags: []
     }))
     expect(html).toContain('aria-label="搜索任务、项目、标签..." aria-expanded="false"')
     expect(html).toContain('aria-label="更多筛选条件" aria-expanded="false"')
     expect(html).not.toContain('<select')
     expect(html).not.toContain('type="search"')
     expect(html).toContain('>待验收<')
-    for (const mode of ['list', 'calendar', 'gantt']) {
+    expect(html).not.toContain('data-mobile-tasks-view="list"')
+    for (const mode of ['calendar', 'gantt']) {
       expect(html).toContain('data-mobile-tasks-view="' + mode + '"')
     }
     expect(html).toContain('aria-label="查看会话 · 核对结果"')
   })
 
-  it('schedules all links of one task across the three views without duplicating the task', async () => {
+  it('schedules all links of one task across calendar and gantt without duplicating the task', async () => {
     const { withTaskSchedule } = await vi.importActual<{
       withTaskSchedule: (rows: GanttRow[], taskKey: string, event: CalendarEventItem) => GanttRow[]
     }>('../src/renderer/src/components/mobile/mobile-tasks')
@@ -426,19 +453,20 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     })) as unknown as GanttRow[]
     const render = (view: string, items: GanttRow[], onSchedule?: () => void) =>
       renderToStaticMarkup(createElement(MobileTaskListView, { view, rows: items, day, nowMs: day, onSchedule }))
-    expect(render('list', rows)).not.toContain('安排时间')
-    expect(render('list', rows, vi.fn())).toContain('安排时间 · Review')
+    expect(render('calendar', rows)).toContain('未排期')
     const updated = withTaskSchedule(rows, 'task', event)
     expect(updated.map(row => row.plannedBlocks.length)).toEqual([1, 1, 0])
     expect(withTaskSchedule(updated, 'task', event)).toEqual(updated)
     expect(rows[0].plannedBlocks).toEqual([])
-    for (const view of ['list', 'calendar', 'gantt']) {
+    for (const view of ['calendar', 'gantt']) {
       const html = render(view, updated.slice(0, 1), vi.fn())
       expect(html).toContain('Review')
       expect(html).not.toContain('安排时间')
       expect(html).not.toContain('未排期')
-      if (view !== 'gantt') expect(html).toContain('09:00')
-      if (view === 'calendar') expect(html).toContain('10:30')
+      if (view === 'calendar') {
+        expect(html).toContain('09:00')
+        expect(html).toContain('10:30')
+      }
     }
   })
 
@@ -451,16 +479,15 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       { ...task, rowId: 'c', taskTitle: 'Check backlog', plannedBlocks: [] }]
     const render = (view: string, day = at(31)) => renderToStaticMarkup(createElement(MobileTaskListView, {
       view, rows, day, nowMs: at(31), events: [{ title: 'Unrelated meeting', ...block }],
-      filters: { query: 'check', project: 'Mobile', tag: '', status: 'answered', priority: '' }
+      filters: { query: 'check', project: 'Mobile', tag: '', statuses: ['answered'], priority: '' }
     }))
-    for (const mode of ['calendar', 'list', 'gantt']) {
+    for (const mode of ['calendar', 'gantt']) {
       const html = render(mode)
       expect(html).toContain('Check boundary')
       expect(html).not.toContain('Check filter')
       expect(html).not.toContain('Unrelated meeting')
       expect(html).toContain('未排期')
     }
-    expect(render('list')).toContain('Check backlog')
     expect(render('calendar')).not.toContain('Check backlog')
     expect(render('calendar')).not.toContain('当天任务')
     expect(render('calendar').match(/class="slotcard"/g)).toHaveLength(1)
@@ -647,7 +674,10 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     const rows = ['answering', 'answered', 'completed', 'error'].map(status => ({
       rowId: status, taskTitle: status, status, plannedBlocks: [], turns: []
     }))
-    const triage = [{ rowId: 'error', category: 'error', tool: 'event', reasons: [] }]
+    const triage = [
+      { itemId: 't-err', rowId: 'error', taskTitle: 'error', category: 'error', tool: 'event', reasons: [] },
+      { itemId: 't-rev', rowId: 'answered', taskTitle: 'answered', category: 'answered', tool: 'codex', sessionId: 's-ans', reasons: [] }
+    ]
     const overview = buildHomeOverview(rows, triage, [])
     expect(overview.attentionCount).toBe(2)
     expect(overview.cards.map(card => card.bucket)).toEqual(['error', 'review', 'running'])
@@ -657,6 +687,32 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(html).toContain('需要我处理')
     expect(html.match(/<article class="mobile-decision"/g)).toHaveLength(2)
     expect(html).not.toContain('确认验收')
+  })
+
+  it('uses triageItems as the sole attention source and excludes stale historical answering rows from running', () => {
+    const nowMs = new Date(2026, 11, 30, 12, 0).getTime()
+    const eightDaysAgo = nowMs - 8 * 24 * 60 * 60_000
+    const tenMinutesAgo = nowMs - 10 * 60_000
+    const rows = [
+      // Dismissed / completed historical rows excluded by TriageQueueService: must NEVER resurface
+      { rowId: 'dismissed-q', taskTitle: 'Old Question', status: 'questioning', tool: 'antigravity', sessionId: 's1', plannedBlocks: [], turns: [], lastMessageTs: eightDaysAgo },
+      { rowId: 'dismissed-err', taskTitle: 'Old Error', status: 'error', tool: 'agy', sessionId: 's2', plannedBlocks: [], turns: [], lastMessageTs: eightDaysAgo },
+      { rowId: 'dismissed-ans', taskTitle: 'Old Answered', status: 'answered', tool: 'codex', sessionId: 's3', plannedBlocks: [], turns: [], lastMessageTs: eightDaysAgo },
+      // Stale 8-day-old answering session with no live automation: must NOT count as running
+      { rowId: 'stale-run', taskTitle: 'Stale Run', status: 'answering', tool: 'agy', sessionId: 's4', plannedBlocks: [], turns: [], startedAt: eightDaysAgo, lastMessageTs: eightDaysAgo },
+      // Genuinely active answering session today: MUST count as running
+      { rowId: 'live-run', taskTitle: 'Live Run', status: 'answering', tool: 'codex', sessionId: 's5', plannedBlocks: [], turns: [], startedAt: tenMinutesAgo, lastMessageTs: tenMinutesAgo }
+    ]
+    const overview = buildHomeOverview(rows, [], [], nowMs)
+    expect(overview.attentionCount).toBe(0)
+    expect(overview.cards.map((c) => c.id)).toEqual(['row:live-run'])
+    expect(overview.cards.map((c) => c.bucket)).toEqual(['running'])
+    const html = renderToStaticMarkup(createElement(MobileHomeView, {
+      overview, rows, events: [], nowMs, isReadOnly: false
+    }))
+    expect(html).toContain('当前没有待处理的阻塞任务')
+    expect(html).not.toContain('<article class="mobile-decision"')
+    expect(html).toContain('1 项运行中')
   })
 
   it('generates valid QR matrices and SVG markup for pairing URLs', () => {
@@ -697,6 +753,9 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       scope: 'read', sensitive: false
     })
     expect(getRemoteChannelPolicy(IPC_REQUESTS.refreshQuota)).toMatchObject({
+      scope: 'read', sensitive: false
+    })
+    expect(getRemoteChannelPolicy(IPC_REQUESTS.getDashboardSnapshot)).toMatchObject({
       scope: 'read', sensitive: false
     })
     expect(isRemoteScopeAllowed('read', 'read')).toBe(true)

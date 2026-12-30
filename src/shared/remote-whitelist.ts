@@ -24,6 +24,7 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'getBoard', scope: 'read' },
   { method: 'getSessionDetail', scope: 'read' },
   { method: 'searchSessions', scope: 'read' },
+  { method: 'getDashboardSnapshot', scope: 'read' },
   { method: 'listReviewReports', scope: 'read' },
   { method: 'listCalendars', scope: 'read' },
   { method: 'listCalendarEvents', scope: 'read' },

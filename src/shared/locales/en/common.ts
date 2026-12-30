@@ -439,7 +439,6 @@ export default {
   '全部项目': 'All projects',
   '六': 'S',
   '兼容的个人网络环境': 'Compatible Self-Hosted Networks',
-  '列表': 'List',
   '创建任务失败': 'Failed to create task',
   '创建定时排期': 'Create Scheduled Task',
   '删除任务配置': 'Delete Automation Config',
@@ -647,7 +646,6 @@ export default {
   '{0} 项运行中': '{0} running',
   '上一周': 'Previous week',
   '下一周': 'Next week',
-  '个人工作区': 'Personal workspace',
   '仅看未读': 'Unread only',
   '今日进度': 'Today’s progress',
   '任务名称': 'Task name',
@@ -681,5 +679,13 @@ export default {
   '确认执行此敏感操作？': 'Confirm this sensitive action?',
   '确认收口该标签目标并清理干净 Worktree？': 'Close this tag goal and remove clean worktrees?',
   '确认执行本次单次授权？': 'Approve this single-run execution?',
-  '记忆治理': 'Memory review'
+  '记忆治理': 'Memory review',
+  '进入主会话': 'Open main chat',
+  '去主会话诊断': 'Diagnose in chat',
+  '已收口标签 ({0})': 'Closed tags ({0})',
+  '展开其余 {0} 个标签': 'Show {0} more tags',
+  '收起更多标签': 'Show fewer tags',
+  '交付、流效率、Token 与花费': 'Delivery, flow efficiency, tokens and cost',
+  '当前范围暂无标签统计': 'No tag metrics in this range',
+  '当前范围暂无活跃智能体': 'No active agents in this range'
 } as const

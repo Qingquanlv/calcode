@@ -25,6 +25,7 @@ export interface MobileGanttViewProps {
   nowMs: number
   day: number
   onDayChange: (day: number) => void
+  initialGroupBy?: MobileGanttGroupBy
   isReadOnly?: boolean
   onSelectRow: (row: GanttRow) => void
   onRescheduleRow?: (row: GanttRow, startAt: number, endAt: number) => Promise<void>
@@ -86,13 +87,14 @@ export function MobileGanttView({
   nowMs,
   day = nowMs,
   onDayChange,
+  initialGroupBy = 'project',
   isReadOnly = false,
   onSelectRow,
   onRescheduleRow
 }: MobileGanttViewProps) {
   const rows = useMemo(() => allRows.filter(row => row.plannedBlocks.length > 0), [allRows])
   const [scale, setScale] = useState<MobileGanttScale>('week')
-  const [groupBy, setGroupBy] = useState<MobileGanttGroupBy>('project')
+  const [groupBy, setGroupBy] = useState<MobileGanttGroupBy>(initialGroupBy)
   const [scope, setScope] = useState<MobileGanttScope>('window')
   const [zoomFactor, setZoomFactor] = useState(1)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
@@ -350,7 +352,7 @@ export function MobileGanttView({
           : groupBy === 'tag'
             ? row.tagName
               ? `#${row.tagName}`
-              : t('未分组标签')
+              : t('独立任务')
             : projectLabel(row)
       const list = map.get(key) ?? []
       list.push(entry)
@@ -384,8 +386,8 @@ export function MobileGanttView({
 
             {(
               [
-                { id: 'project', label: t('按项目') },
                 { id: 'tag', label: t('按标签') },
+                { id: 'project', label: t('按项目') },
                 { id: 'all', label: t('不分组') }
               ] as const
             ).map((g) => (

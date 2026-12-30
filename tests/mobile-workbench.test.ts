@@ -56,8 +56,23 @@ describe('Android workspace', () => {
     reasons: [],
     analysis: { quickOptions: [{ label: 'Later', reply: 'After lunch' }] }
   }
+  const toTriage = (list: typeof rows, revision = 1) =>
+    list.map((row, idx) =>
+      idx === 0
+        ? { ...triage, rowId: row.rowId, itemId: 'item', taskTitle: row.taskTitle, lastMessageTs: revision }
+        : {
+            rowId: row.rowId,
+            itemId: `item-${row.rowId}`,
+            taskTitle: row.taskTitle,
+            tool: 'codex',
+            category: row.status === 'questioning' ? 'questioning' : row.status === 'error' ? 'error' : 'answered',
+            canDirectReply: false,
+            reasons: [],
+            lastMessageTs: revision
+          }
+    )
   function Workbench({ revision = 1, hostId = 'desktop' }) {
-    const overview = buildHomeOverview(rows, [{ ...triage, lastMessageTs: revision }], [
+    const overview = buildHomeOverview(rows, toTriage(rows, revision), [
       { eventId: 'block1', agentTool: 'codex', status: 'failed' }
     ])
     const queue = useHomeAction(overview.cards, hostId, true, notify)
@@ -252,7 +267,7 @@ describe('Android workspace', () => {
       root.render(
         createElement(MobileHomeView, {
           toolbar: createElement('header', null, 'CalCode'),
-          overview: buildHomeOverview(items, [], []),
+          overview: buildHomeOverview(items, toTriage(items), []),
           rows: items,
           nowMs: 100,
           events: [{ eventId: 'block0', startAt: 100, endAt: 500 }],
@@ -563,5 +578,672 @@ describe('Android workspace', () => {
       for (const cb of listeners) cb()
     })
     expect(host.querySelector('[data-mobile-shell]')).toBeTruthy()
+  })
+
+  it('defaults calendar status filters to exclude completed tasks and supports multi-select toggling without closing the filter sheet', async () => {
+    const { useState } = await import('react')
+    const { MobileTaskListView } = await vi.importActual<{
+      MobileTaskListView: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileTaskListView')
+    const { emptyFilters } = await vi.importActual<{
+      emptyFilters: Record<string, unknown>
+    }>('../src/renderer/src/components/mobile/mobile-tasks')
+
+    const day = new Date(2026, 11, 30, 9, 0).getTime()
+    const calendarRows = (['answering', 'questioning', 'unlinked', 'completed'] as const).map((status, idx) => ({
+      rowId: `cal-${status}`,
+      taskKey: `cal-${status}`,
+      taskTitle: `Calendar Task ${status}`,
+      projectName: 'CalCode',
+      status,
+      turns: [],
+      plannedBlocks: [
+        { eventId: `ev-${status}`, startAt: day + idx * 3600_000, endAt: day + (idx + 1) * 3600_000, calendarName: 'Work' }
+      ]
+    }))
+
+    function Harness() {
+      const [filters, setFilters] = useState(emptyFilters)
+      return createElement(MobileTaskListView, {
+        rows: calendarRows,
+        events: [],
+        nowMs: day,
+        day,
+        onDay: vi.fn(),
+        view: 'calendar',
+        onView: vi.fn(),
+        filters,
+        onFilters: setFilters,
+        onSelectRow: vi.fn(),
+        onOpenSession: vi.fn(),
+        renderAdvanced: () => null
+      })
+    }
+
+    await act(async () => root.render(createElement(Harness)))
+    // Default: completed is unchecked, active & unlinked tasks are visible
+    expect(host.textContent).toContain('Calendar Task answering')
+    expect(host.textContent).toContain('Calendar Task questioning')
+    expect(host.textContent).toContain('Calendar Task unlinked')
+    expect(host.textContent).not.toContain('Calendar Task completed')
+
+    // Open filter sheet
+    await click('button[aria-label="更多筛选条件"]')
+    const findCheckbox = (label: string) =>
+      Array.from(host.querySelectorAll<HTMLButtonElement>('[role="checkbox"]')).find((el) =>
+        el.textContent?.includes(label)
+      )
+
+    expect(findCheckbox('全部状态')?.getAttribute('aria-checked')).toBe('false')
+    expect(findCheckbox('运行中')?.getAttribute('aria-checked')).toBe('true')
+    expect(findCheckbox('已完成')?.getAttribute('aria-checked')).toBe('false')
+
+    // Checking 已完成 keeps the sheet open and shows completed tasks alongside others
+    await act(async () => findCheckbox('已完成')!.click())
+    expect(host.querySelector('[role="dialog"]')).toBeTruthy()
+    expect(findCheckbox('已完成')?.getAttribute('aria-checked')).toBe('true')
+    expect(findCheckbox('全部状态')?.getAttribute('aria-checked')).toBe('true')
+    expect(host.textContent).toContain('Calendar Task completed')
+
+    // Tapping 全部状态 when all selected clears all, then multi-selecting 运行中 + 已完成 shows exactly those two
+    await act(async () => findCheckbox('全部状态')!.click())
+    expect(findCheckbox('运行中')?.getAttribute('aria-checked')).toBe('false')
+    expect(findCheckbox('已完成')?.getAttribute('aria-checked')).toBe('false')
+    await act(async () => findCheckbox('运行中')!.click())
+    await act(async () => findCheckbox('已完成')!.click())
+    expect(host.querySelector('[role="dialog"]')).toBeTruthy()
+    expect(host.textContent).toContain('Calendar Task answering')
+    expect(host.textContent).toContain('Calendar Task completed')
+    expect(host.textContent).not.toContain('Calendar Task questioning')
+    expect(host.textContent).not.toContain('Calendar Task unlinked')
+
+    // Resetting restores default (已完成 unchecked) and closes the sheet
+    const resetBtn = Array.from(host.querySelectorAll<HTMLButtonElement>('button.pick')).find((el) =>
+      el.textContent?.includes('重置筛选')
+    )
+    expect(resetBtn).toBeTruthy()
+    await act(async () => resetBtn!.click())
+    expect(host.querySelector('[role="dialog"]')).toBeNull()
+    expect(host.textContent).toContain('Calendar Task answering')
+    expect(host.textContent).not.toContain('Calendar Task completed')
+  })
+
+  it('groups mobile Gantt by tag by default (with standalone tasks at bottom) and switches cleanly to project grouping', async () => {
+    const { MobileTaskListView } = await vi.importActual<{
+      MobileTaskListView: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileTaskListView')
+    const { emptyFilters } = await vi.importActual<{
+      emptyFilters: Record<string, unknown>
+    }>('../src/renderer/src/components/mobile/mobile-tasks')
+
+    const day = new Date(2026, 11, 30, 9, 0).getTime()
+    const ganttRows = [
+      {
+        rowId: 'r-standalone',
+        taskKey: 'r-standalone',
+        taskTitle: 'Standalone Work',
+        projectName: 'demo-web',
+        status: 'unlinked',
+        turns: [],
+        plannedBlocks: [{ eventId: 'ev-s', startAt: day, endAt: day + 3600_000, calendarName: 'Work' }]
+      },
+      {
+        rowId: 'r-tagged',
+        taskKey: 'r-tagged',
+        taskTitle: 'Tagged Work',
+        projectName: 'calcode',
+        tagId: 'tag-launch',
+        tagName: '上线前准备',
+        status: 'answering',
+        turns: [],
+        plannedBlocks: [{ eventId: 'ev-t', startAt: day, endAt: day + 7200_000, calendarName: 'Work' }]
+      }
+    ]
+    const renderAdvanced = vi.fn(() => null)
+
+    await act(async () =>
+      root.render(
+        createElement(MobileTaskListView, {
+          rows: ganttRows,
+          events: [],
+          nowMs: day,
+          day,
+          onDay: vi.fn(),
+          view: 'gantt',
+          onView: vi.fn(),
+          filters: emptyFilters,
+          onFilters: vi.fn(),
+          onSelectRow: vi.fn(),
+          onOpenSession: vi.fn(),
+          renderAdvanced
+        })
+      )
+    )
+
+    const tagBtn = host.querySelector<HTMLButtonElement>('[data-mobile-gantt-group="tag"]')
+    const projBtn = host.querySelector<HTMLButtonElement>('[data-mobile-gantt-group="project"]')
+    expect(tagBtn?.getAttribute('aria-pressed')).toBe('true')
+    expect(projBtn?.getAttribute('aria-pressed')).toBe('false')
+
+    const groupTitles = () =>
+      Array.from(host.querySelectorAll('.groupname b')).map((el) => el.textContent)
+    // Tagged groups come first, standalone untagged tasks at the bottom
+    expect(groupTitles()).toEqual(['上线前准备', '独立任务'])
+
+    // Switching to project grouping regroups by projectName (status-sorted: answering calcode before unlinked demo-web)
+    await act(async () => projBtn!.click())
+    expect(projBtn?.getAttribute('aria-pressed')).toBe('true')
+    expect(groupTitles()).toEqual(['calcode', 'demo-web'])
+
+    // Switching back to tag grouping restores tag headers
+    await act(async () => tagBtn!.click())
+    expect(groupTitles()).toEqual(['上线前准备', '独立任务'])
+  })
+
+  it('collapses closed tags by default in MobileChatView and expands them on toggle', async () => {
+    const { MobileChatView } = await vi.importActual<{
+      MobileChatView: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileChatView')
+    vi.stubGlobal('api', {
+      getTaskChatHistory: vi.fn(async () => [])
+    })
+    const onSelectTagId = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(MobileChatView, {
+          mainChat: false,
+          onMainChat: vi.fn(),
+          tags: [
+            {
+              id: 'tag-open',
+              name: '活跃标签',
+              projectId: null,
+              projectName: null,
+              goal: '持续推进中',
+              orchestrationState: 'active',
+              createdAt: 1,
+              updatedAt: 2
+            },
+            {
+              id: 'tag-closed',
+              name: '已归档标签',
+              projectId: null,
+              projectName: null,
+              goal: '已完成收口',
+              orchestrationState: 'closed',
+              createdAt: 1,
+              updatedAt: 1
+            }
+          ],
+          activeTagId: null,
+          onSelectTagId,
+          rows: [],
+          triageItems: [],
+          attachedRows: [],
+          attachedEvents: [],
+          isReadOnly: false,
+          selectedSessionRowId: null,
+          onSelectSessionRowId: vi.fn(),
+          onToggleAttachRow: vi.fn(),
+          onRemoveAttachedRow: vi.fn(),
+          onRemoveAttachedEvent: vi.fn(),
+          onClearChatAttachments: vi.fn(),
+          windowStart: 0,
+          windowEnd: 1000,
+          nowMs: 500,
+          onSelectRowById: vi.fn(),
+          onOpenCalendarDate: vi.fn(),
+          onRefreshTriage: vi.fn(),
+          onBoardChanged: vi.fn(),
+          onCalendarMutated: vi.fn(),
+          onSummaryUpdated: vi.fn(),
+          onToast: vi.fn(),
+          onTask: vi.fn()
+        })
+      )
+    )
+
+    expect(host.textContent).toContain('活跃标签')
+    expect(host.textContent).not.toContain('已归档标签')
+    const toggle = host.querySelector<HTMLButtonElement>('[data-mobile-closed-tags-toggle]')
+    expect(toggle).toBeTruthy()
+    expect(toggle?.getAttribute('aria-expanded')).toBe('false')
+    expect(toggle?.textContent).toContain('已收口标签 (1)')
+
+    await act(async () => toggle!.click())
+    expect(toggle?.getAttribute('aria-expanded')).toBe('true')
+    expect(host.textContent).toContain('已归档标签')
+  })
+
+  it('renders the docked Pending Decisions bar inside Mobile Main Chat collapsed by default and expands A/B/C options on tap', async () => {
+    const { MobileChatView } = await vi.importActual<{
+      MobileChatView: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileChatView')
+    vi.stubGlobal('api', {
+      getTaskChatHistory: vi.fn(async () => []),
+      getTaskChatMemoryStatus: vi.fn(async () => null),
+      getSettings: vi.fn(async () => ({ llmProviders: [] })),
+      getAgentLaunchOptions: vi.fn(async () => []),
+      getTaskChatStates: vi.fn(async () => ({})),
+      onTaskChatProgress: vi.fn(() => () => {}),
+      onTaskChatState: vi.fn(() => () => {}),
+      onTaskChatUpdated: vi.fn(() => () => {}),
+      onVoiceInputEvent: vi.fn(() => () => {})
+    })
+    await act(async () =>
+      root.render(
+        createElement(MobileChatView, {
+          mainChat: true,
+          onMainChat: vi.fn(),
+          tags: [],
+          activeTagId: null,
+          onSelectTagId: vi.fn(),
+          rows,
+          triageItems: [
+            {
+              ...triage,
+              itemId: 'item-dock-1',
+              taskTitle: '应用模块迁移验收',
+              waitingSinceAt: Date.now() - 180_000,
+              lastMessageTs: Date.now() - 60_000,
+              latestPromptSnippet: '是否保留本地分支？',
+              analysis: {
+                blockerSummary: '需要确认是否保留本地分支',
+                riskLevel: 'low',
+                riskReason: '常规确认',
+                recommendedReply: '保留本地分支',
+                quickOptions: [{ label: '保留分支', reply: '保留本地分支' }],
+                analyzedAt: Date.now() - 60_000
+              }
+            }
+          ],
+          attachedRows: [],
+          attachedEvents: [],
+          isReadOnly: false,
+          selectedSessionRowId: null,
+          onSelectSessionRowId: vi.fn(),
+          onToggleAttachRow: vi.fn(),
+          onRemoveAttachedRow: vi.fn(),
+          onRemoveAttachedEvent: vi.fn(),
+          onClearChatAttachments: vi.fn(),
+          windowStart: 0,
+          windowEnd: 1000,
+          nowMs: 500,
+          onSelectRowById: vi.fn(),
+          onOpenCalendarDate: vi.fn(),
+          onRefreshTriage: vi.fn(),
+          onBoardChanged: vi.fn(),
+          onCalendarMutated: vi.fn(),
+          onSummaryUpdated: vi.fn(),
+          onToast: vi.fn(),
+          onTask: vi.fn()
+        })
+      )
+    )
+
+    // Dock bar is visible and collapsed by default
+    expect(host.textContent).toContain('待决策')
+    expect(host.textContent).toContain('应用模块迁移验收')
+    expect(host.querySelector('[role="radiogroup"]')).toBeNull()
+
+    // Clicking the collapsed dock bar expands the full A/B/C decision card
+    const expandBtn = host.querySelector<HTMLButtonElement>('button[title="展开待决策卡片"]')
+    expect(expandBtn).toBeTruthy()
+    await act(async () => expandBtn!.click())
+    expect(host.querySelector('[role="radiogroup"]')).toBeTruthy()
+  })
+
+  it('renders MobileDashboardView metrics, switches periods/dimensions, diagnoses via Main Chat, and retries errors', async () => {
+    const { MobileDashboardView } = await vi.importActual<{
+      MobileDashboardView: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileDashboardView')
+
+    const makeSnapshot = (range: 'today' | 'week' | 'month') => ({
+      range,
+      rangeLabel: range === 'today' ? '今日' : range === 'week' ? '本周' : '本月',
+      prevLabel: '环比上期',
+      startAt: new Date(2026, 11, 30, 0, 0).getTime(),
+      endAt: new Date(2026, 11, 30, 23, 59).getTime(),
+      generatedAt: new Date(2026, 11, 30, 14, 0).getTime(),
+      summary: {
+        prevStartAt: new Date(2026, 11, 29, 0, 0).getTime(),
+        prevEndAt: new Date(2026, 11, 29, 23, 59).getTime(),
+        targets: {
+          taskDelivery: 2,
+          taskOnTimePct: 80,
+          taskMedianCycleHours: 4,
+          cycleInDays: false,
+          subtaskDelivery: 5,
+          subtaskAvgMin: 45,
+          subtaskConcurrencyMin: 1.5,
+          subtaskConcurrencyMax: 3,
+          costBudgetUsd: 10
+        },
+        taskOnTimeDone: 4,
+        taskTotalCycleMs: 3600_000,
+        subDone: 5,
+        subInProg: 2,
+        subTodo: 1,
+        subOnTimeDone: 4,
+        subTotalDurMs: 7200_000,
+        subActiveCount: 7,
+        subConcurrencyPeak: 3,
+        avgTokensPerSubtask: 120_000,
+        totalCostUsd: 2.35
+      },
+      taskKpis: [
+        { id: 'task_delivery', title: '标签交付', bigVal: '2', deltaText: '+1', deltaGood: true, passed: true, sub: '' },
+        { id: 'task_ontime', title: '任务按时率', bigVal: '80%', deltaText: '+5%', deltaGood: true, passed: true, sub: '4/5' }
+      ],
+      subtaskKpis: [
+        { id: 'subtask_delivery', title: '任务交付', bigVal: range === 'week' ? '18' : '5', deltaText: '+2', deltaGood: true, passed: true, sub: '' },
+        { id: 'subtask_avg_duration', title: '任务平均耗时', bigVal: '32m', deltaText: '-5m', deltaGood: true, passed: true, sub: '' },
+        { id: 'subtask_concurrency', title: '平均并行度', bigVal: '2.1×', deltaText: '+0.3×', deltaGood: true, passed: true, sub: '' }
+      ],
+      tokenKpis: [
+        { id: 'total_tokens', title: '总 Token', bigVal: '840K', deltaText: '+12%', deltaGood: null, passed: null, sub: '' },
+        { id: 'est_cost', title: '预估花费', bigVal: '$2.35', deltaText: '-$0.40', deltaGood: true, passed: null, sub: '' },
+        { id: 'avg_tokens_per_task', title: '单任务平均 Token', bigVal: '120K', deltaText: '', deltaGood: null, passed: null, sub: '' }
+      ],
+      tasks: [
+        {
+          id: 'tag-1',
+          name: '安卓端优化',
+          status: 'in_progress',
+          onTime: true,
+          health: 90,
+          cycleMs: 3600_000,
+          doneSubtasks: 3,
+          totalSubtasks: 4,
+          inProgSubtasks: 1,
+          todoSubtasks: 0,
+          plannedMs: 7200_000,
+          actualAiMs: 3600_000,
+          actualSpanMs: 4200_000,
+          totalTokens: 500_000,
+          estimatedCostUsd: 1.4,
+          tokenEstimated: false,
+          commits: 3,
+          lastActiveAt: Date.now(),
+          risks: [],
+          activeBlockedCount: 0,
+          activeOverdueCount: 0,
+          activeReviewCount: 1
+        }
+      ],
+      subtasks: [
+        {
+          taskKey: 'sub-1',
+          taskGroupName: '安卓端优化',
+          title: '补齐移动端效能看板',
+          priority: 'P1',
+          status: 'answered',
+          tool: 'codex',
+          sessionId: 'sess-1',
+          rowId: 'row-1',
+          plannedMs: 3600_000,
+          plannedEndAt: null,
+          startedAt: null,
+          endedAt: null,
+          completedAt: null,
+          aiMs: 1800_000,
+          waitMs: 600_000,
+          askMs: 0,
+          turns: 3,
+          overdueMs: 0,
+          totalTokens: 250_000,
+          estimatedCostUsd: 0.75,
+          tokenEstimated: false,
+          isManuallyCompleted: false
+        }
+      ],
+      agents: [
+        {
+          tool: 'codex',
+          label: 'Codex',
+          sessions: 4,
+          completedRate: 75,
+          p50TurnMs: 120_000,
+          askRate: 10,
+          avgCloseTurns: 3,
+          errorRate: 0,
+          totalTokens: 600_000,
+          estimatedCostUsd: 1.8,
+          avgTokensPerSession: 150_000,
+          tokenEstimated: false,
+          profile: '适合长链路编码'
+        }
+      ],
+      trend: [],
+      flow: {
+        aiMs: 5400_000,
+        waitMs: 1800_000,
+        askMs: 300_000,
+        flowEfficiencyPct: 72,
+        p50HumanLatencyMs: 300_000,
+        peakAgentConcurrency: 3,
+        lowTurnPassRatePct: 80
+      },
+      tokenBreakdown: {
+        inputTokens: 500_000,
+        outputTokens: 140_000,
+        cachedTokens: 200_000,
+        totalTokens: 840_000,
+        inputSharePct: 60,
+        outputSharePct: 16,
+        cacheHitPct: 40,
+        cacheSavedUsd: 0.55,
+        hasEstimated: false
+      },
+      automation: {
+        created: 6,
+        missed: 0,
+        failed: 1,
+        pending: 2,
+        successRatePct: 86
+      }
+    })
+
+    const getDashboardSnapshot = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('network boom'))
+      .mockImplementation(async ({ range }: { range: 'today' | 'week' | 'month' }) => makeSnapshot(range))
+    vi.stubGlobal('api', { getDashboardSnapshot })
+
+    const onBack = vi.fn()
+    const onOpenMainChat = vi.fn()
+    const onSelectSubtask = vi.fn()
+
+    await act(async () =>
+      root.render(
+        createElement(MobileDashboardView, {
+          onBack,
+          onOpenMainChat,
+          onSelectSubtask,
+          isReadOnly: false
+        })
+      )
+    )
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain('network boom')
+
+    // Retry loads snapshot cleanly
+    await click('.md-error button')
+    expect(host.textContent).toContain('效能看板')
+    expect(host.textContent).toContain('80%')
+    expect(host.textContent).toContain('流效率 · 72%')
+    expect(host.textContent).toContain('安卓端优化')
+
+    // Switch period to week
+    await click('[data-mobile-dashboard-period="week"]')
+    expect(getDashboardSnapshot).toHaveBeenLastCalledWith({
+      range: 'week',
+      taskGroupName: null,
+      tool: null
+    })
+    expect(host.textContent).toContain('18')
+
+    // Switch to subtasks tab & tap subtask
+    await click('[data-mobile-dashboard-dim-tab="subtask"]')
+    expect(host.textContent).toContain('补齐移动端效能看板')
+    await click('.md-subtask-card')
+    expect(onSelectSubtask).toHaveBeenCalledWith(expect.objectContaining({ taskKey: 'sub-1' }))
+
+    // Switch to AI tab
+    await click('[data-mobile-dashboard-dim-tab="ai"]')
+    expect(host.textContent).toContain('Codex')
+    expect(host.textContent).toContain('适合长链路编码')
+
+    // Trigger Main Chat diagnosis
+    await click('[data-mobile-dashboard-diagnose]')
+    expect(onOpenMainChat).toHaveBeenCalledWith(expect.stringContaining('研发效能看板'))
+  })
+
+  it('uses Scheme A bottom nav with C-position Main Chat CTA, relocated New Task button in Tasks, and Dashboard navigation', async () => {
+    const { MobileAppShell } = await vi.importActual<{
+      MobileAppShell: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileAppShell')
+
+    const mockApi = {
+      getBoard: vi.fn(async () => ({ rows: [], warnings: [], lastSyncedAt: 100 })),
+      listTriageQueue: vi.fn(async () => []),
+      getCalendarCache: vi.fn(async () => ({ events: [], pendingOps: [], calendars: [], defaultCalendarName: 'Work' })),
+      listCalendarAutomations: vi.fn(async () => []),
+      listProjects: vi.fn(async () => []),
+      listTags: vi.fn(async () => []),
+      getAgentLaunchOptions: vi.fn(async () => []),
+      listMemoryEntriesMeta: vi.fn(async () => []),
+      getChiefOfStaffBriefing: vi.fn(async () => null),
+      getQuotaSnapshot: vi.fn(async () => ({ checkedAt: 100, items: [] })),
+      getTaskChatHistory: vi.fn(async () => []),
+      getTaskChatMemoryStatus: vi.fn(async () => null),
+      getSettings: vi.fn(async () => ({ llmProviders: [] })),
+      getDashboardSnapshot: vi.fn(async () => ({
+        range: 'today',
+        rangeLabel: '今日',
+        prevLabel: '较昨日',
+        startAt: 0,
+        endAt: 1000,
+        generatedAt: 1000,
+        summary: {
+          prevStartAt: 0,
+          prevEndAt: 0,
+          targets: {
+            taskDelivery: 1,
+            taskOnTimePct: 80,
+            taskMedianCycleHours: 4,
+            cycleInDays: false,
+            subtaskDelivery: 3,
+            subtaskAvgMin: 30,
+            subtaskConcurrencyMin: 1,
+            subtaskConcurrencyMax: 3,
+            costBudgetUsd: 5
+          },
+          taskOnTimeDone: 0,
+          taskTotalCycleMs: 0,
+          subDone: 0,
+          subTotalDurMs: 0,
+          subActiveCount: 0,
+          avgTokensPerSubtask: 0,
+          totalCostUsd: 0
+        },
+        taskKpis: [],
+        subtaskKpis: [],
+        tokenKpis: [],
+        tasks: [],
+        subtasks: [],
+        agents: [],
+        trend: [],
+        flow: { aiMs: 0, waitMs: 0, askMs: 0, flowEfficiencyPct: 0, p50HumanLatencyMs: 0, peakAgentConcurrency: 0, lowTurnPassRatePct: 0 },
+        tokenBreakdown: { inputTokens: 0, outputTokens: 0, cachedTokens: 0, totalTokens: 0, inputSharePct: 0, outputSharePct: 0, cacheHitPct: 0, cacheSavedUsd: 0, hasEstimated: false },
+        automation: { created: 0, missed: 0, failed: 0, pending: 0, successRatePct: null }
+      })),
+      onBoardUpdated: vi.fn(() => () => {}),
+      onTriageUpdated: vi.fn(() => () => {}),
+      onCalendarAutomationUpdated: vi.fn(() => () => {}),
+      onSessionUpdated: vi.fn(() => () => {}),
+      onTaskChatProgress: vi.fn(() => () => {}),
+      onTaskChatState: vi.fn(() => () => {}),
+      onTaskChatUpdated: vi.fn(() => () => {}),
+      onVoiceInputEvent: vi.fn(() => () => {}),
+      getTaskChatStates: vi.fn(async () => ({}))
+    }
+    vi.stubGlobal('api', mockApi)
+
+    const snapshot = {
+      status: 'connected',
+      activeHost: {
+        id: 'h1',
+        label: 'desktop-host.local',
+        baseUrl: 'http://127.0.0.1:18420',
+        deviceId: 'dev-1',
+        token: 'tok-1',
+        scope: 'operate',
+        hostName: 'desktop-host.local',
+        platform: 'macos',
+        createdAt: 1,
+        lastConnectedAt: 1
+      },
+      hosts: [{ id: 'h1', label: 'desktop-host.local', baseUrl: 'http://127.0.0.1:18420', deviceId: 'dev-1', token: 'tok-1', scope: 'operate', hostName: 'desktop-host.local', platform: 'macos', createdAt: 1, lastConnectedAt: 1 }],
+      identity: null,
+      lastSyncAt: 1,
+      lastEventSeq: 1,
+      lastError: null,
+      reconnectAttempt: 0,
+      networkOnline: true,
+      isInsecureHttp: true
+    }
+    const controller = {
+      subscribe: vi.fn(() => () => {}),
+      getSnapshot: vi.fn(() => snapshot),
+      getActiveHost: vi.fn(() => snapshot.activeHost),
+      setConfirmSensitiveHandler: vi.fn(),
+      onDeepLink: vi.fn(() => () => {}),
+      onResyncRequired: vi.fn(() => () => {}),
+      connectActiveHost: vi.fn(),
+      api: mockApi
+    }
+
+    await act(async () => root.render(createElement(MobileAppShell, { controller })))
+
+    // Bottom nav has C-position Main Chat CTA instead of Quick Create
+    expect(host.querySelector('[data-mobile-nav] [data-mobile-main-chat-cta]')).toBeTruthy()
+    expect(host.querySelector('[data-mobile-nav] [data-mobile-quick-create]')).toBeNull()
+    // Home keeps the mast illustration
+    expect(host.querySelector('[data-mast-scene="calcode"]')).toBeTruthy()
+
+    // Tapping center Main Chat CTA jumps straight into Main Chat and hides bottom nav
+    await click('[data-mobile-main-chat-cta]')
+    expect(host.querySelector('[data-mobile-nav]')).toBeNull()
+    expect(host.textContent).toContain('主会话助手')
+
+    // Android back from Main Chat returns straight to Home with bottom nav restored
+    await act(async () => {
+      const handled = (window as unknown as { __calcodeHandleAndroidBack?: () => boolean }).__calcodeHandleAndroidBack?.()
+      expect(handled).toBe(true)
+    })
+    expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
+
+    // Tasks tab exposes relocated quick-create button in its header tools bar and omits masthead
+    await click('[data-mobile-nav-tab="tasks"]')
+    expect(host.querySelector('[data-mobile-quick-create]')).toBeTruthy()
+    expect(host.querySelector('.mast')).toBeNull()
+
+    // Chat list omits masthead and keeps the unread scope pill
+    await click('[data-mobile-nav-tab="chat"]')
+    expect(host.querySelector('.mast')).toBeNull()
+    expect(host.querySelector('.scope-pill')).toBeTruthy()
+
+    // Profile tab omits masthead, opens MobileDashboardView, and back closes it
+    await click('[data-mobile-nav-tab="profile"]')
+    expect(host.querySelector('.mast')).toBeNull()
+    await click('[data-mobile-profile-dashboard]')
+    expect(host.querySelector('[data-mobile-dashboard]')).toBeTruthy()
+    expect(host.querySelector('[data-mobile-nav]')).toBeNull()
+    await act(async () => {
+      const handled = (window as unknown as { __calcodeHandleAndroidBack?: () => boolean }).__calcodeHandleAndroidBack?.()
+      expect(handled).toBe(true)
+    })
+    expect(host.querySelector('[data-mobile-dashboard]')).toBeNull()
+    expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
   })
 })
