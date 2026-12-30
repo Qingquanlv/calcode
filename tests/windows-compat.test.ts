@@ -357,6 +357,17 @@ describe('Windows compatibility', () => {
       expect(spec.sidecarConfig.command).toBe('cmd.exe')
       expect(spec.sidecarConfig.args).toEqual(['/d', '/c', 'run-bridge.cmd'])
 
+      const explicitDirSpec = resolveAntigravitySidecarSpec({
+        cwd: fakeRepo,
+        projectName: 'Demo',
+        homeDir: fakeHome,
+        sidecarsBaseDir: sidecarsDir,
+        bridgeSocketDir: join(fakeHome, 'custom-sockets'),
+        platform: 'win32'
+      })
+      expect(explicitDirSpec.socketPath.startsWith('\\\\.\\pipe\\calcode-ab-')).toBe(true)
+      expect(explicitDirSpec.socketPath).not.toBe(spec.socketPath)
+
       const provisioned = ensureAntigravityClientSidecar({
         cwd: fakeRepo,
         projectName: 'Demo',

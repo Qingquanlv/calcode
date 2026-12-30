@@ -210,9 +210,17 @@ export function buildSpawnInvocation(
   }
 }
 
+function resolveWindowsTaskkillPath(): string {
+  const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
+  const candidate = win32.join(sysRoot, 'System32', 'taskkill.exe')
+  return existsSync(candidate) ? candidate : 'taskkill'
+}
+
 /**
  * Terminates a PID and its descendants cross-platform.
- * On Windows uses `taskkill /PID <pid> /T /F`; on POSIX uses process group kill with direct fallback.
+ * On Windows uses `taskkill /PID <pid> /T /F` and only falls back to direct `process.kill`
+ * if `taskkill` fails, so parent wrappers like `cmd.exe` stay in the process table long enough
+ * for `taskkill /T` to walk and terminate grandchild processes.
  */
 export function killPidTree(
   pid: number,
@@ -221,22 +229,24 @@ export function killPidTree(
 ): void {
   if (!Number.isSafeInteger(pid) || pid <= 0) return
   if (platform === 'win32') {
+    const fallbackKill = () => {
+      try {
+        process.kill(pid)
+      } catch {
+        // Ignore ESRCH / already-exited errors
+      }
+    }
     try {
       execFile(
-        'taskkill',
+        resolveWindowsTaskkillPath(),
         ['/PID', String(pid), '/T', '/F'],
         { windowsHide: true },
-        () => {
-          // Best-effort process tree termination
+        (err) => {
+          if (err) fallbackKill()
         }
       )
     } catch {
-      // Fall back to direct kill below
-    }
-    try {
-      process.kill(pid)
-    } catch {
-      // Ignore
+      fallbackKill()
     }
     return
   }
@@ -266,6 +276,7 @@ export function killChildProcessTree(
   if (platform === 'win32') {
     if (child.pid && child.pid > 0) {
       killPidTree(child.pid, signal, 'win32')
+      return
     }
     try {
       child.kill()

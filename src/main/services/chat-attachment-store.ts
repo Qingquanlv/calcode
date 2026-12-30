@@ -291,7 +291,10 @@ export function parseMacOsClipboardFilePaths(plistOrUrlText: string): string[] {
     const line = rawLine.trim()
     if (!/^file:\/\//i.test(line)) continue
     try {
-      pushUnique(fileURLToPath(line))
+      const isWindowsFileUrl =
+        /^file:\/\/(?:localhost)?\/[a-zA-Z]:/i.test(line) ||
+        (/^file:\/\/[^/]/i.test(line) && !/^file:\/\/localhost\//i.test(line))
+      pushUnique(fileURLToPath(line, { windows: isWindowsFileUrl }))
     } catch {
       // Ignore malformed file:// URLs.
     }

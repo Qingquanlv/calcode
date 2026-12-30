@@ -64,7 +64,7 @@ const DEFAULT_SCOPED_ACCESS_GRANTS = [
 function safeRealpath(dirPath: string): string {
   const resolved = resolve(dirPath)
   try {
-    return realpathSync(resolved)
+    return typeof realpathSync.native === 'function' ? realpathSync.native(resolved) : realpathSync(resolved)
   } catch {
     return resolved
   }
@@ -498,8 +498,16 @@ function resolveBridgeSocketPath(params: {
   platform?: NodeJS.Platform
 }): string {
   const platform = params.platform ?? process.platform
-  if (platform === 'win32' && !params.explicitDir) {
-    return `\\\\.\\pipe\\calcode-ab-${params.sockHash}`
+  if (platform === 'win32') {
+    // Windows net.Server cannot bind filesystem Unix domain socket paths (EACCES);
+    // always use a Windows Named Pipe, incorporating explicitDir when provided for isolation.
+    const pipeHash = params.explicitDir
+      ? createHash('sha256')
+          .update(`${params.explicitDir}\0${params.sockHash}`)
+          .digest('hex')
+          .slice(0, 12)
+      : params.sockHash
+    return `\\\\.\\pipe\\calcode-ab-${pipeHash}`
   }
   const fileName = `cc-${params.sockHash}.sock`
   if (params.explicitDir) {

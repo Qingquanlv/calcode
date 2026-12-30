@@ -113,13 +113,29 @@ function mergeProcessEnv(extraEnv?: Record<string, string | undefined>): NodeJS.
 function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   if (process.platform === 'win32') {
     if (child.pid && child.pid > 0) {
-      try {
-        execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
-          // Best-effort process tree termination on Windows
-        })
-      } catch {
-        // Fall back to direct kill below
+      const sysRoot = process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows'
+      const candidate = join(sysRoot, 'System32', 'taskkill.exe')
+      const taskkillBin = existsSync(candidate) ? candidate : 'taskkill'
+      const fallbackKill = () => {
+        try {
+          child.kill()
+        } catch {
+          // Ignore kill error
+        }
       }
+      try {
+        execFile(
+          taskkillBin,
+          ['/PID', String(child.pid), '/T', '/F'],
+          { windowsHide: true },
+          (err) => {
+            if (err) fallbackKill()
+          }
+        )
+      } catch {
+        fallbackKill()
+      }
+      return
     }
     try {
       child.kill()
@@ -269,12 +285,12 @@ function main(): void {
     meta.exitCode = patch.exitCode
     meta.signal = patch.signal
     if (patch.spawnError) meta.spawnError = patch.spawnError
+    cleanupLock()
     try {
       writeMetaAtomic(metaPath, meta)
     } catch {
       // Ignore meta write error during shutdown
     }
-    cleanupLock()
     process.exit(0)
   }
 

@@ -215,6 +215,15 @@ export interface CreateWorktreeResult {
   branchName: string
 }
 
+function safeRealpath(targetPath: string): string {
+  const resolved = resolve(targetPath)
+  try {
+    return typeof realpathSync.native === 'function' ? realpathSync.native(resolved) : realpathSync(resolved)
+  } catch {
+    return resolved
+  }
+}
+
 async function verifyWorktree(repoPath: string, plan: CreateWorktreeResult): Promise<void> {
   const { worktreePath, branchName } = plan
   const commonDir = ['rev-parse', '--path-format=absolute', '--git-common-dir']
@@ -224,19 +233,19 @@ async function verifyWorktree(repoPath: string, plan: CreateWorktreeResult): Pro
     runGit(worktreePath, ['symbolic-ref', 'HEAD']),
     runGit(repoPath, ['worktree', 'list', '--porcelain', '-z'])
   ])
-  const path = normalizePathForCompare(realpathSync(worktreePath))
+  const path = normalizePathForCompare(safeRealpath(worktreePath))
   const branch = `refs/heads/${branchName}`
   const matches = registered.stdout.split('\0\0').some((record) => {
     const fields = record.split('\0')
     const wtField = fields.find((f) => f.startsWith('worktree '))
     if (!wtField) return false
-    const registeredPath = normalizePathForCompare(wtField.slice('worktree '.length))
+    const registeredPath = normalizePathForCompare(safeRealpath(wtField.slice('worktree '.length)))
     return registeredPath === path && fields.includes(`branch ${branch}`)
   })
   if (
     !repo.ok || !checkout.ok || !head.ok || !registered.ok || !matches ||
-    normalizePathForCompare(realpathSync(repo.stdout.trim())) !==
-      normalizePathForCompare(realpathSync(checkout.stdout.trim())) ||
+    normalizePathForCompare(safeRealpath(repo.stdout.trim())) !==
+      normalizePathForCompare(safeRealpath(checkout.stdout.trim())) ||
     head.stdout.trim() !== branch
   ) {
     throw new Error(t('原 Worktree 的仓库、路径或分支不匹配，请先检查已有工作目录'))
@@ -246,12 +255,7 @@ async function verifyWorktree(repoPath: string, plan: CreateWorktreeResult): Pro
 const repoGitLocks = new Map<string, Promise<void>>()
 
 function repoLockKey(repoPath: string): string {
-  const resolved = resolve(repoPath)
-  try {
-    return normalizePathForCompare(realpathSync(resolved))
-  } catch {
-    return normalizePathForCompare(resolved)
-  }
+  return normalizePathForCompare(safeRealpath(repoPath))
 }
 
 /**

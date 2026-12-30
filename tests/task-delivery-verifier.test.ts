@@ -48,7 +48,7 @@ function createTempRepo(): string {
 
 afterEach(() => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -818,7 +818,11 @@ describe('TaskDeliveryVerifier: Pure-CI 4-Hook Pipeline (fail-fast verify, stop-
 
     // Pre-staged node_modules symlink alongside a real file change must be excluded from commit
     writeFileSync(join(wt.worktreePath, 'feature.ts'), 'export const ok = true\n', 'utf8')
-    execFileSync('git', ['add', 'node_modules'], { cwd: wt.worktreePath })
+    // On POSIX, a trailing-slash `node_modules/` rule does not ignore a symlink so git add stages it;
+    // on Windows, NTFS directory junctions are matched by `node_modules/` and rejected by git add.
+    if (process.platform !== 'win32') {
+      execFileSync('git', ['add', 'node_modules'], { cwd: wt.worktreePath })
+    }
     const res = await commitAndPushWorktree({
       worktreePath: wt.worktreePath,
       branchName: wt.branchName,

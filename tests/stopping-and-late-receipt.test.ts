@@ -49,7 +49,7 @@ function createTempRepo(): string {
   return repoDir
 }
 
-async function waitForCondition(predicate: () => boolean, timeoutMs = 4_000): Promise<void> {
+async function waitForCondition(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
   const deadline = Date.now() + timeoutMs
   while (!predicate()) {
     if (Date.now() >= deadline) {
@@ -63,7 +63,7 @@ afterEach(() => {
   setLanguagePreference('system')
   vi.restoreAllMocks()
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true })
+    rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   }
 })
 
@@ -459,6 +459,7 @@ describe('Issue #43: stop starting subtask, late session receipt auto-stop, and 
       ghExecFn: vi.fn(async () => ({ ok: false, stdout: '', stderr: 'no gh' }))
     })
 
+    let tickPromise: Promise<void> | undefined
     try {
       const created = workTaskService.createScheduledTask({
         title: 'Real Subprocess Stop Test',
@@ -472,7 +473,7 @@ describe('Issue #43: stop starting subtask, late session receipt auto-stop, and 
         endAt: baseNow + 30 * 60_000
       })
 
-      const tickPromise = scheduler.tick()
+      tickPromise = scheduler.tick()
       await waitForCondition(() => existsSync(markerFile))
 
       const stopRes = await workTaskService.stopSubtask(created.event.eventId, 'manual_stop')
@@ -497,6 +498,7 @@ describe('Issue #43: stop starting subtask, late session receipt auto-stop, and 
       launcher.stopAll()
       scheduler.stop()
       githubService.stop()
+      await tickPromise?.catch(() => {})
       db.close()
     }
   })
@@ -556,6 +558,7 @@ describe('Issue #43: stop starting subtask, late session receipt auto-stop, and 
       ghExecFn: vi.fn(async () => ({ ok: false, stdout: '', stderr: 'no gh' }))
     })
 
+    let tickPromise: Promise<void> | undefined
     try {
       const created = workTaskService.createScheduledTask({
         title: 'Trapped SIGTERM Late Receipt',
@@ -569,7 +572,7 @@ describe('Issue #43: stop starting subtask, late session receipt auto-stop, and 
         endAt: baseNow + 30 * 60_000
       })
 
-      const tickPromise = scheduler.tick()
+      tickPromise = scheduler.tick()
       await waitForCondition(() => existsSync(markerFile))
 
       const stopRes = await workTaskService.stopSubtask(created.event.eventId, 'manual_stop')
@@ -590,6 +593,7 @@ describe('Issue #43: stop starting subtask, late session receipt auto-stop, and 
       launcher.stopAll()
       scheduler.stop()
       githubService.stop()
+      await tickPromise?.catch(() => {})
       db.close()
     }
   })

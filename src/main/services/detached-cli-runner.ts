@@ -15,6 +15,7 @@ import {
   writeFileSync,
   type FSWatcher
 } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { AgentLauncherTool } from '../../shared/agents'
@@ -396,7 +397,10 @@ export class DetachedCliRunner {
       ELECTRON_RUN_AS_NODE: '1'
     }
     const runner = spawn(this.nodeExecPath, [this.runnerScriptPath, runDir], {
-      cwd: input.cwd,
+      // On Windows, a process's CWD holds an open directory handle without FILE_SHARE_DELETE;
+      // keep the wrapper's CWD outside input.cwd (child still receives cwd: spec.cwd) so
+      // worktrees and temp directories can be removed cleanly as soon as the child exits.
+      cwd: process.platform === 'win32' ? tmpdir() : input.cwd,
       detached: true,
       windowsHide: true,
       stdio: 'ignore',

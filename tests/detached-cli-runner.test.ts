@@ -31,7 +31,7 @@ describe('DetachedCliRunner', () => {
   })
 
   afterEach(() => {
-    rmSync(rootDir, { recursive: true, force: true })
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   function writeFakeCli(name: string, scriptBody: string): string {
@@ -265,7 +265,7 @@ describe('AgentLauncherService detached runner integration & AGY headless guard'
   afterEach(() => {
     initializeLanguage('system', 'zh-CN')
     cache.close()
-    rmSync(rootDir, { recursive: true, force: true })
+    rmSync(rootDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
   })
 
   function writeFakeCli(name: string, scriptBody: string): string {
@@ -652,7 +652,7 @@ describe('CalendarSessionScheduler warm-reattach startup reconciliation', () => 
       expect(after?.runState).toBe('failed')
     } finally {
       cache.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 
@@ -710,7 +710,7 @@ describe('CalendarSessionScheduler warm-reattach startup reconciliation', () => 
       expect(doneMeta.finishedAt).not.toBeNull()
     } finally {
       cache.close()
-      rmSync(dir, { recursive: true, force: true })
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
   })
 })

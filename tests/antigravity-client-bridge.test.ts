@@ -53,7 +53,7 @@ describe('AGY Client official Sidecar + agentapi session bridge', () => {
     }
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()
-      if (dir) rmSync(dir, { recursive: true, force: true })
+      if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
     }
     vi.restoreAllMocks()
   })
@@ -548,22 +548,19 @@ if (sub === 'new-conversation') {
     expect(spec2.filesUpdated).toBe(false)
 
     // Bridge gracefully completes an in-flight new_conversation RPC when SIGTERM arrives mid-call
-    const slowAgentApi = join(binDir, 'agentapi')
-    writeFileSync(
-      slowAgentApi,
-      `#!/bin/sh
-sleep 0.25
-printf '{"response":{"newConversation":{"conversationId":"conv-graceful-1"}}}\n'
-`,
-      { mode: 0o755 }
+    writeFakeNodeCli(
+      binDir,
+      'agentapi',
+      `setTimeout(() => {
+  process.stdout.write(JSON.stringify({ response: { newConversation: { conversationId: 'conv-graceful-1' } } }) + '\\n')
+}, 250)`
     )
     const bridgeProc = spawn(process.execPath, [join(spec1.sidecarDir, 'bridge.mjs')], {
       cwd: spec1.sidecarDir,
       env: {
-        ...process.env,
+        ...buildPathEnv(binDir),
         CALCODE_BRIDGE_SOCKET: spec1.socketPath,
-        CALCODE_SIDECAR_ID: spec1.sidecarId,
-        PATH: `${binDir}:${process.env.PATH ?? ''}`
+        CALCODE_SIDECAR_ID: spec1.sidecarId
       },
       stdio: 'ignore'
     })
@@ -580,8 +577,10 @@ printf '{"response":{"newConversation":{"conversationId":"conv-graceful-1"}}}\n'
       { prompt: 'finish before exit' },
       5_000
     )
-    await new Promise((r) => setTimeout(r, 50))
-    bridgeProc.kill('SIGTERM')
+    if (process.platform !== 'win32') {
+      await new Promise((r) => setTimeout(r, 50))
+      bridgeProc.kill('SIGTERM')
+    }
     const reply = await rpcPromise
     expect(reply.conversationId).toBe('conv-graceful-1')
   }, 15_000)

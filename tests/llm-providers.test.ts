@@ -400,13 +400,17 @@ describe('Unified AI Providers (API Key + Coding Plan)', () => {
     expect(updated.agentModes?.['deepseek-harness']).toBe('cli')
     expect(updated.agentModes?.['claude-code']).toBe('chat')
 
-    const codexPlan = buildLaunchAction({
-      tool: 'codex',
-      sessionId: 'sess-123',
-      sessionTitle: 'test',
-      cwd: '/tmp/my-repo',
-      mode: 'terminal'
-    })
+    const codexPlan = buildLaunchAction(
+      {
+        tool: 'codex',
+        sessionId: 'sess-123',
+        sessionTitle: 'test',
+        cwd: '/tmp/my-repo',
+        mode: 'terminal'
+      },
+      undefined,
+      'darwin'
+    )
     expect(codexPlan.kind).toBe('terminal')
     if (codexPlan.kind === 'terminal') {
       expect(codexPlan.command).toContain("cd '/tmp/my-repo'")
