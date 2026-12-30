@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { LAUNCHER_TOOLS } from '../../../shared/agents'
 import { t } from '../../../shared/i18n'
 import type { AgentLauncherTool } from '../../../shared/types'
 import type { OpenAiToolDefinition } from '../openai-client'
+import { listGitBranches } from '../project-git-service'
 import { confirmPlanRevision, DEFAULT_MAX_STEPS_PER_DRAFT, getPlan, proposePlanRevision } from '../tag-plan'
 import { saveProfile } from '../workbench'
 import { WorkTaskService } from '../work-task-service'
@@ -12,6 +14,7 @@ import {
   clipText,
   formatShortRange,
   notifyAutomationSaved,
+  resolveChatAgent,
   resolveChatProject,
   type ToolExecutionContext
 } from './tool-context'
@@ -47,6 +50,16 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '可选，关联的本地项目名称（未传 projectId 时按名称匹配）'
           },
+          agentTool: CHAT_AGENT_PARAMETER,
+          agentModel: {
+            type: 'string',
+            description: '可选，各步骤默认使用的智能体模型名（如 gemini-4-neon、gpt-6.3-astra）'
+          },
+          agentEffort: {
+            type: 'string',
+            enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
+            description: '可选，各步骤默认的推理强度'
+          },
           handoffMode: {
             type: 'string',
             enum: ['managed', 'step_review'],
@@ -68,6 +81,15 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
                 title: { type: 'string', description: '子任务标题' },
                 criteria: { type: 'string', description: '本步交付物、共享文件交接与验收标准' },
                 agentTool: CHAT_AGENT_PARAMETER,
+                agentModel: {
+                  type: 'string',
+                  description: '可选，本步使用的智能体模型名（覆盖默认模型）'
+                },
+                agentEffort: {
+                  type: 'string',
+                  enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
+                  description: '可选，本步推理强度（覆盖默认强度）'
+                },
                 durationMin: { type: 'number', description: '预计时长（分钟），默认 45' },
                 priority: { type: 'string', enum: ['P0', 'P1', 'P2'], description: '优先级，默认 P1' },
                 gate: {
@@ -181,7 +203,7 @@ function resolveDelegationProject(args: Record<string, unknown>, ctx: ToolExecut
   return project
 }
 
-function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolExecutionContext) {
+async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolExecutionContext) {
   const tagName = typeof args.tagName === 'string' ? args.tagName.trim().slice(0, 80) : ''
   const goal = typeof args.goal === 'string' ? args.goal.trim().slice(0, 2000) : ''
   const criteria = typeof args.criteria === 'string' ? args.criteria.trim().slice(0, 2000) : ''
@@ -199,10 +221,42 @@ function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolExecutio
   const projectId = project?.id ?? null
   const projectName = project?.name ?? null
   const autoLaunch = args.autoLaunch !== false
+  const explicitDefaultAgent = resolveChatAgent(args.agentTool)
+  const defaultAgent = explicitDefaultAgent ?? resolveDefaultLauncherAgent(ctx)
+  const settings = ctx.settingsStore.getSettings()
+  const activeLlm = {
+    activeLlmProviderId: settings.activeLlmProviderId,
+    activeLlmModel: settings.activeLlmModel,
+    activeLlmEffort: settings.activeLlmEffort
+  }
   // A transport retry may reorder JSON properties. The cache is local to this user turn.
-  const request = { projectId, tagName, goal, criteria, handoffMode: args.handoffMode, autoLaunch, steps: args.steps }
+  const request = {
+    projectId,
+    tagName,
+    goal,
+    criteria,
+    agentTool: explicitDefaultAgent,
+    agentModel: args.agentModel,
+    agentEffort: args.agentEffort,
+    handoffMode: args.handoffMode,
+    autoLaunch,
+    steps: args.steps
+  }
   const previous = ctx.delegationResults?.find(entry => isDeepStrictEqual(entry.request, request))
   if (previous) return { ok: true, result: previous.result }
+
+  let base: string | null = null
+  if (project) {
+    const bindingBranch = cache.listGithubBindings().find(b => b.projectId === project.id)?.defaultBranch ?? null
+    if (bindingBranch) {
+      base = bindingBranch
+    } else if (existsSync(project.rootPath)) {
+      const gitInfo = await listGitBranches(project.rootPath).catch(() => null)
+      base = gitInfo?.isGitRepo ? gitInfo.defaultBranch : null
+    } else {
+      base = 'main'
+    }
+  }
 
   const result = cache.runInTransaction(() => {
     const existing = cache.findDuplicateTag(tagName, projectId)
@@ -222,7 +276,12 @@ function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolExecutio
     saveProfile(cache, `tag:${tag.id}`, { context: goal, ...(criteria ? { criteria } : {}) })
     const rev = proposePlanRevision(cache, {
       tagId: tag.id, steps: args.steps, now, summary: goal,
-      sourceMessageId: ctx.userMessage?.id, defaultAgent: resolveDefaultLauncherAgent(ctx)
+      sourceMessageId: ctx.userMessage?.id,
+      defaultAgent,
+      explicitDefaultAgent,
+      defaultAgentModel: args.agentModel,
+      defaultAgentEffort: args.agentEffort,
+      activeLlm
     })
     const common = { tagId: tag.id, tagName: tag.name, projectId, projectName, handoffMode }
     cache.afterCommit(() => ctx.onTagPlanChanged?.(tag.id))
@@ -231,13 +290,13 @@ function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolExecutio
     }
 
     const calendar = ctx.settingsStore.getDefaultWriteCalendar() || cache.getLocalCalendarCache().defaultCalendarName || 'Work'
-    const base = project ? cache.listGithubBindings().find(b => b.projectId === project.id)?.defaultBranch ?? 'main' : null
     const service = ctx.workTaskService ?? new WorkTaskService({ cache, now: () => now })
     const { eventIds } = confirmPlanRevision(cache, {
       tagId: tag.id, planId: rev.id, action: 'launch'
-    }, calendar, now, base, { service })
+    }, calendar, now, base, { service, launchImmediate: true, activeLlm })
     const steps = rev.steps.map((step, idx) => ({
       step: idx + 1, eventId: eventIds[idx], title: step.title, gate: step.gate, agentTool: step.agentTool,
+      agentModel: step.agentModel ?? null, agentEffort: step.agentEffort ?? null,
       dispatchState: step.after.length ? 'waiting_dependency' : 'queued',
       launchMode: step.after.length ? 'scheduled' : 'immediate', dependsOn: step.after.map(n => eventIds[n - 1])
     }))

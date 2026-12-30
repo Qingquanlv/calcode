@@ -3,6 +3,7 @@ import { getLocale, t } from '../../shared/i18n'
 import { SESSION_STATUS_LABELS } from '../../shared/session-status'
 import { isSubtaskClosed } from '../../shared/calendar-events'
 import {
+  AGENT_DEFAULT_MODEL_ID,
   canDirectReplyToSession,
   isAgentLauncherTool,
   parseAgentProviderId,
@@ -11,6 +12,7 @@ import {
   type AgentLauncherTool
 } from '../../shared/agents'
 import type {
+  AgentEffortLevel,
   AutomationOutboxReviewItem,
   CalendarEventAutomation,
   CalendarEventItem,
@@ -979,7 +981,14 @@ export class TriageQueueService {
     }
     const resolveAnalysisTransport = ():
       | { kind: 'http'; providerId: string | null; baseUrl: string; model: string; apiKey: string }
-      | { kind: 'cli'; providerId: string | null; tool: AgentLauncherTool; model: string }
+      | {
+          kind: 'cli'
+          providerId: string | null
+          tool: AgentLauncherTool
+          model: string
+          requestModel?: string
+          effort?: AgentEffortLevel
+        }
       | null => {
       const scoped = profile().model
       const creds = scoped ? this.deps.settingsStore.resolveLlmCredentials(scoped.provider, scoped.name)
@@ -994,16 +1003,23 @@ export class TriageQueueService {
         }
       }
       const settings = this.deps.settingsStore.getSettings()
-      const cliTool = parseAgentProviderId(scoped?.provider ?? settings.activeLlmProviderId)
+      const useScopedCli = Boolean(scoped?.provider)
+      const cliTool = parseAgentProviderId(useScopedCli ? scoped?.provider : settings.activeLlmProviderId)
       if (!cliTool) return null
       if (this.deps.settingsStore.getAgentSettings().enabledAgents[cliTool] === false) {
         return null
       }
+      const rawModel = (useScopedCli ? scoped?.name : settings.activeLlmModel)?.trim() ?? ''
+      const requestModel = rawModel && rawModel !== AGENT_DEFAULT_MODEL_ID ? rawModel : undefined
+      const rawEffort = useScopedCli ? scoped?.effort : settings.activeLlmEffort
+      const effort = rawEffort && rawEffort !== 'default' ? rawEffort : undefined
       return {
         kind: 'cli',
-        providerId: scoped?.provider || settings.activeLlmProviderId || `cli:${cliTool}`,
+        providerId: (useScopedCli ? scoped?.provider : settings.activeLlmProviderId) || `cli:${cliTool}`,
         tool: cliTool,
-        model: scoped?.name || (settings.activeLlmModel ?? '').trim() || TOOL_LABELS[cliTool]
+        model: requestModel ?? TOOL_LABELS[cliTool],
+        requestModel,
+        effort
       }
     }
 
@@ -1037,6 +1053,9 @@ export class TriageQueueService {
         transport.kind !== initialTransport.kind ||
         transport.providerId !== initialTransport.providerId ||
         transport.model !== initialTransport.model ||
+        (transport.kind === 'cli' &&
+          initialTransport.kind === 'cli' &&
+          transport.effort !== initialTransport.effort) ||
         (transport.kind === 'http' &&
           initialTransport.kind === 'http' &&
           transport.baseUrl !== initialTransport.baseUrl)
@@ -1130,7 +1149,8 @@ export class TriageQueueService {
             })
           : await (this.deps.cliChatCompletionFn ?? callCliChatCompletion)({
               tool: transport.tool,
-              model: profile().model?.name || this.deps.settingsStore.getSettings().activeLlmModel || undefined,
+              model: transport.requestModel,
+              effort: transport.effort,
               settingsStore: this.deps.settingsStore,
               messages: [
                 { role: 'system', content: systemPrompt },

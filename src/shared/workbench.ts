@@ -317,6 +317,8 @@ export interface Breakdown {
     endAt: number
     after: number[]
     agentTool: CalendarEventAutomation['agentTool']
+    agentModel?: string | null
+    agentEffort?: AgentEffortLevel | null
     gate?: 'auto' | 'human'
     priority?: CalendarEventAutomation['priority']
     /** Generated from durations. Only these steps can move when confirmation is late. */

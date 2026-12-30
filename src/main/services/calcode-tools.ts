@@ -119,7 +119,12 @@ export async function executeCalCodeTool(
     if (name === 'propose_tag_plan') {
       if (!ctx.tagId) throw new Error(t('未找到指定的标签'))
       ctx.previewOnly = true
-      return proposePlan(ctx.cache,ctx.tagId,args.steps,ctx.nowMs)
+      const settings = ctx.settingsStore.getSettings()
+      return proposePlan(ctx.cache, ctx.tagId, args.steps, ctx.nowMs, {
+        activeLlmProviderId: settings.activeLlmProviderId,
+        activeLlmModel: settings.activeLlmModel,
+        activeLlmEffort: settings.activeLlmEffort
+      })
     }
     if (ctx.tagId && (name === 'submit_automation_task' || (name === 'create_calendar_event' && !args.reviewScope))) {
       const tag = ctx.cache.getTag(ctx.tagId)

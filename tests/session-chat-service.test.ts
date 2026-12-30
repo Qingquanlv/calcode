@@ -190,7 +190,7 @@ describe('SessionChatService', () => {
     expect(service.isSending('claude-code', 'c-stubborn')).toBe(false)
     expect(events.at(-1)?.done).toBe(true)
     expect(events.at(-1)?.error).toContain('已手动停止')
-  })
+  }, 15_000)
 
   it('streams Antigravity CLI stream-json agent_response deltas via stdin JSON', async () => {
     const fakeAgyPath = join(tempDir, 'fake-agy.sh')

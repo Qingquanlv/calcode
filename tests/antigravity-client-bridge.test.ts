@@ -501,4 +501,654 @@ if (sub === 'new-conversation') {
       await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
     }
   })
+
+  it('does not rewrite sidecar.json across new worktrees inside ~/.calcode/worktrees and drains in-flight RPCs on SIGTERM', async () => {
+    const home = makeTemp('calcode-agy-stable-')
+    const binDir = join(home, 'bin')
+    const repoRoot = join(home, 'projects', 'sample-repo')
+    const wt1 = join(home, '.calcode', 'worktrees', 'sample-repo', 'wt-1')
+    const wt2 = join(home, '.calcode', 'worktrees', 'sample-repo', 'wt-2')
+    const tagShared = join(home, '.calcode', 'shared', 'tag-1')
+    for (const dir of [
+      binDir,
+      join(repoRoot, '.git', 'worktrees', 'wt-1'),
+      join(repoRoot, '.git', 'worktrees', 'wt-2'),
+      wt1,
+      wt2,
+      tagShared
+    ]) {
+      mkdirSync(dir, { recursive: true })
+    }
+    writeFileSync(join(wt1, '.git'), `gitdir: ${join(repoRoot, '.git', 'worktrees', 'wt-1')}\n`, 'utf8')
+    writeFileSync(join(wt2, '.git'), `gitdir: ${join(repoRoot, '.git', 'worktrees', 'wt-2')}\n`, 'utf8')
+
+    const spec1 = ensureAntigravityClientSidecar({
+      cwd: wt1,
+      projectName: 'sample-repo',
+      extraWritableDirs: [tagShared],
+      homeDir: home
+    })
+    expect(spec1.filesUpdated).toBe(true)
+
+    // Second worktree under ~/.calcode/worktrees for the same tag must NOT modify sidecar.json
+    const spec2 = ensureAntigravityClientSidecar({
+      cwd: wt2,
+      projectName: 'sample-repo',
+      extraWritableDirs: [tagShared],
+      homeDir: home
+    })
+    expect(spec2.sidecarId).toBe(spec1.sidecarId)
+    expect(spec2.filesUpdated).toBe(false)
+
+    // Bridge gracefully completes an in-flight new_conversation RPC when SIGTERM arrives mid-call
+    const slowAgentApi = join(binDir, 'agentapi')
+    writeFileSync(
+      slowAgentApi,
+      `#!/bin/sh
+sleep 0.25
+printf '{"response":{"newConversation":{"conversationId":"conv-graceful-1"}}}\n'
+`,
+      { mode: 0o755 }
+    )
+    const bridgeProc = spawn(process.execPath, [join(spec1.sidecarDir, 'bridge.mjs')], {
+      cwd: spec1.sidecarDir,
+      env: {
+        ...process.env,
+        CALCODE_BRIDGE_SOCKET: spec1.socketPath,
+        CALCODE_SIDECAR_ID: spec1.sidecarId,
+        PATH: `${binDir}:${process.env.PATH ?? ''}`
+      },
+      stdio: 'ignore'
+    })
+    bridgeProcs.push(bridgeProc)
+    for (let i = 0; i < 30; i += 1) {
+      if (await pingAntigravitySidecar(spec1.socketPath)) break
+      await new Promise((r) => setTimeout(r, 30))
+    }
+
+    const { callAntigravitySidecarRpc } = await import('../src/main/services/antigravity-client-bridge')
+    const rpcPromise = callAntigravitySidecarRpc<{ conversationId: string }>(
+      spec1.socketPath,
+      'new_conversation',
+      { prompt: 'finish before exit' },
+      5_000
+    )
+    await new Promise((r) => setTimeout(r, 50))
+    bridgeProc.kill('SIGTERM')
+    const reply = await rpcPromise
+    expect(reply.conversationId).toBe('conv-graceful-1')
+  }, 15_000)
+
+  it('stays attached across RUN_STATE_IDLE while an Antigravity background task is in flight and waits for the post-wakeup reply', async () => {
+    const home = makeTemp('calcode-agy-bgtask-')
+    const socketDir = join(home, 'sockets')
+    const sidecarsDir = join(home, 'sidecars')
+    const appDataDir = join(home, '.gemini', 'antigravity')
+    const repoDir = join(home, 'repo')
+    mkdirSync(repoDir, { recursive: true })
+    const spec = ensureAntigravityClientSidecar({
+      cwd: repoDir,
+      projectName: 'repo',
+      homeDir: home,
+      sidecarsBaseDir: sidecarsDir,
+      bridgeSocketDir: socketDir
+    })
+
+    const convId = 'conv-bg-task-1'
+    const logDir = join(appDataDir, 'brain', convId, '.system_generated', 'logs')
+    const transcript = join(logDir, 'transcript.jsonl')
+    let runState: 'RUN_STATE_RUNNING' | 'RUN_STATE_IDLE' = 'RUN_STATE_RUNNING'
+    const { createServer } = await import('node:net')
+    const server = createServer((socket) => {
+      let buf = ''
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        let idx = buf.indexOf('\n')
+        while (idx !== -1) {
+          const req = JSON.parse(buf.slice(0, idx)) as { id: string; method: string }
+          buf = buf.slice(idx + 1)
+          idx = buf.indexOf('\n')
+          let result: Record<string, unknown> = {}
+          if (req.method === 'ping') result = { pid: process.pid }
+          else if (req.method === 'new_conversation') {
+            mkdirSync(logDir, { recursive: true })
+            writeFileSync(
+              transcript,
+              [
+                JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'Run tests' }),
+                JSON.stringify({
+                  step_index: 1,
+                  source: 'MODEL',
+                  type: 'GENERIC',
+                  status: 'RUNNING',
+                  content: `Tool is running as a background task with task id: ${convId}/task-18`
+                }),
+                JSON.stringify({
+                  step_index: 2,
+                  source: 'MODEL',
+                  type: 'PLANNER_RESPONSE',
+                  status: 'DONE',
+                  content: '正在等待后台测试任务完成。'
+                })
+              ].join('\n') + '\n',
+              'utf8'
+            )
+            // Immediately pause into RUN_STATE_IDLE while task-18 runs in background
+            runState = 'RUN_STATE_IDLE'
+            // 180ms later, background task finishes (SYSTEM_MESSAGE arrives while LS is still briefly IDLE)
+            setTimeout(() => {
+              const line = JSON.stringify({
+                step_index: 3,
+                source: 'SYSTEM',
+                type: 'SYSTEM_MESSAGE',
+                status: 'DONE',
+                content: `[Message] sender=${convId}/task-18 content=Task id "${convId}/task-18" finished with result: PASS`
+              })
+              writeFileSync(transcript, readFileSync(transcript, 'utf8') + line + '\n', 'utf8')
+            }, 180)
+            // 320ms later, model wakes up and emits final worker report
+            setTimeout(() => {
+              runState = 'RUN_STATE_RUNNING'
+              const finalLine = JSON.stringify({
+                step_index: 4,
+                source: 'MODEL',
+                type: 'PLANNER_RESPONSE',
+                status: 'DONE',
+                content: '全部测试通过。\n<calcode_worker_report>{"status":"ready","verifyPassed":true,"summary":"All verified"}</calcode_worker_report>'
+              })
+              writeFileSync(transcript, readFileSync(transcript, 'utf8') + finalLine + '\n', 'utf8')
+              setTimeout(() => {
+                runState = 'RUN_STATE_IDLE'
+              }, 40)
+            }, 320)
+            result = { conversationId: convId }
+          } else if (req.method === 'conversation_status') {
+            result = { runState }
+          }
+          socket.write(`${JSON.stringify({ id: req.id, ok: true, result })}\n`)
+        }
+      })
+    })
+    await new Promise<void>((resolvePromise) => server.listen(spec.socketPath, resolvePromise))
+
+    try {
+      const stdoutLines: Array<{ event?: string; run_state?: string; result?: { response?: string } }> = []
+      const outcome = await runAntigravityClientSession({
+        purpose: 'launch',
+        title: 'Background Task Wait Test',
+        projectName: 'repo',
+        prompt: 'Run tests',
+        cwd: repoDir,
+        homeDir: home,
+        sidecarsBaseDir: sidecarsDir,
+        bridgeSocketDir: socketDir,
+        antigravityAppDataDir: appDataDir,
+        pollTurnIntervalMs: 25,
+        heartbeatIntervalMs: 40,
+        finalDrainDelayMs: 20,
+        wakeDesktopApp: async () => undefined,
+        onStdoutLine: (line) => stdoutLines.push(JSON.parse(line))
+      })
+      expect(outcome.ok).toBe(true)
+      expect(stdoutLines.some((l) => l.event === 'heartbeat' && l.run_state === 'WAITING_BACKGROUND_TASK')).toBe(true)
+      expect(stdoutLines.at(-1)?.result?.response).toContain('<calcode_worker_report>')
+      expect(stdoutLines.at(-1)?.result?.response).toContain('全部测试通过')
+    } finally {
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
+    }
+  }, 10_000)
+
+  it('ignores finished GENERIC entries and foreign conversation task ids when tracking background tasks', async () => {
+    const home = makeTemp('cc-bg1-')
+    const socketDir = join(home, 'sockets')
+    const sidecarsDir = join(home, 'sidecars')
+    const appDataDir = join(home, '.gemini', 'antigravity')
+    const repoDir = join(home, 'repo')
+    mkdirSync(repoDir, { recursive: true })
+    const spec = ensureAntigravityClientSidecar({
+      cwd: repoDir,
+      projectName: 'repo',
+      homeDir: home,
+      sidecarsBaseDir: sidecarsDir,
+      bridgeSocketDir: socketDir
+    })
+
+    const convId = 'conv-bg-false-1'
+    const logDir = join(appDataDir, 'brain', convId, '.system_generated', 'logs')
+    const transcript = join(logDir, 'transcript.jsonl')
+    const { createServer } = await import('node:net')
+    const server = createServer((socket) => {
+      let buf = ''
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        let idx = buf.indexOf('\n')
+        while (idx !== -1) {
+          const req = JSON.parse(buf.slice(0, idx)) as { id: string; method: string }
+          buf = buf.slice(idx + 1)
+          idx = buf.indexOf('\n')
+          let result: Record<string, unknown> = {}
+          if (req.method === 'ping') result = { pid: process.pid }
+          else if (req.method === 'new_conversation') {
+            mkdirSync(logDir, { recursive: true })
+            writeFileSync(
+              transcript,
+              [
+                JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'Inspect logs' }),
+                // read_file result quoting a background task banner (status=DONE, not an active RUNNING task)
+                JSON.stringify({
+                  step_index: 1,
+                  source: 'MODEL',
+                  type: 'GENERIC',
+                  status: 'DONE',
+                  content: `Read file output:\nTool is running as a background task with task id: ${convId}/task-99`
+                }),
+                // RUNNING output quoting a DIFFERENT conversation's task id
+                JSON.stringify({
+                  step_index: 2,
+                  source: 'MODEL',
+                  type: 'GENERIC',
+                  status: 'RUNNING',
+                  content: 'Tool is running as a background task with task id: other-conv-999/task-7'
+                }),
+                JSON.stringify({
+                  step_index: 3,
+                  source: 'MODEL',
+                  type: 'PLANNER_RESPONSE',
+                  status: 'DONE',
+                  content: 'Log inspection complete.'
+                })
+              ].join('\n') + '\n',
+              'utf8'
+            )
+            result = { conversationId: convId }
+          } else if (req.method === 'conversation_status') {
+            result = { runState: 'RUN_STATE_IDLE' }
+          }
+          socket.write(`${JSON.stringify({ id: req.id, ok: true, result })}\n`)
+        }
+      })
+    })
+    await new Promise<void>((resolvePromise) => server.listen(spec.socketPath, resolvePromise))
+
+    try {
+      const stdoutLines: Array<{ event?: string; run_state?: string }> = []
+      const outcome = await runAntigravityClientSession({
+        purpose: 'launch',
+        title: 'False Positive BG Task Guard',
+        projectName: 'repo',
+        prompt: 'Inspect logs',
+        cwd: repoDir,
+        homeDir: home,
+        sidecarsBaseDir: sidecarsDir,
+        bridgeSocketDir: socketDir,
+        antigravityAppDataDir: appDataDir,
+        pollTurnIntervalMs: 25,
+        heartbeatIntervalMs: 40,
+        finalDrainDelayMs: 20,
+        signal: AbortSignal.timeout(1_200),
+        wakeDesktopApp: async () => undefined,
+        onStdoutLine: (line) => stdoutLines.push(JSON.parse(line))
+      })
+      expect(outcome.ok).toBe(true)
+      expect(stdoutLines.some((l) => l.event === 'heartbeat' && l.run_state === 'WAITING_BACKGROUND_TASK')).toBe(false)
+    } finally {
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
+    }
+  }, 10_000)
+
+  it('does not flip sawWorkerReport early on mid-turn tool_calls or prose mentioning <calcode_worker_report>', async () => {
+    const home = makeTemp('cc-bg2-')
+    const socketDir = join(home, 'sockets')
+    const sidecarsDir = join(home, 'sidecars')
+    const appDataDir = join(home, '.gemini', 'antigravity')
+    const repoDir = join(home, 'repo')
+    mkdirSync(repoDir, { recursive: true })
+    const spec = ensureAntigravityClientSidecar({
+      cwd: repoDir,
+      projectName: 'repo',
+      homeDir: home,
+      sidecarsBaseDir: sidecarsDir,
+      bridgeSocketDir: socketDir
+    })
+
+    const convId = 'conv-report-guard-1'
+    const logDir = join(appDataDir, 'brain', convId, '.system_generated', 'logs')
+    const transcript = join(logDir, 'transcript.jsonl')
+    let runState: 'RUN_STATE_RUNNING' | 'RUN_STATE_IDLE' = 'RUN_STATE_RUNNING'
+    const pendingTimers: ReturnType<typeof setTimeout>[] = []
+    const { createServer } = await import('node:net')
+    const server = createServer((socket) => {
+      let buf = ''
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        let idx = buf.indexOf('\n')
+        while (idx !== -1) {
+          const req = JSON.parse(buf.slice(0, idx)) as { id: string; method: string }
+          buf = buf.slice(idx + 1)
+          idx = buf.indexOf('\n')
+          let result: Record<string, unknown> = {}
+          if (req.method === 'ping') result = { pid: process.pid }
+          else if (req.method === 'new_conversation') {
+            mkdirSync(logDir, { recursive: true })
+            writeFileSync(
+              transcript,
+              [
+                JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'Run tests' }),
+                // Mid-turn planner response WITH tool_calls mentioning a worker report example
+                JSON.stringify({
+                  step_index: 1,
+                  source: 'MODEL',
+                  type: 'PLANNER_RESPONSE',
+                  status: 'DONE',
+                  tool_calls: [{ name: 'run_command' }],
+                  content: 'Running tests before emitting <calcode_worker_report>{"status":"ready","summary":"example"}</calcode_worker_report>'
+                }),
+                JSON.stringify({
+                  step_index: 2,
+                  source: 'MODEL',
+                  type: 'GENERIC',
+                  status: 'RUNNING',
+                  content: `Tool is running as a background task with task id: ${convId}/task-22`
+                }),
+                // Waiting prose mentioning the tag without a valid JSON block
+                JSON.stringify({
+                  step_index: 3,
+                  source: 'MODEL',
+                  type: 'PLANNER_RESPONSE',
+                  status: 'DONE',
+                  content: '等待后台任务完成后再输出 <calcode_worker_report> 结构化报告。'
+                })
+              ].join('\n') + '\n',
+              'utf8'
+            )
+            runState = 'RUN_STATE_IDLE'
+            pendingTimers.push(
+              setTimeout(() => {
+                const line = JSON.stringify({
+                  step_index: 4,
+                  source: 'SYSTEM',
+                  type: 'SYSTEM_MESSAGE',
+                  status: 'DONE',
+                  content: `[Message] sender=${convId}/task-22 content=Task id "${convId}/task-22" finished with result: PASS`
+                })
+                writeFileSync(transcript, readFileSync(transcript, 'utf8') + line + '\n', 'utf8')
+              }, 160)
+            )
+            pendingTimers.push(
+              setTimeout(() => {
+                runState = 'RUN_STATE_RUNNING'
+                const finalLine = JSON.stringify({
+                  step_index: 5,
+                  source: 'MODEL',
+                  type: 'PLANNER_RESPONSE',
+                  status: 'DONE',
+                  content: '最终验收通过。\n<calcode_worker_report>{"status":"ready","verifyPassed":true,"summary":"Final verified"}</calcode_worker_report>'
+                })
+                writeFileSync(transcript, readFileSync(transcript, 'utf8') + finalLine + '\n', 'utf8')
+                pendingTimers.push(
+                  setTimeout(() => {
+                    runState = 'RUN_STATE_IDLE'
+                  }, 40)
+                )
+              }, 280)
+            )
+            result = { conversationId: convId }
+          } else if (req.method === 'conversation_status') {
+            result = { runState }
+          }
+          socket.write(`${JSON.stringify({ id: req.id, ok: true, result })}\n`)
+        }
+      })
+    })
+    await new Promise<void>((resolvePromise) => server.listen(spec.socketPath, resolvePromise))
+
+    try {
+      const stdoutLines: Array<{ event?: string; run_state?: string; result?: { response?: string } }> = []
+      const outcome = await runAntigravityClientSession({
+        purpose: 'launch',
+        title: 'Worker Report Guard Test',
+        projectName: 'repo',
+        prompt: 'Run tests',
+        cwd: repoDir,
+        homeDir: home,
+        sidecarsBaseDir: sidecarsDir,
+        bridgeSocketDir: socketDir,
+        antigravityAppDataDir: appDataDir,
+        pollTurnIntervalMs: 25,
+        heartbeatIntervalMs: 40,
+        finalDrainDelayMs: 20,
+        wakeDesktopApp: async () => undefined,
+        onStdoutLine: (line) => stdoutLines.push(JSON.parse(line))
+      })
+      expect(outcome.ok).toBe(true)
+      expect(stdoutLines.at(-1)?.result?.response).toContain('最终验收通过')
+      expect(stdoutLines.at(-1)?.result?.response).toContain('Final verified')
+    } finally {
+      for (const timer of pendingTimers) clearTimeout(timer)
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
+    }
+  }, 10_000)
+
+  it('caps idle background task waiting after maxBackgroundIdleWaitMs when a silent daemon never finishes', async () => {
+    const home = makeTemp('cc-bg3-')
+    const socketDir = join(home, 'sockets')
+    const sidecarsDir = join(home, 'sidecars')
+    const appDataDir = join(home, '.gemini', 'antigravity')
+    const repoDir = join(home, 'repo')
+    mkdirSync(repoDir, { recursive: true })
+    const spec = ensureAntigravityClientSidecar({
+      cwd: repoDir,
+      projectName: 'repo',
+      homeDir: home,
+      sidecarsBaseDir: sidecarsDir,
+      bridgeSocketDir: socketDir
+    })
+
+    const convId = 'conv-bg-daemon-1'
+    const logDir = join(appDataDir, 'brain', convId, '.system_generated', 'logs')
+    const transcript = join(logDir, 'transcript.jsonl')
+    const { createServer } = await import('node:net')
+    const server = createServer((socket) => {
+      let buf = ''
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        let idx = buf.indexOf('\n')
+        while (idx !== -1) {
+          const req = JSON.parse(buf.slice(0, idx)) as { id: string; method: string }
+          buf = buf.slice(idx + 1)
+          idx = buf.indexOf('\n')
+          let result: Record<string, unknown> = {}
+          if (req.method === 'ping') result = { pid: process.pid }
+          else if (req.method === 'new_conversation') {
+            mkdirSync(logDir, { recursive: true })
+            writeFileSync(
+              transcript,
+              [
+                JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'Start dev server' }),
+                JSON.stringify({
+                  step_index: 1,
+                  source: 'MODEL',
+                  type: 'GENERIC',
+                  status: 'RUNNING',
+                  content: `Tool is running as a background task with task id: ${convId}/task-daemon`
+                }),
+                JSON.stringify({
+                  step_index: 2,
+                  source: 'MODEL',
+                  type: 'PLANNER_RESPONSE',
+                  status: 'DONE',
+                  content: 'Dev server is now listening on localhost:3000.'
+                })
+              ].join('\n') + '\n',
+              'utf8'
+            )
+            result = { conversationId: convId }
+          } else if (req.method === 'conversation_status') {
+            result = { runState: 'RUN_STATE_IDLE' }
+          }
+          socket.write(`${JSON.stringify({ id: req.id, ok: true, result })}\n`)
+        }
+      })
+    })
+    await new Promise<void>((resolvePromise) => server.listen(spec.socketPath, resolvePromise))
+
+    try {
+      const stdoutLines: Array<{ event?: string; run_state?: string; result?: { response?: string } }> = []
+      const outcome = await runAntigravityClientSession({
+        purpose: 'launch',
+        title: 'Daemon Idle Cap Test',
+        projectName: 'repo',
+        prompt: 'Start dev server',
+        cwd: repoDir,
+        homeDir: home,
+        sidecarsBaseDir: sidecarsDir,
+        bridgeSocketDir: socketDir,
+        antigravityAppDataDir: appDataDir,
+        pollTurnIntervalMs: 25,
+        heartbeatIntervalMs: 40,
+        finalDrainDelayMs: 20,
+        maxBackgroundIdleWaitMs: 180,
+        signal: AbortSignal.timeout(1_500),
+        wakeDesktopApp: async () => undefined,
+        onStdoutLine: (line) => stdoutLines.push(JSON.parse(line))
+      })
+      expect(outcome.ok).toBe(true)
+      expect(stdoutLines.some((l) => l.event === 'heartbeat' && l.run_state === 'WAITING_BACKGROUND_TASK')).toBe(true)
+      expect(stdoutLines.at(-1)?.result?.response).toContain('localhost:3000')
+    } finally {
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
+    }
+  }, 10_000)
+
+  it('keeps waiting past maxBackgroundIdleWaitMs while an active background task keeps updating its task log', async () => {
+    const home = makeTemp('cc-bg4-')
+    const socketDir = join(home, 'sockets')
+    const sidecarsDir = join(home, 'sidecars')
+    const appDataDir = join(home, '.gemini', 'antigravity')
+    const repoDir = join(home, 'repo')
+    mkdirSync(repoDir, { recursive: true })
+    const spec = ensureAntigravityClientSidecar({
+      cwd: repoDir,
+      projectName: 'repo',
+      homeDir: home,
+      sidecarsBaseDir: sidecarsDir,
+      bridgeSocketDir: socketDir
+    })
+
+    const convId = 'conv-bg-log-1'
+    const logDir = join(appDataDir, 'brain', convId, '.system_generated', 'logs')
+    const tasksDir = join(appDataDir, 'brain', convId, '.system_generated', 'tasks')
+    const transcript = join(logDir, 'transcript.jsonl')
+    const taskLog = join(tasksDir, 'task-32.log')
+    let runState: 'RUN_STATE_RUNNING' | 'RUN_STATE_IDLE' = 'RUN_STATE_RUNNING'
+    const timers: Array<ReturnType<typeof setTimeout> | ReturnType<typeof setInterval>> = []
+    const { createServer } = await import('node:net')
+    const server = createServer((socket) => {
+      let buf = ''
+      socket.on('data', (chunk) => {
+        buf += chunk.toString('utf8')
+        let idx = buf.indexOf('\n')
+        while (idx !== -1) {
+          const req = JSON.parse(buf.slice(0, idx)) as { id: string; method: string }
+          buf = buf.slice(idx + 1)
+          idx = buf.indexOf('\n')
+          let result: Record<string, unknown> = {}
+          if (req.method === 'ping') result = { pid: process.pid }
+          else if (req.method === 'new_conversation') {
+            mkdirSync(logDir, { recursive: true })
+            mkdirSync(tasksDir, { recursive: true })
+            writeFileSync(taskLog, 'starting pytest...\n', 'utf8')
+            writeFileSync(
+              transcript,
+              [
+                JSON.stringify({ step_index: 0, source: 'USER_EXPLICIT', type: 'USER_INPUT', status: 'DONE', content: 'Run long tests' }),
+                JSON.stringify({
+                  step_index: 1,
+                  source: 'MODEL',
+                  type: 'GENERIC',
+                  status: 'RUNNING',
+                  content: `Tool is running as a background task with task id: ${convId}/task-32`
+                }),
+                JSON.stringify({
+                  step_index: 2,
+                  source: 'MODEL',
+                  type: 'PLANNER_RESPONSE',
+                  status: 'DONE',
+                  content: 'pytest 正在后台执行中。'
+                })
+              ].join('\n') + '\n',
+              'utf8'
+            )
+            runState = 'RUN_STATE_IDLE'
+            // Keep touching task-32.log every 50ms for 260ms (longer than maxBackgroundIdleWaitMs=140ms)
+            let tick = 0
+            const interval = setInterval(() => {
+              tick += 1
+              writeFileSync(taskLog, `pytest progress ${tick}\n`, { flag: 'a', encoding: 'utf8' })
+            }, 50)
+            timers.push(interval)
+            timers.push(
+              setTimeout(() => {
+                clearInterval(interval)
+                const doneLine = JSON.stringify({
+                  step_index: 3,
+                  source: 'SYSTEM',
+                  type: 'SYSTEM_MESSAGE',
+                  status: 'DONE',
+                  content: `[Message] sender=${convId}/task-32 content=Task id "${convId}/task-32" finished with result: PASS`
+                })
+                writeFileSync(transcript, readFileSync(transcript, 'utf8') + doneLine + '\n', 'utf8')
+              }, 260)
+            )
+            timers.push(
+              setTimeout(() => {
+                runState = 'RUN_STATE_RUNNING'
+                const finalLine = JSON.stringify({
+                  step_index: 4,
+                  source: 'MODEL',
+                  type: 'PLANNER_RESPONSE',
+                  status: 'DONE',
+                  content: '长测试全部通过。\n<calcode_worker_report>{"status":"ready","verifyPassed":true,"summary":"Long tests passed"}</calcode_worker_report>'
+                })
+                writeFileSync(transcript, readFileSync(transcript, 'utf8') + finalLine + '\n', 'utf8')
+                timers.push(setTimeout(() => { runState = 'RUN_STATE_IDLE' }, 30))
+              }, 340)
+            )
+            result = { conversationId: convId }
+          } else if (req.method === 'conversation_status') {
+            result = { runState }
+          }
+          socket.write(`${JSON.stringify({ id: req.id, ok: true, result })}\n`)
+        }
+      })
+    })
+    await new Promise<void>((resolvePromise) => server.listen(spec.socketPath, resolvePromise))
+
+    try {
+      const stdoutLines: Array<{ event?: string; run_state?: string; result?: { response?: string } }> = []
+      const outcome = await runAntigravityClientSession({
+        purpose: 'launch',
+        title: 'Active Task Log Heartbeat Test',
+        projectName: 'repo',
+        prompt: 'Run long tests',
+        cwd: repoDir,
+        homeDir: home,
+        sidecarsBaseDir: sidecarsDir,
+        bridgeSocketDir: socketDir,
+        antigravityAppDataDir: appDataDir,
+        pollTurnIntervalMs: 25,
+        heartbeatIntervalMs: 40,
+        finalDrainDelayMs: 20,
+        maxBackgroundIdleWaitMs: 140,
+        signal: AbortSignal.timeout(2_500),
+        wakeDesktopApp: async () => undefined,
+        onStdoutLine: (line) => stdoutLines.push(JSON.parse(line))
+      })
+      expect(outcome.ok).toBe(true)
+      expect(stdoutLines.at(-1)?.result?.response).toContain('长测试全部通过')
+    } finally {
+      for (const timer of timers) clearTimeout(timer as ReturnType<typeof setTimeout>)
+      await new Promise<void>((resolvePromise) => server.close(() => resolvePromise()))
+    }
+  }, 10_000)
 })

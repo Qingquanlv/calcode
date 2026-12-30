@@ -473,10 +473,30 @@ export async function getWorktreeSummary(
   let behindCount = 0
   const cleanBase = baseBranch?.trim()
   if (cleanBase && !cleanBase.startsWith('-') && headSha) {
-    let revRes = await runGit(worktreePath, ['rev-list', '--left-right', '--count', `${cleanBase}...HEAD`], 5_000)
-    if (!revRes.ok && !cleanBase.includes('/')) {
-      revRes = await runGit(worktreePath, ['rev-list', '--left-right', '--count', `origin/${cleanBase}...HEAD`], 5_000)
+    let compareRef = cleanBase
+    if (!cleanBase.includes('/')) {
+      const remoteRef = `origin/${cleanBase}`
+      const [localCheck, remoteCheck] = await Promise.all([
+        runGit(worktreePath, ['rev-parse', '--verify', '--quiet', cleanBase], 4_000),
+        runGit(worktreePath, ['rev-parse', '--verify', '--quiet', remoteRef], 4_000)
+      ])
+      if (remoteCheck.ok) {
+        if (!localCheck.ok) {
+          compareRef = remoteRef
+        } else if (localCheck.stdout.trim() !== remoteCheck.stdout.trim()) {
+          // createGitWorktree branches from origin/<base> when fetched; if local <base>
+          // is a strict ancestor of origin/<base>, compare against origin/<base> so
+          // already-merged upstream commits are never miscounted as worker commits.
+          const isStaleLocal = await runGit(
+            worktreePath,
+            ['merge-base', '--is-ancestor', cleanBase, remoteRef],
+            4_000
+          )
+          if (isStaleLocal.ok) compareRef = remoteRef
+        }
+      }
     }
+    const revRes = await runGit(worktreePath, ['rev-list', '--left-right', '--count', `${compareRef}...HEAD`], 5_000)
     if (revRes.ok) {
       const parts = revRes.stdout.trim().split(/\s+/)
       behindCount = Number.parseInt(parts[0] ?? '0', 10) || 0

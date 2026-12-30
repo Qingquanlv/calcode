@@ -188,7 +188,7 @@ function buildStaticSystemPrompt(input: {
   const sections: string[] = [
     '你是 CalCode 的全局幕僚长（Chief of Staff），不仅负责汇总分析，更负责主动把目标拆解落地并推进子智能体执行。简单问候直接回答。',
     CORE_MULTI_AGENT_DOMAIN_RULES,
-    '推进执行原则：delegate_tag_goal 和 advance_pending_subsessions 仅限全局主会话。标签拆解只能通过 propose_tag_plan 提交草案并等待用户确认。在全局主会话，当用户给出明确目标或新需求（例如「在 X 项目里新增一个目标：…直接建标签拆分步骤并启动推进」）且希望立即推进时，直接调用 delegate_tag_goal 一步完成（无需先调用 load_skill("工作拆分") 或多次搜索历史会话）：创建目标标签（Tag）、按托管串联（默认 managed）拆分 2–4 个带前置依赖（after）的步骤（低风险中间步骤 gate=auto 自动放行，最终收口步骤 gate=human 留给人工验收），并设 autoLaunch=true 将入口任务立即入队。返回的 mode=launched 只表示计划已提交调度器，按步骤的 dispatchState 报告排队或等待依赖。只有核实新会话已创建，才能报告已启动。仅当目标明显模糊或高风险时设 autoLaunch=false 先出草案。',
+    '推进执行原则：delegate_tag_goal 和 advance_pending_subsessions 仅限全局主会话。标签拆解只能通过 propose_tag_plan 提交草案并等待用户确认。在全局主会话，当用户给出明确目标或新需求（例如「在 X 项目里新增一个目标：…直接建标签拆分步骤并启动推进」）且希望立即推进时，直接调用 delegate_tag_goal 一步完成（无需先调用 load_skill("工作拆分") 或多次搜索历史会话）：创建目标标签（Tag）、按托管串联（默认 managed）拆分 2–4 个带前置依赖（after）的步骤（低风险中间步骤 gate=auto 自动放行，最终收口步骤 gate=human 留给人工验收），并设 autoLaunch=true 将入口任务立即入队。若用户指定了智能体、模型或推理强度（如 AGY Client/antigravity + gemini-4-neon + high 或 codex + gpt-6.3-astra + high），务必在 delegate_tag_goal 中透传 agentTool、agentModel 和 agentEffort。返回的 mode=launched 只表示计划已提交调度器，按步骤的 dispatchState 报告排队或等待依赖。只有核实新会话已创建，才能报告已启动。仅当目标明显模糊或高风险时设 autoLaunch=false 先出草案。',
     '子会话推进原则：当用户要求推进阻塞任务或代答简单反问时，调用 advance_pending_subsessions（先 list 核对，再对低风险明确问题 reply 直接代答推进；高风险决策留给用户确认）。',
     t('默认使用中文回复。用户明确指定回复语言时，以用户要求为准。'),
     buildAvailableSkillsCatalogPrompt(),

@@ -2,15 +2,74 @@ import { WorkTaskService } from './work-task-service'
 import { randomUUID } from 'node:crypto'
 import type { AppCacheDb } from '../db/app-cache'
 import type { TagPlanRevision } from '../db/tag-plan-repository'
+import { AGENT_DEFAULT_MODEL_ID, parseAgentProviderId } from '../../shared/agents'
 import { isSubtaskClosed } from '../../shared/calendar-events'
 import { detectDependencyCycle } from '../../shared/task-dependencies'
-import { isTaskPriority, type AgentLauncherTool, type TagRecord } from '../../shared/types'
-import type { Breakdown } from '../../shared/workbench'
+import { isTaskPriority, type AgentEffortLevel, type AgentLauncherTool, type TagRecord } from '../../shared/types'
+import type { Breakdown, WorkProfile } from '../../shared/workbench'
 import { t } from '../../shared/i18n'
 import { CHAT_AGENT_PARAMETER, parseTimestampArg, resolveChatAgent } from './tools/tool-context'
 import type { OpenAiToolDefinition } from './openai-client'
+import { scopedProfile } from './workbench'
 
 export type { TagPlanRevision }
+
+export interface PlanModelFallback {
+  activeLlmProviderId?: string | null
+  activeLlmModel?: string | null
+  activeLlmEffort?: AgentEffortLevel | null
+}
+
+const VALID_PLAN_EFFORTS = new Set<AgentEffortLevel>(['default', 'low', 'medium', 'high', 'xhigh', 'max'])
+
+function matchesAgentProvider(providerId: string | null | undefined, tool: AgentLauncherTool): boolean {
+  const cliTool = parseAgentProviderId(providerId)
+  return Boolean(cliTool && (cliTool === tool || (cliTool === 'agy' && tool === 'antigravity')))
+}
+
+function normalizeModelValue(raw: unknown, invalid: () => Error): string | null | undefined {
+  if (raw === undefined) return undefined
+  if (raw === null) return null
+  if (typeof raw !== 'string') throw invalid()
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed === AGENT_DEFAULT_MODEL_ID) return null
+  if (trimmed.length > 128) throw invalid()
+  return trimmed
+}
+
+function normalizeEffortValue(raw: unknown, invalid: () => Error): AgentEffortLevel | null | undefined {
+  if (raw === undefined) return undefined
+  if (raw === null || raw === '') return null
+  if (typeof raw !== 'string') throw invalid()
+  const normalized = raw.trim().toLowerCase() as AgentEffortLevel
+  if (!VALID_PLAN_EFFORTS.has(normalized)) throw invalid()
+  return normalized === 'default' ? null : normalized
+}
+
+function resolveInheritedModelAndEffort(
+  tool: AgentLauncherTool | null,
+  scopedModel: WorkProfile['model'] | undefined,
+  activeLlm?: PlanModelFallback | null
+): { agentModel: string | null; agentEffort: AgentEffortLevel | null } {
+  if (!tool) return { agentModel: null, agentEffort: null }
+  if (scopedModel && matchesAgentProvider(scopedModel.provider, tool)) {
+    const m = scopedModel.name.trim()
+    const e = scopedModel.effort && scopedModel.effort !== 'default' ? scopedModel.effort : null
+    return {
+      agentModel: m && m !== AGENT_DEFAULT_MODEL_ID ? m : null,
+      agentEffort: e
+    }
+  }
+  if (activeLlm && matchesAgentProvider(activeLlm.activeLlmProviderId, tool)) {
+    const m = (activeLlm.activeLlmModel ?? '').trim()
+    const e = activeLlm.activeLlmEffort && activeLlm.activeLlmEffort !== 'default' ? activeLlm.activeLlmEffort : null
+    return {
+      agentModel: m && m !== AGENT_DEFAULT_MODEL_ID ? m : null,
+      agentEffort: e
+    }
+  }
+  return { agentModel: null, agentEffort: null }
+}
 
 export interface TagGoalGuardrails {
   maxActiveTasks: number
@@ -47,6 +106,12 @@ export const proposePlanTool: OpenAiToolDefinition = {
               startAt: { type: 'string', description: '未来的 ISO 8601 时间，含时区' },
               endAt: { type: 'string' },
               agentTool: CHAT_AGENT_PARAMETER,
+              agentModel: { type: 'string', description: '可选，智能体模型名（如 gemini-4-neon、gpt-6.3-astra）' },
+              agentEffort: {
+                type: 'string',
+                enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
+                description: '可选，推理强度'
+              },
               priority: { type: 'string', enum: ['P0', 'P1', 'P2'] },
               gate: {
                 type: 'string',
@@ -70,9 +135,19 @@ function validateAndNormalizeSteps(
   steps: unknown,
   now: number,
   handoffMode: 'managed' | 'step_review',
-  defaultAgent?: AgentLauncherTool
+  opts?: {
+    defaultAgent?: AgentLauncherTool
+    explicitDefaultAgent?: AgentLauncherTool | null
+    defaultAgentModel?: unknown
+    defaultAgentEffort?: unknown
+    scopedModel?: WorkProfile['model']
+    activeLlm?: PlanModelFallback | null
+  }
 ): Breakdown['steps'] {
   const invalid = () => new Error(t('请检查拆解任务的标题、验收标准、未来时段和前置依赖'))
+  const defaultAgent = opts?.defaultAgent
+  const defaultModel = normalizeModelValue(opts?.defaultAgentModel, invalid)
+  const defaultEffort = normalizeEffortValue(opts?.defaultAgentEffort, invalid)
   if (!Array.isArray(steps) || !steps.length) throw invalid()
   if (steps.length > DEFAULT_MAX_STEPS_PER_DRAFT) {
     throw new Error(t('单次拆解步骤不能超过 {0} 项', DEFAULT_MAX_STEPS_PER_DRAFT))
@@ -103,10 +178,39 @@ function validateAndNormalizeSteps(
       endAt = startAt + Math.max(15, Math.min(240, Math.round(minutes))) * 60_000
     }
     if (!startAt || !endAt || startAt <= now || startAt < readyAt || endAt <= startAt) throw invalid()
+    const explicitStepAgent = resolveChatAgent(step.agentTool)
+    const agentTool = explicitStepAgent ?? defaultAgent ?? null
+    const explicitStepModel = normalizeModelValue(step.agentModel, invalid)
+    const explicitStepEffort = normalizeEffortValue(step.agentEffort, invalid)
+    const canApplyTopDefaults = Boolean(
+      agentTool &&
+      (opts?.explicitDefaultAgent
+        ? agentTool === opts.explicitDefaultAgent
+        : !explicitStepAgent)
+    )
+    const inherited = resolveInheritedModelAndEffort(agentTool, opts?.scopedModel, opts?.activeLlm)
+    const hasExplicitModel = Boolean(
+      agentTool && (explicitStepModel !== undefined || (canApplyTopDefaults && defaultModel !== undefined))
+    )
+    const hasExplicitEffort = Boolean(
+      agentTool && (explicitStepEffort !== undefined || (canApplyTopDefaults && defaultEffort !== undefined))
+    )
+    const agentModel = agentTool
+      ? (explicitStepModel !== undefined
+          ? explicitStepModel
+          : (canApplyTopDefaults && defaultModel !== undefined ? defaultModel : inherited.agentModel))
+      : null
+    const agentEffort = agentTool
+      ? (explicitStepEffort !== undefined
+          ? explicitStepEffort
+          : (canApplyTopDefaults && defaultEffort !== undefined ? defaultEffort : inherited.agentEffort))
+      : null
     const defaultGate = handoffMode === 'step_review' || normalized.length === steps.length - 1 ? 'human' : 'auto'
     normalized.push({
       title, criteria, startAt, endAt, after,
-      agentTool: resolveChatAgent(step.agentTool) ?? defaultAgent ?? null,
+      agentTool,
+      ...(agentModel !== null ? { agentModel } : hasExplicitModel ? { agentModel: null } : {}),
+      ...(agentEffort !== null ? { agentEffort } : hasExplicitEffort ? { agentEffort: null } : {}),
       gate: defaultAgent && handoffMode === 'step_review' ? 'human' : step.gate ?? defaultGate,
       priority: step.priority ?? 'P1',
       ...(defaultAgent ? { relativeTime: true } : {})
@@ -146,6 +250,10 @@ export function proposePlanRevision(
     sourceMessageId?: string | null
     /** Only the global delegation tool supplies duration-based steps. */
     defaultAgent?: AgentLauncherTool
+    explicitDefaultAgent?: AgentLauncherTool | null
+    defaultAgentModel?: unknown
+    defaultAgentEffort?: unknown
+    activeLlm?: PlanModelFallback | null
   }
 ): TagPlanRevision {
   return cache.runInTransaction(() => {
@@ -155,7 +263,15 @@ export function proposePlanRevision(
     if (count >= max) {
       throw new Error(t('已达单标签拆解修订上限（{0} 次），请先收口现有任务', max))
     }
-    const steps = validateAndNormalizeSteps(input.steps, input.now, tag.handoffMode ?? 'managed', input.defaultAgent)
+    const profile = scopedProfile(cache, tag.id, tag.projectId)
+    const steps = validateAndNormalizeSteps(input.steps, input.now, tag.handoffMode ?? 'managed', {
+      defaultAgent: input.defaultAgent,
+      explicitDefaultAgent: input.explicitDefaultAgent,
+      defaultAgentModel: input.defaultAgentModel,
+      defaultAgentEffort: input.defaultAgentEffort,
+      scopedModel: profile.model,
+      activeLlm: input.activeLlm
+    })
     checkCapacity(cache, tag, steps.length)
     const revision = cache.createTagPlanDraftRevision({
       id: randomUUID(), tagId: tag.id, projectId: tag.projectId, revision: count + 1,
@@ -198,9 +314,10 @@ export function confirmPlanRevision(
   calendarName: string,
   now: number,
   baseBranch: string | null = null,
-  immediate?: { service: WorkTaskService }
+  immediate?: { service?: WorkTaskService; launchImmediate?: boolean; activeLlm?: PlanModelFallback | null }
 ): { status: 'confirmed' | 'discarded' | 'already_confirmed'; eventIds: string[] } {
   const tasks = immediate?.service ?? new WorkTaskService({ cache, now: () => now })
+  const launchImmediate = immediate?.launchImmediate ?? Boolean(immediate?.service)
   return cache.runInTransaction(() => {
     const tag = requireOpenTag(cache, input.tagId)
     const revision = cache.getTagPlanRevision(input.planId)
@@ -247,12 +364,29 @@ export function confirmPlanRevision(
       const dependsOnEventIds = step.after.map(n => created.get(n - 1)!)
       const gate = step.gate === 'auto' ? 'auto' : 'human'
       const marker = gate === 'auto' ? t('托管串联·主会话自动放行') : t('关键节点·需人工确认')
+      const inherited = resolveInheritedModelAndEffort(
+        agentTool,
+        scopedProfile(cache, tag.id, tag.projectId).model,
+        immediate?.activeLlm
+      )
+      const rawStepModel = typeof step.agentModel === 'string' ? step.agentModel.trim() : ''
+      const resolvedModel = agentTool
+        ? (rawStepModel && rawStepModel !== AGENT_DEFAULT_MODEL_ID
+            ? rawStepModel
+            : (step.agentModel === undefined ? inherited.agentModel : null))
+        : null
+      const resolvedEffort = agentTool
+        ? (step.agentEffort !== undefined
+            ? (step.agentEffort && step.agentEffort !== 'default' ? step.agentEffort : null)
+            : inherited.agentEffort)
+        : null
       const { event } = tasks.createScheduledTask({
         title, startAt, endAt, calendarName,
         description: `[${marker}]\n${criteria}`,
-        projectId: tag.projectId, tagId: tag.id, priority: step.priority, agentTool, dependsOnEventIds,
+        projectId: tag.projectId, tagId: tag.id, priority: step.priority,
+        agentTool, agentModel: resolvedModel, agentEffort: resolvedEffort, dependsOnEventIds,
         autoCreateSession: input.action === 'launch' && !!agentTool,
-        launchMode: immediate && !dependsOnEventIds.length ? 'immediate' : 'scheduled',
+        launchMode: launchImmediate && !dependsOnEventIds.length ? 'immediate' : 'scheduled',
         createWorktree: !!project && !!agentTool && !!baseBranch,
         baseBranch: project && agentTool ? baseBranch : null,
         deliveryMode: 'local_only'
@@ -267,8 +401,14 @@ export function confirmPlanRevision(
   })
 }
 
-export function proposePlan(cache: AppCacheDb, tagId: string, steps: unknown, now: number) {
-  const rev = proposePlanRevision(cache, { tagId, steps, now })
+export function proposePlan(
+  cache: AppCacheDb,
+  tagId: string,
+  steps: unknown,
+  now: number,
+  activeLlm?: PlanModelFallback | null
+) {
+  const rev = proposePlanRevision(cache, { tagId, steps, now, activeLlm })
   return {
     ok: true,
     result: { draft: rev.id, count: rev.steps.length, created: false, requiresConfirmation: true }
@@ -295,11 +435,19 @@ export function confirmPlan(
   input: Omit<PlanDecision, 'planId'> & { id: string },
   calendarName: string,
   now: number,
-  baseBranch: string | null = null
+  baseBranch: string | null = null,
+  activeLlm?: PlanModelFallback | null
 ) {
   const { id, ...decision } = input
   if (!input.idempotencyKey && cache.getTagPlanRevision(id)?.status === 'confirmed') {
     throw new Error(t('草案已变更或已处理，请刷新'))
   }
-  return confirmPlanRevision(cache, { ...decision, planId: id }, calendarName, now, baseBranch).eventIds
+  return confirmPlanRevision(
+    cache,
+    { ...decision, planId: id },
+    calendarName,
+    now,
+    baseBranch,
+    activeLlm ? { launchImmediate: false, activeLlm } : undefined
+  ).eventIds
 }

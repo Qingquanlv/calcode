@@ -313,6 +313,8 @@ export function TagChat({ tag, work, ...props }: TagChatProps) {
                     <span>
                       {shortDate(step.startAt)} {clockTime(step.startAt)} – {clockTime(step.endAt)} ·{' '}
                       {step.agentTool || t('手动')}
+                      {step.agentTool && step.agentModel && ` · ${step.agentModel}`}
+                      {step.agentTool && step.agentEffort && step.agentEffort !== 'default' && ` (${step.agentEffort})`}
                       {step.after.length > 0 && ` · ${t('前置 {0}', step.after.join(', '))}`}
                     </span>
                     <span className={isHumanGate ? 'text-amber-700 font-medium' : 'text-[#245BDB]'}>

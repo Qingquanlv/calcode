@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +12,8 @@ import {
   TriageQueueService
 } from '../src/main/services/triage-queue-service'
 import { WorkTaskService } from '../src/main/services/work-task-service'
-import { readProfile } from '../src/main/services/workbench'
+import { confirmPlanRevision, getPlan } from '../src/main/services/tag-plan'
+import { readProfile, saveProfile } from '../src/main/services/workbench'
 import { setLanguagePreference } from '../src/shared/i18n'
 import type { GanttRow } from '../src/shared/types'
 
@@ -403,6 +405,343 @@ describe('Chief of Staff execution tools & low-risk auto-reply', () => {
     const payload = res.result as { projectId: string; projectName: string }
     expect(payload.projectId).toBe(proj.id)
     expect(payload.projectName).toBe('calcode')
+    db.close()
+  })
+
+  it('delegate_tag_goal propagates explicit and inherited agentModel and agentEffort to scheduled tasks', async () => {
+    const db = createDb()
+    const settingsStore = new SettingsStore(db)
+    settingsStore.saveSettings({
+      activeLlmProviderId: 'agent:agy',
+      activeLlmModel: 'gemini-4-neon',
+      activeLlmEffort: 'high'
+    })
+    const ctx = makeToolCtx(db, { settingsStore })
+
+    // 1. Explicit top-level & per-step model/effort (including AGY Client alias)
+    const explicitRes = await executeCalCodeTool(
+      'delegate_tag_goal',
+      {
+        tagName: 'AGY Client 模型透传',
+        goal: '验证幕僚长立项能透传 agentModel 和 agentEffort',
+        agentTool: 'agy client',
+        agentModel: 'gemini-4-neon',
+        agentEffort: 'high',
+        autoLaunch: true,
+        steps: [
+          { title: '步骤 1：实施改动', criteria: '提交改动并验证', gate: 'auto', after: [] },
+          {
+            title: '步骤 2：Codex 交叉审查',
+            criteria: '独立验收',
+            agentTool: 'codex',
+            agentModel: 'gpt-6.3-astra',
+            agentEffort: 'xhigh',
+            gate: 'human',
+            after: [1]
+          }
+        ]
+      },
+      ctx
+    )
+    expect(explicitRes.ok).toBe(true)
+    const explicitPayload = explicitRes.result as {
+      eventIds: string[]
+      steps: Array<{ agentTool: string; agentModel: string | null; agentEffort: string | null }>
+    }
+    expect(explicitPayload.steps[0]).toMatchObject({
+      agentTool: 'antigravity',
+      agentModel: 'gemini-4-neon',
+      agentEffort: 'high'
+    })
+    expect(explicitPayload.steps[1]).toMatchObject({
+      agentTool: 'codex',
+      agentModel: 'gpt-6.3-astra',
+      agentEffort: 'xhigh'
+    })
+    expect(db.getCalendarAutomation(explicitPayload.eventIds[0])).toMatchObject({
+      agentTool: 'antigravity',
+      agentModel: 'gemini-4-neon',
+      agentEffort: 'high'
+    })
+    expect(db.getCalendarAutomation(explicitPayload.eventIds[1])).toMatchObject({
+      agentTool: 'codex',
+      agentModel: 'gpt-6.3-astra',
+      agentEffort: 'xhigh'
+    })
+
+    // 2. Inheritance: AGY Client inherits matching activeLlm (agent:agy), while Codex does NOT inherit AGY model
+    const inheritedRes = await executeCalCodeTool(
+      'delegate_tag_goal',
+      {
+        tagName: 'AGY 继承与跨厂商隔离',
+        goal: '验证模型继承且不跨智能体串用模型名',
+        autoLaunch: true,
+        steps: [
+          { title: '步骤 A：AGY Client', criteria: '执行 A', agentTool: 'antigravity', gate: 'auto', after: [] },
+          { title: '步骤 B：Codex', criteria: '执行 B', agentTool: 'codex', gate: 'human', after: [1] }
+        ]
+      },
+      ctx
+    )
+    expect(inheritedRes.ok).toBe(true)
+    const inheritedIds = (inheritedRes.result as { eventIds: string[] }).eventIds
+    expect(db.getCalendarAutomation(inheritedIds[0])).toMatchObject({
+      agentTool: 'antigravity',
+      agentModel: 'gemini-4-neon',
+      agentEffort: 'high'
+    })
+    expect(db.getCalendarAutomation(inheritedIds[1])).toMatchObject({
+      agentTool: 'codex',
+      agentModel: null,
+      agentEffort: null
+    })
+
+    // 3. Invalid agentEffort is rejected cleanly
+    const invalidRes = await executeCalCodeTool(
+      'delegate_tag_goal',
+      {
+        tagName: '非法推理强度',
+        goal: '应拒绝非法 effort',
+        autoLaunch: true,
+        steps: [{ title: '步骤 1', criteria: '验证', agentTool: 'antigravity', agentEffort: 'turbo', after: [] }]
+      },
+      ctx
+    )
+    expect(invalidRes.ok).toBe(false)
+
+    db.close()
+  })
+
+  it('delegate_tag_goal detects the real Git default branch instead of hardcoding main', async () => {
+    const db = createDb()
+    const repoDir = mkdtempSync(join(tmpdir(), 'calcode-master-repo-'))
+    tempDirs.push(repoDir)
+    execFileSync('git', ['init', '-b', 'master'], { cwd: repoDir, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoDir, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir, stdio: 'ignore' })
+    execFileSync('git', ['commit', '--allow-empty', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' })
+
+    const proj = db.upsertProjectByPath(repoDir, 'master-repo')
+    const ctx = makeToolCtx(db)
+    const res = await executeCalCodeTool(
+      'delegate_tag_goal',
+      {
+        tagName: 'Master 默认分支测试',
+        goal: '验证非 main 默认分支的 Git 仓库能正确设置 baseBranch',
+        projectId: proj.id,
+        autoLaunch: true,
+        steps: [{ title: '步骤 1', criteria: '验收', agentTool: 'antigravity', after: [] }]
+      },
+      ctx
+    )
+    expect(res.ok).toBe(true)
+    const [eventId] = (res.result as { eventIds: string[] }).eventIds
+    expect(db.getCalendarAutomation(eventId)).toMatchObject({
+      createWorktree: true,
+      baseBranch: 'master'
+    })
+    db.close()
+  })
+
+  it('TriageQueueService forwards activeLlmEffort when analyzing via CLI chat transport', async () => {
+    const db = createDb()
+    const now = new Date('2026-12-29T15:00:00+08:00').getTime()
+    const settingsStore = new SettingsStore(db)
+    settingsStore.saveSettings({
+      activeLlmProviderId: 'agent:agy',
+      activeLlmModel: 'gemini-4-neon',
+      activeLlmEffort: 'high'
+    })
+    const row = makeQuestioningRow(now)
+    const cliChatCompletionFn = vi.fn().mockResolvedValue({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              blockerSummary: '等待确认',
+              riskLevel: 'low',
+              riskReason: '本地测试',
+              recommendedReply: '继续执行',
+              quickOptions: [{ label: '继续', description: '继续执行', reply: '继续执行', recommended: true }]
+            })
+          }
+        }
+      ]
+    })
+
+    const triage = new TriageQueueService({
+      cache: db,
+      settingsStore,
+      getBoardRows: () => [row],
+      getSessionDetail: async () => ({ state: null }),
+      sendSessionMessage: vi.fn().mockReturnValue({ ok: true }),
+      cliChatCompletionFn,
+      now: () => now
+    })
+    const res = await triage.analyzeItem({ tool: 'codex', sessionId: row.sessionId! })
+    expect(res.ok).toBe(true)
+    expect(cliChatCompletionFn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tool: 'agy',
+        model: 'gemini-4-neon',
+        effort: 'high'
+      })
+    )
+    db.close()
+  })
+
+  it('does not leak top-level agentModel across mismatched step agentTool and preserves explicit default/null reset on draft confirm', async () => {
+    const db = createDb()
+    const settingsStore = new SettingsStore(db)
+    settingsStore.saveSettings({
+      activeLlmProviderId: 'agent:agy',
+      activeLlmModel: 'gemini-4-neon',
+      activeLlmEffort: 'high'
+    })
+    const ctx = makeToolCtx(db, { settingsStore })
+
+    // 1. Top-level agentModel/agentEffort without top-level agentTool must NOT leak into a step that overrides agentTool
+    const noTopAgentRes = await executeCalCodeTool(
+      'delegate_tag_goal',
+      {
+        tagName: '无顶层 agentTool 隔离测试',
+        goal: '验证顶层模型不会串到显式切换了 agentTool 的步骤',
+        agentModel: 'gpt-6.3-astra',
+        agentEffort: 'xhigh',
+        autoLaunch: true,
+        steps: [
+          { title: '步骤 1：沿用默认 agent', criteria: '执行 1', gate: 'auto', after: [] },
+          { title: '步骤 2：显式切换 Claude Code', criteria: '执行 2', agentTool: 'claude-code', gate: 'human', after: [1] }
+        ]
+      },
+      ctx
+    )
+    expect(noTopAgentRes.ok).toBe(true)
+    const noTopIds = (noTopAgentRes.result as { eventIds: string[] }).eventIds
+    expect(db.getCalendarAutomation(noTopIds[0])).toMatchObject({
+      agentTool: 'codex',
+      agentModel: 'gpt-6.3-astra',
+      agentEffort: 'xhigh'
+    })
+    expect(db.getCalendarAutomation(noTopIds[1])).toMatchObject({
+      agentTool: 'claude-code',
+      agentModel: null,
+      agentEffort: null
+    })
+
+    // 2. Explicit "default" / null reset in draft must NOT be overwritten by activeLlm on confirmPlanRevision
+    const draftRes = await executeCalCodeTool(
+      'delegate_tag_goal',
+      {
+        tagName: '显式清空模型草案确认测试',
+        goal: '验证草案中显式指定 default/null 后确认排期不会被回填继承模型',
+        agentTool: 'antigravity',
+        autoLaunch: false,
+        steps: [
+          {
+            title: '步骤 A：显式 default',
+            criteria: '使用智能体默认模型',
+            agentModel: 'default',
+            agentEffort: 'default',
+            gate: 'auto',
+            after: []
+          },
+          {
+            title: '步骤 B：显式 null',
+            criteria: '使用智能体默认模型',
+            agentModel: null,
+            agentEffort: null,
+            gate: 'human',
+            after: [1]
+          }
+        ]
+      },
+      ctx
+    )
+    expect(draftRes.ok).toBe(true)
+    const draftPayload = draftRes.result as { tagId: string; planId: string }
+    const draft = getPlan(db, draftPayload.tagId)
+    expect(draft?.steps[0]).toMatchObject({ agentTool: 'antigravity', agentModel: null, agentEffort: null })
+    expect(draft?.steps[1]).toMatchObject({ agentTool: 'antigravity', agentModel: null, agentEffort: null })
+
+    const confirmed = confirmPlanRevision(
+      db,
+      { tagId: draftPayload.tagId, planId: draftPayload.planId, action: 'schedule' },
+      'Work',
+      ctx.nowMs,
+      null,
+      {
+        activeLlm: {
+          activeLlmProviderId: 'agent:agy',
+          activeLlmModel: 'gemini-4-neon',
+          activeLlmEffort: 'high'
+        }
+      }
+    )
+    expect(confirmed.status).toBe('confirmed')
+    expect(db.getCalendarAutomation(confirmed.eventIds[0])).toMatchObject({
+      agentTool: 'antigravity',
+      agentModel: null,
+      agentEffort: null
+    })
+    expect(db.getCalendarAutomation(confirmed.eventIds[1])).toMatchObject({
+      agentTool: 'antigravity',
+      agentModel: null,
+      agentEffort: null
+    })
+    db.close()
+  })
+
+  it('TriageQueueService does not borrow global activeLlmModel or activeLlmEffort when scoped profile targets another CLI provider', async () => {
+    const db = createDb()
+    const now = new Date('2026-12-29T15:00:00+08:00').getTime()
+    const settingsStore = new SettingsStore(db)
+    settingsStore.saveSettings({
+      activeLlmProviderId: 'agent:agy',
+      activeLlmModel: 'gemini-4-neon',
+      activeLlmEffort: 'high'
+    })
+    const tag = db.upsertTag({ name: 'Codex Tag', projectId: null, handoffMode: 'managed', orchestrationState: 'active' })
+    saveProfile(db, `tag:${tag.id}`, {
+      context: '',
+      criteria: '',
+      model: { provider: 'agent:codex', name: 'default' }
+    })
+    const row = makeQuestioningRow(now, { tagId: tag.id, tagName: tag.name })
+    const cliChatCompletionFn = vi.fn().mockResolvedValue({
+      choices: [
+        {
+          message: {
+            content: JSON.stringify({
+              blockerSummary: '等待确认',
+              riskLevel: 'low',
+              riskReason: '本地测试',
+              recommendedReply: '继续执行',
+              quickOptions: [{ label: '继续', description: '继续执行', reply: '继续执行', recommended: true }]
+            })
+          }
+        }
+      ]
+    })
+
+    const triage = new TriageQueueService({
+      cache: db,
+      settingsStore,
+      getBoardRows: () => [row],
+      getSessionDetail: async () => ({ state: null }),
+      sendSessionMessage: vi.fn().mockReturnValue({ ok: true }),
+      cliChatCompletionFn,
+      now: () => now
+    })
+    const res = await triage.analyzeItem({ tool: 'codex', sessionId: row.sessionId! })
+    expect(res.ok).toBe(true)
+    expect(cliChatCompletionFn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tool: 'codex',
+        model: undefined,
+        effort: undefined
+      })
+    )
     db.close()
   })
 })
