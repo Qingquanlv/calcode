@@ -405,6 +405,12 @@ export default {
   '系统听写未开启或离线语音包不可用，请在「系统设置 → 键盘 → 听写」中开启':
     'Dictation is turned off or unavailable. Enable it in System Settings → Keyboard → Dictation.',
   '未检测到语音输入，请靠近麦克风重试': 'No speech detected. Move closer to the microphone and try again.',
+  '没听清。再点一次麦克风，用系统默认设置重试。':
+    'No speech recognized. Tap the microphone again to retry with system defaults.',
+  '请在系统设置中允许 CalCode 使用麦克风。': 'Allow CalCode to use the microphone in system settings.',
+  '语音识别正在使用中，请稍后重试。': 'Speech recognition is busy. Try again in a moment.',
+  '系统语音识别不可用，请检查语音服务或使用输入法听写。':
+    'Speech recognition is unavailable. Check your speech service or use keyboard dictation.',
   '当前系统语音识别暂不可用，请检查网络连接或系统听写设置':
     'macOS speech recognition is currently unavailable. Check your connection or Dictation settings.',
   '无法打开麦克风录音，请检查音频输入设备': 'Could not start microphone recording. Check your audio input device.',
@@ -516,6 +522,8 @@ export default {
   '积极提醒 · 含专注时段': 'Proactive · include focus time',
   '流动效率 {0}%': 'Flow efficiency {0}%',
   '幕僚长今日简报': 'Chief of Staff Briefing',
+  '关闭今日简报提醒': 'Dismiss today’s briefing reminder',
+  '并发 {0}': 'Concurrency {0}',
   '待处理 {0} · 并发 {1} · 候选记忆 {2}': 'Attention {0} · Concurrency {1} · Pending memories {2}',
   '当前系统暂不支持原生语音输入，可使用 Windows 快捷键 Win+H 进行系统听写':
     'Built-in voice input is not yet supported on Windows. Use Windows dictation (Win+H) instead.',

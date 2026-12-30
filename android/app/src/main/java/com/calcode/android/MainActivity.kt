@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -13,11 +14,13 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -31,6 +34,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bridge: CalCodeBridge
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var audioPermissionCallback: ((Boolean) -> Unit)? = null
+    private var speechDialogResult: ((String?) -> Unit)? = null
     private var pageLoaded = false
     private var pendingDeepLink: String? = null
 
@@ -52,6 +56,18 @@ class MainActivity : AppCompatActivity() {
         cb?.invoke(granted)
     }
 
+    private val speechDialogLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val callback = speechDialogResult
+        speechDialogResult = null
+        val text = if (result.resultCode == RESULT_OK) {
+            result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+                ?.firstOrNull { it.isNotBlank() }.orEmpty()
+        } else null
+        callback?.invoke(text)
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -60,20 +76,24 @@ class MainActivity : AppCompatActivity() {
         capturePairingIntent(intent)
 
         webView = WebView(this)
-        setContentView(webView)
-
-        // Apply Android 15 (targetSdk 35) Edge-to-Edge systemBars + IME insets cleanly
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { view, insets ->
-            val sysBars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
+        // Padding WebView itself leaves Chromium's layout viewport at full height.
+        // Resize the child through its parent so the composer sits above the IME.
+        val viewport = FrameLayout(this).apply { addView(webView) }
+        setContentView(viewport)
+        val bars = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+        val ime = WindowInsetsCompat.Type.ime()
+        ViewCompat.setOnApplyWindowInsetsListener(viewport) { view, insets ->
+            val sysBars = insets.getInsets(bars)
+            val keyboardHeight = insets.getInsets(ime).bottom
+            view.setPadding(sysBars.left, 0, sysBars.right, keyboardHeight)
             val density = resources.displayMetrics.density.coerceAtLeast(1f)
             val topDp = sysBars.top / density
-            val bottomDp = if (ime.bottom > 0) 0f else sysBars.bottom / density
-            view.setPadding(sysBars.left, 0, sysBars.right, ime.bottom)
+            val bottomDp = (sysBars.bottom - keyboardHeight).coerceAtLeast(0) / density
             if (pageLoaded) {
                 injectSafeAreaCssVars(topDp, bottomDp)
             }
-            insets
+            // The parent and CSS already handle these insets, including on newer WebViews.
+            WindowInsetsCompat.Builder(insets).setInsets(bars or ime, Insets.NONE).build()
         }
 
         val assetLoader = WebViewAssetLoader.Builder()
@@ -88,7 +108,11 @@ class MainActivity : AppCompatActivity() {
                 bars.isAppearanceLightStatusBars = !dark
                 bars.isAppearanceLightNavigationBars = !dark
             },
-            requestAudioPermission = ::ensureRecordAudioPermission
+            requestAudioPermission = ::ensureRecordAudioPermission,
+            showSpeechDialog = { intent, callback ->
+                speechDialogLauncher.launch(intent)
+                speechDialogResult = callback
+            }
         )
 
         webView.settings.apply {
@@ -128,7 +152,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 pageLoaded = true
-                ViewCompat.requestApplyInsets(webView)
+                ViewCompat.requestApplyInsets(viewport)
                 flushPendingDeepLink()
             }
 

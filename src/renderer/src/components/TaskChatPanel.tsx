@@ -60,7 +60,7 @@ import {
 } from './TaskChatMessageList'
 import { TriageInboxPanel } from './TriageInboxPanel'
 import type { TriageDockBinding } from './TriageDockHeader'
-import { useTaskChatImages } from './useTaskChatImages'
+import { isRemoteRendererMode, useTaskChatImages } from './useTaskChatImages'
 
 export { TaskChatMessageItem, TaskChatQueueStrip }
 
@@ -185,6 +185,11 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const [undoingId, setUndoingId] = useState<string | null>(null)
   const [copiedId, setCopiedId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const handleComposerError = useCallback((message: string | null) => {
+    // Mobile readers may be several screens above the last chat message.
+    if (message && onToast && isRemoteRendererMode()) onToast(message, 'error')
+    else setError(message)
+  }, [onToast])
 
   // Long-chat memory & context status state (OpenClaw + Hermes)
   const [memoryStatus, setMemoryStatus] = useState<TaskChatMemoryStatus | null>(null)
@@ -1195,7 +1200,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           onFocusAttachedRow={onFocusAttachedRow}
           onFocusAttachedEvent={onFocusAttachedEvent}
           getPreviousUserMessage={getPreviousUserMessage}
-          onError={setError}
+          onError={handleComposerError}
         />
       </div>
 

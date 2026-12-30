@@ -1,27 +1,25 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import {
-  Brain,
   Check,
   ChevronDown,
+  ChevronRight,
   Clock3,
-  GitBranch,
-  Sparkles,
   TriangleAlert,
   ClipboardCheck,
   MessageSquareReply,
   MessageSquare,
   RotateCw,
-  Send
+  Send,
+  X
 } from 'lucide-react'
 import { canLaunchTask, clock, dayLabel, localDay } from './mobile-tasks'
 import { t } from '../../../../shared/i18n'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import { estimateHumanReviewRange } from '../../../../shared/workbench'
 import { mobilePreviewText } from './MobileTaskSummary'
-import { BriefingControls } from '../BriefingCard'
-import type { BriefingPeriod } from '../../hooks/useChiefOfStaff'
+import type { MobileDashboardSection } from './MobileDashboardView'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileQuotaStrip } from './MobileQuotaSection'
+import { MobileQuotaButton } from './MobileQuotaSection'
 import { MobileToday, type ProgressFilter } from './MobileToday'
 import type {
   CalendarEventAutomation,
@@ -33,6 +31,8 @@ import type {
 } from '../../../../shared/types'
 
 export interface MobileHomeViewProps {
+  hostId?: string
+  onOpenDashboard?: (section: MobileDashboardSection) => void
   toolbar?: ReactNode
   rows: GanttRow[]
   progressFilter: ProgressFilter | null
@@ -54,10 +54,6 @@ export interface MobileHomeViewProps {
   onStopTask: (eventId: string) => Promise<void>
   onAcceptTask: (row: GanttRow, eventId: string | null) => Promise<boolean>
   briefing?: DeterministicBriefing | null
-  briefingPeriod?: BriefingPeriod
-  onBriefingPeriodChange?: (period: BriefingPeriod) => void
-  memoryPendingCount?: number
-  onOpenMemoryGovernance?: () => void
   quotaSnapshot?: QuotaSnapshot | null
   quotaBusy?: boolean
   onRefreshQuota?: () => void
@@ -79,65 +75,109 @@ export interface HomeActionCard {
   prBadge: string | null
 }
 
+const STALE_RUNNING_ROW_MS = 24 * 60 * 60_000
+
 export function buildHomeOverview(
   rows: GanttRow[],
   triageItems: TriageQueueItem[],
-  automations: CalendarEventAutomation[]
+  automations: CalendarEventAutomation[],
+  nowMs?: number
 ) {
-  const rowById = new Map(rows.map((r) => [r.rowId, r]))
+  const rowById = new Map<string, GanttRow>()
+  const rowBySession = new Map<string, GanttRow>()
+  const rowByEvent = new Map<string, GanttRow>()
+  for (const r of rows) {
+    rowById.set(r.rowId, r)
+    if (r.tool && r.sessionId) rowBySession.set(`${r.tool}:${r.sessionId}`, r)
+    for (const block of r.plannedBlocks) {
+      if (block.eventId && !rowByEvent.has(block.eventId)) rowByEvent.set(block.eventId, r)
+    }
+  }
   const autoByEvent = new Map(automations.map((a) => [a.eventId, a]))
   const seenRowIds = new Set<string>()
+  const seenItemIds = new Set<string>()
   const result: HomeActionCard[] = []
 
-  // 1. Triage queue items first (highest urgency: questioning, error, waiting_human, ready_review, answered)
+  // 1. Authoritative triage queue items only (mirrors Desktop TriageInboxPanel & ChiefOfStaffService).
+  //    Never resurrect board rows that TriageQueueService already filtered out (dismissed, snoozed,
+  //    replied, locally completed, closed automations, disabled agents, or outside the rolling window).
   for (const item of triageItems) {
-    const row = rowById.get(item.rowId) ?? null
-    if (row && seenRowIds.has(row.rowId)) continue
+    if (seenItemIds.has(item.itemId)) continue
+    const row =
+      rowById.get(item.rowId) ??
+      (item.tool !== 'event' && item.sessionId
+        ? rowBySession.get(`${item.tool}:${item.sessionId}`)
+        : undefined) ??
+      (item.eventId ? rowByEvent.get(item.eventId) : undefined) ??
+      null
+    seenItemIds.add(item.itemId)
     if (row) seenRowIds.add(row.rowId)
     const bucket: HomeActionCard['bucket'] =
       item.category === 'questioning'
         ? 'questioning'
-        : item.category === 'error' || item.category === 'interrupted' || item.category === 'missed'
+        : item.category === 'error' ||
+            item.category === 'waiting_human' ||
+            item.category === 'interrupted' ||
+            item.category === 'missed'
           ? 'error'
           : 'review'
     const eventId = item.eventId ?? row?.plannedBlocks[0]?.eventId ?? null
+    const auto = eventId ? autoByEvent.get(eventId) : undefined
+    const lastTurn = row?.turns?.[row.turns.length - 1]
     const pr = item.automation?.prNumber
       ? `#${item.automation.prNumber}${item.automation.prCiStatus ? ` · ${item.automation.prCiStatus}` : ''}`
-      : null
+      : auto?.prNumber
+        ? `#${auto.prNumber}${auto.prCiStatus ? ` · ${auto.prCiStatus}` : ''}`
+        : null
     result.push({
       id: `triage:${item.itemId}`,
       bucket,
-      title: item.taskTitle,
-      projectName: item.projectName,
+      title: item.taskTitle || row?.taskTitle || '',
+      projectName: item.projectName || row?.linkedProjectName || row?.projectName || '',
       toolLabel: item.tool === 'event' ? t('计划任务') : formatCliToolLabel(item.tool),
       snippet:
         item.analysis?.blockerSummary ||
         item.latestPromptSnippet ||
         item.automation?.lastError ||
+        lastTurn?.waitingPrompt ||
+        auto?.lastError ||
+        row?.summary?.pendingOrQuestion ||
+        row?.summary?.progress ||
+        lastTurn?.assistantPreview ||
         item.reasons.join(' · '),
       row,
       triage: item,
       eventId,
-      canRetry: !!eventId && canLaunchTask(autoByEvent.get(eventId)),
-      startedAt: item.waitingSinceAt || item.startAt,
+      canRetry: !!eventId && canLaunchTask(auto),
+      startedAt: item.waitingSinceAt || item.startAt || row?.startedAt || null,
       prBadge: pr
     })
   }
 
-  // 2. Active board rows not already in triage (questioning, error, answered waiting acceptance, running)
+  // 2. Actively running rows only (for Today "Running" counter and sheet).
+  //    Ignore stale historical `answering` sessions (>24h idle without a live running automation)
+  //    that happen to fall inside the mobile calendar grid's multi-week board fetch window.
   for (const row of rows) {
     if (seenRowIds.has(row.rowId)) continue
-    if (row.status === 'completed' || row.status === 'cancelled' || row.status === 'unlinked') continue
-    const eventId = row.plannedBlocks[0]?.eventId ?? null
+    if (row.status === 'completed' || row.status === 'cancelled') continue
+    const matchedBlock = row.plannedBlocks.find((b) => autoByEvent.has(b.eventId))
+    const eventId = matchedBlock?.eventId ?? row.plannedBlocks[0]?.eventId ?? null
     const auto = eventId ? autoByEvent.get(eventId) : undefined
-    let bucket: HomeActionCard['bucket']
-    if (row.status === 'questioning') bucket = 'questioning'
-    else if (row.status === 'error' || auto?.status === 'failed' || auto?.status === 'interrupted')
-      bucket = 'error'
-    else if (row.status === 'answering' || auto?.runState === 'running') bucket = 'running'
-    else bucket = 'review' // 'answered' always requires human acceptance before closing!
+    const autoRunning = Boolean(
+      auto &&
+        !auto.closedAt &&
+        (auto.runState === 'running' || auto.status === 'running' || auto.status === 'preparing')
+    )
+    const latestActivityMs = Math.max(row.lastMessageTs ?? 0, row.endedAt ?? 0, row.startedAt ?? 0)
+    const staleAnswering =
+      !autoRunning &&
+      nowMs != null &&
+      latestActivityMs > 0 &&
+      nowMs - latestActivityMs > STALE_RUNNING_ROW_MS
+    if (!autoRunning && (row.status !== 'answering' || staleAnswering)) continue
 
-    const lastTurn = row.turns[row.turns.length - 1]
+    seenRowIds.add(row.rowId)
+    const lastTurn = row.turns?.[row.turns.length - 1]
     const snippet =
       lastTurn?.waitingPrompt ||
       auto?.lastError ||
@@ -148,7 +188,7 @@ export function buildHomeOverview(
     const pr = auto?.prNumber ? `#${auto.prNumber}${auto.prCiStatus ? ` · ${auto.prCiStatus}` : ''}` : null
     result.push({
       id: `row:${row.rowId}`,
-      bucket,
+      bucket: 'running',
       title: row.taskTitle,
       projectName: row.projectName,
       toolLabel: row.tool ? formatCliToolLabel(row.tool) : t('未绑定'),
@@ -185,7 +225,7 @@ const appearance = {
 type DecisionCard = HomeActionCard & { bucket: Group }
 type Draft = { text: string; option?: { label: string; reply: string } }
 
-// Measure the rendered line so a short question fits without an extra control.
+// Only show the toggle if the preview actually runs past the visible lines.
 function DecisionPreview({ text }: { text: string }) {
   const line = useRef<HTMLSpanElement>(null)
   const [full, setFull] = useState(false)
@@ -193,7 +233,7 @@ function DecisionPreview({ text }: { text: string }) {
   useLayoutEffect(() => {
     const el = line.current
     if (!el || full) return
-    const measure = () => setClipped(el.scrollWidth > el.clientWidth)
+    const measure = () => setClipped(el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
@@ -201,7 +241,7 @@ function DecisionPreview({ text }: { text: string }) {
   }, [text, full])
   return (
     <p className="decision-preview">
-      <span className={full ? undefined : 'truncate'} ref={line}>
+      <span className={full ? undefined : 'line-clamp-2'} ref={line}>
         {text}
       </span>
       {(clipped || full) && (
@@ -263,7 +303,7 @@ function Decision({
   const title = (
     <>
       <span className="symbol">
-        <Icon size={19} />
+        <Icon size={18} />
       </span>
       <span className="lines">
         <b>{card.title}</b>
@@ -360,7 +400,7 @@ function Decision({
       </div>
       {open && (
         <div className="inlinebody" role="group" aria-label={card.title}>
-          <div className="flex items-center justify-between gap-2 text-xs mb-1" style={{ color: 'var(--m-text-secondary)' }}>
+          <div className="decision-meta">
             <span className="inline-flex items-center gap-1 tabular-nums" title={rangeEstimate.basis}>
               <Clock3 size={12} />
               {rangeEstimate.minMinutes}–{rangeEstimate.maxMinutes}m · {rangeEstimate.basis}
@@ -368,11 +408,9 @@ function Decision({
             {!isReadOnly && (
               <button
                 type="button"
-                className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer"
-                style={{ color: 'var(--m-primary)' }}
+                aria-expanded={sideOpen}
                 onClick={() => setSideOpen((prev) => !prev)}
               >
-                <GitBranch size={12} />
                 {t('发起侧聊')}
               </button>
             )}
@@ -380,13 +418,7 @@ function Decision({
           {text && <DecisionPreview key={text} text={text} />}
           {card.prBadge && <p className="sub">PR {card.prBadge}</p>}
           {sideOpen && (
-            <div
-              className="rounded-xl p-2.5 my-2 space-y-2 text-xs"
-              style={{
-                backgroundColor: 'var(--m-surface-elevated)',
-                border: '1px solid var(--m-border)'
-              }}
-            >
+            <div className="my-2 space-y-2 text-mobile-meta">
               <div className="font-medium" style={{ color: 'var(--m-primary)' }}>
                 {t('只读侧聊（仅追问上下文，不会自动提交审批）')}
               </div>
@@ -405,7 +437,7 @@ function Decision({
                   disabled={sideBusy}
                   onChange={(e) => setSideInput(e.target.value)}
                   placeholder={t('输入追问内容（只读讨论，不触发审批）')}
-                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs"
+                  className="flex-1 min-w-0 min-h-10 px-2.5 py-1.5 rounded-lg text-sm"
                   style={{
                     backgroundColor: 'var(--m-surface)',
                     border: '1px solid var(--m-border)',
@@ -416,7 +448,7 @@ function Decision({
                   type="button"
                   disabled={sideBusy || !sideInput.trim()}
                   onClick={() => void submitSideChat()}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-lg text-mobile-meta font-medium text-white cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: 'var(--m-solid)' }}
                 >
                   {sideBusy ? t('思考中…') : t('追问')}
@@ -491,7 +523,7 @@ function Decision({
                   <button
                     type="button"
                     aria-label={answer && !options.length ? t('编辑回复') : undefined}
-                    className={answer && options.length ? 'muted' : ''}
+                    className={!answer || options.length ? 'muted' : undefined}
                     disabled={blocked}
                     onClick={() => startEditing({ text: '' })}
                   >
@@ -505,6 +537,54 @@ function Decision({
         </div>
       )}
     </article>
+  )
+}
+
+function BriefingNotice({
+  hostId,
+  briefing,
+  onOpen
+}: {
+  hostId?: string
+  briefing: DeterministicBriefing
+  onOpen: () => void
+}) {
+  // A refresh or switching the report period must not bring back today's notice.
+  const storageKey = hostId && `calcode:mobile:briefing:dismissed:${hostId}`
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return !!storageKey && localStorage.getItem(storageKey) === briefing.dayBucket
+    } catch {
+      return false
+    }
+  })
+  if (dismissed) return null
+  const dismiss = () => {
+    setDismissed(true)
+    try {
+      if (storageKey) localStorage.setItem(storageKey, briefing.dayBucket)
+    } catch {
+      // Still allow dismissal in WebViews with storage disabled.
+    }
+  }
+
+  return (
+    <aside className="sectionwrap briefing-notice" data-mobile-briefing-notice="">
+      <button type="button" className="briefing-link" data-mobile-open-briefing="" onClick={onOpen}>
+        {briefing.kind === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}
+        <span>{t('查看')}</span>
+        <ChevronRight size={14} />
+      </button>
+      <button
+        type="button"
+        className="briefing-dismiss"
+        data-mobile-briefing-dismiss=""
+        aria-label={t('关闭今日简报提醒')}
+        onClick={dismiss}
+      >
+        <X size={16} />
+      </button>
+    </aside>
   )
 }
 
@@ -545,81 +625,35 @@ export function MobileHomeView(props: MobileHomeViewProps) {
     <div className="mw mobile-home flex-1 min-h-0 mobile-scroll-y">
       {props.toolbar}
       <MobileToday {...props}>
-        {props.quotaSnapshot && props.onRefreshQuota && (
-          <MobileQuotaStrip
-            snapshot={props.quotaSnapshot}
-            nowMs={props.nowMs}
-            busy={Boolean(props.quotaBusy)}
-            onRefresh={props.onRefreshQuota}
-          />
-        )}
-        {props.briefing && (
-          <section className="sectionwrap" data-mobile-cos-briefing="">
-            <div
-              className="rounded-2xl p-3.5 space-y-2 text-xs"
-              style={{
-                backgroundColor: 'var(--m-surface-elevated)',
-                border: '1px solid var(--m-border)'
-              }}
+        <div className="sectionwrap home-tools">
+          {props.quotaSnapshot && props.onRefreshQuota && (
+            <MobileQuotaButton
+              location="home"
+              snapshot={props.quotaSnapshot}
+              nowMs={props.nowMs}
+              busy={Boolean(props.quotaBusy)}
+              onRefresh={props.onRefreshQuota}
+            />
+          )}
+          {props.onOpenDashboard && (
+            <button
+              type="button"
+              className="more"
+              data-mobile-open-dashboard=""
+              onClick={() => props.onOpenDashboard?.('overview')}
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-sm" style={{ color: 'var(--m-text-primary)' }}>
-                  <Sparkles size={15} style={{ color: 'var(--m-primary)' }} />
-                  {props.briefingPeriod === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}
-                </span>
-                {props.onOpenMemoryGovernance && (
-                  <button
-                    type="button"
-                    onClick={props.onOpenMemoryGovernance}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium cursor-pointer"
-                    style={{
-                      backgroundColor: (props.memoryPendingCount ?? 0) > 0 ? 'var(--m-warn-container)' : 'var(--m-surface-variant)',
-                      color: (props.memoryPendingCount ?? 0) > 0 ? 'var(--m-warn)' : 'var(--m-text-secondary)'
-                    }}
-                  >
-                    <Brain size={12} />
-                    <span>
-                      {t('记忆治理')}
-                      {(props.memoryPendingCount ?? 0) > 0 ? ` · ${props.memoryPendingCount}` : ''}
-                    </span>
-                  </button>
-                )}
-              </div>
-              {props.onBriefingPeriodChange && (
-                <BriefingControls briefing={props.briefing} period={props.briefingPeriod ?? 'morning'}
-                  onChange={props.onBriefingPeriodChange} />
-              )}
-              <p className="text-xs leading-relaxed" style={{ color: 'var(--m-text-secondary)' }}>
-                {props.briefing.headline}
-              </p>
-              <div className="text-[11px] tabular-nums" style={{ color: 'var(--m-text-muted)' }}>
-                {t(
-                  '待处理 {0} · 并发 {1} · 候选记忆 {2}',
-                  props.briefing.metrics.waitingCount,
-                  props.briefing.metrics.activeConcurrency,
-                  props.briefing.metrics.pendingMemories
-                )}
-              </div>
-              {props.briefing.topActions.length > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  {props.briefing.topActions.slice(0, 3).map((act) => (
-                    <div
-                      key={act.targetKey}
-                      className="rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2"
-                      style={{ backgroundColor: 'var(--m-surface)' }}
-                    >
-                      <span className="truncate font-medium" style={{ color: 'var(--m-text-primary)' }}>
-                        {act.title}
-                      </span>
-                      <span className="shrink-0 text-[11px]" style={{ color: 'var(--m-primary)' }}>
-                        {act.reason}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </section>
+              {t('效能看板')}
+              <ChevronRight size={14} />
+            </button>
+          )}
+        </div>
+        {props.briefing && props.onOpenDashboard && (
+          <BriefingNotice
+            key={`${props.hostId}:${props.briefing.dayBucket}`}
+            hostId={props.hostId}
+            briefing={props.briefing}
+            onOpen={() => props.onOpenDashboard?.('briefing')}
+          />
         )}
         <section className="sectionwrap">
           <div className="heading">

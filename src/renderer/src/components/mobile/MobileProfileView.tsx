@@ -1,5 +1,6 @@
 import { type ReactNode, useState } from 'react'
 import {
+  BarChart3,
   CheckCircle2,
   Edit3,
   Globe,
@@ -35,8 +36,7 @@ import {
   type RemoteClientSnapshot
 } from '../../platform/remote-client'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileMast } from './MobileMast'
-import { MobileQuotaList } from './MobileQuotaSection'
+import { MobileQuotaButton } from './MobileQuotaSection'
 
 export interface MobileProfileViewProps {
   toolbar?: ReactNode
@@ -46,6 +46,7 @@ export interface MobileProfileViewProps {
   quotaBusy?: boolean
   nowMs?: number
   onRefreshQuota?: () => void
+  onOpenDashboard?: () => void
   onOpenPairFlow: (prefill?: { url?: string; label?: string }) => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
@@ -58,6 +59,7 @@ export function MobileProfileView({
   quotaBusy,
   nowMs,
   onRefreshQuota,
+  onOpenDashboard,
   onOpenPairFlow,
   onToast
 }: MobileProfileViewProps) {
@@ -148,10 +150,6 @@ export function MobileProfileView({
   return (
     <div className="mw mobile-profile flex-1 min-h-0 mobile-scroll-y">
       {toolbar}
-      <MobileMast title={t('我的')} scene="house">
-        <div className="when">{t('个人工作区')}</div>
-      </MobileMast>
-      <div className="divider" />
       <section className="sectionwrap">
         <div className="heading">
           <h2>{t('当前电脑')}</h2>
@@ -231,31 +229,33 @@ export function MobileProfileView({
           </div>
         )}
       </section>
-      {quotaSnapshot && onRefreshQuota && (
+      {(onOpenDashboard || (quotaSnapshot && onRefreshQuota)) && (
         <>
           <div className="divider" />
-          <section className="sectionwrap" data-mobile-profile-quota="">
-            <div className="heading">
-              <h2>
-                {t('使用量')}
-                <small>{t('所有智能体')}</small>
-              </h2>
+          <section className="sectionwrap prefs">
+            {onOpenDashboard && (
               <button
                 type="button"
-                className="more"
-                disabled={quotaBusy}
-                onClick={onRefreshQuota}
+                className="pref"
+                data-tone="brand"
+                data-mobile-profile-dashboard=""
+                onClick={onOpenDashboard}
               >
-                <RefreshCw size={13} className={quotaBusy ? 'animate-spin' : undefined} />
-                {t('刷新配额')}
+                <BarChart3 size={18} />
+                {t('效能看板')}
+                <span>{t('交付、流效率、Token 与花费')}</span>
+                <ChevronRight size={15} />
               </button>
-            </div>
-            <MobileQuotaList
-              snapshot={quotaSnapshot}
-              nowMs={nowMs ?? Date.now()}
-              busy={Boolean(quotaBusy)}
-              onRefresh={onRefreshQuota}
-            />
+            )}
+            {quotaSnapshot && onRefreshQuota && (
+              <MobileQuotaButton
+                location="profile"
+                snapshot={quotaSnapshot}
+                nowMs={nowMs ?? Date.now()}
+                busy={Boolean(quotaBusy)}
+                onRefresh={onRefreshQuota}
+              />
+            )}
           </section>
         </>
       )}
@@ -429,7 +429,7 @@ export function MobileProfileView({
         {panel === 'about' && (
           <div className="space-y-2 pb-4">
             <p>
-              {t('在手机上创建任务、调整排期、与智能体对话和验收结果。自动化规则和效能图表请在电脑端查看。')}
+              {t('在手机上创建任务、调整排期、查看效能看板、与智能体对话和验收结果。自动化规则请在电脑端配置。')}
             </p>
             <p>{t('手机与电脑直接连接。应用在前台时实时同步，后台连接中断后无法接收推送。')}</p>
             <p>{t('事件序号 #{0}', snapshot.lastEventSeq)}</p>

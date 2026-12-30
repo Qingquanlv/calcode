@@ -98,8 +98,10 @@ export function TriageDockHeader({
   getCategoryMeta: (item: TriageQueueItem) => TriageCategoryMeta
 }) {
   const headerMeta = getCategoryMeta(headerItem)
+  const toggleLabel = collapsed ? t('展开待决策卡片') : t('收起待决策卡片')
   return (
     <div
+      data-triage-header=""
       className={`min-h-[36px] px-3 py-1.5 flex items-center justify-between gap-2 transition-colors ${
         collapsed ? 'bg-[#EEF4FF] hover:bg-[#E4EEFF]' : 'bg-[#F2F5FB] border-b border-[#E2E8F4]'
       }`}
@@ -108,14 +110,15 @@ export function TriageDockHeader({
         <button
           type="button"
           onClick={onToggleCollapsed}
-          title={collapsed ? t('展开待决策卡片') : t('收起待决策卡片')}
+          title={toggleLabel}
+          aria-expanded={!collapsed}
           className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#1F2329] hover:text-[#245BDB] cursor-pointer shrink-0"
         >
           <Zap className="w-3.5 h-3.5 text-[#D97706] shrink-0" />
           <span>{t('待决策')}</span>
         </button>
 
-        <span className="px-1.5 py-0 rounded-full text-[10.5px] font-semibold bg-[#245BDB] text-white tabular-nums shrink-0">
+        <span data-triage-count="" className="px-1.5 py-0 rounded-full text-[10.5px] font-semibold bg-[#245BDB] text-white tabular-nums shrink-0">
           {activeItem ? `${activeIndex + 1}/${visibleCount}` : `0/${allCount}`}
         </span>
 
@@ -128,7 +131,7 @@ export function TriageDockHeader({
             className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer group text-[12px]"
           >
             <span style={{ backgroundColor: headerMeta.dot }} className="w-1.5 h-1.5 rounded-full shrink-0" />
-            <span className="text-[#1F2329] group-hover:text-[#245BDB] truncate font-medium">
+            <span data-triage-preview="" className="text-[#1F2329] group-hover:text-[#245BDB] truncate font-medium">
               {headerItem.taskTitle}
             </span>
             <span className="text-[#C2C6CE] shrink-0">·</span>
@@ -235,7 +238,10 @@ export function TriageDockHeader({
         <button
           type="button"
           onClick={onToggleCollapsed}
-          title={collapsed ? t('展开待决策卡片') : t('收起待决策卡片')}
+          data-triage-toggle=""
+          title={toggleLabel}
+          aria-label={toggleLabel}
+          aria-expanded={!collapsed}
           className={`inline-flex items-center gap-0.5 rounded cursor-pointer transition-colors ${
             collapsed
               ? 'px-1.5 py-0.5 text-[11px] font-medium text-[#245BDB] hover:bg-[#DCE8FF]'

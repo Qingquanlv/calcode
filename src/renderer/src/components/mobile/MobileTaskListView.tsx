@@ -6,24 +6,27 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  CircleCheck,
   Folder,
-  ListChecks,
   MessageSquare,
+  Plus,
   Search,
   SlidersHorizontal,
+  Tag,
   X
 } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
 import type { CalendarEventItem, GanttRow, PlannedBlock } from '../../../../shared/types'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileMast } from './MobileMast'
 import type { MobileTasksSubView } from './MobileAppShell'
 import {
   clock,
   dayLabel,
+  defaultStatuses,
   emptyFilters,
   filterTasks,
+  formatStatusSelectionLabel,
+  isAllStatusesSelected,
+  isDefaultStatusSelection,
   localDay,
   overlaps,
   projectLabel,
@@ -31,6 +34,7 @@ import {
   taskSlots,
   taskStyles,
   taskWeek,
+  toggleStatusFilter,
   toolLabel,
   weekSpan,
   type TaskFilters
@@ -48,10 +52,14 @@ interface MobileTaskListViewProps {
   filters: TaskFilters
   onFilters: (next: TaskFilters) => void
   focusId?: string | null
+  openUnscheduledKey?: number
+  onConsumeUnscheduled?: () => void
+  isReadOnly?: boolean
+  onQuickCreate?: () => void
   onSchedule?: (row: GanttRow) => void
   onSelectRow: (row: GanttRow, eventId?: string) => void
   onOpenSession: (rowId: string) => void
-  renderAdvanced: (rows: GanttRow[]) => ReactNode
+  renderAdvanced: (rows: GanttRow[], ganttGroupBy?: 'tag' | 'project', initialScale?: '15min') => ReactNode
 }
 
 export function TaskViewButtons({ view, onView }: Pick<MobileTaskListViewProps, 'view' | 'onView'>) {
@@ -59,7 +67,6 @@ export function TaskViewButtons({ view, onView }: Pick<MobileTaskListViewProps, 
     <div className="views">
       {(
         [
-          ['list', ListChecks, t('列表')],
           ['calendar', CalendarDays, t('日历')],
           ['gantt', ChartGantt, t('甘特图')]
         ] as const
@@ -86,7 +93,7 @@ export function MobileTaskListView({
   nowMs = Date.now(),
   day = nowMs,
   onDay,
-  view = 'list',
+  view = 'calendar',
   onView,
   filters = emptyFilters,
   onFilters,
@@ -94,11 +101,21 @@ export function MobileTaskListView({
   onSelectRow,
   onOpenSession,
   renderAdvanced,
-  focusId
+  focusId,
+  openUnscheduledKey,
+  onConsumeUnscheduled,
+  isReadOnly = false,
+  onQuickCreate
 }: MobileTaskListViewProps) {
   const [sheet, setSheet] = useState<'project' | 'filter' | 'unscheduled' | null>(null)
+  useEffect(() => {
+    if (!openUnscheduledKey) return
+    setSheet('unscheduled')
+    onConsumeUnscheduled?.()
+  }, [openUnscheduledKey, onConsumeUnscheduled])
   const [search, setSearch] = useState(false)
-  const [advanced, setAdvanced] = useState(false)
+  const [advanced, setAdvanced] = useState<false | 'default' | '15min'>(false)
+  const [ganttGroupBy, setGanttGroupBy] = useState<'tag' | 'project'>('tag')
   const [folded, setFolded] = useState<Record<string, boolean>>({})
   const scroller = useRef<HTMLDivElement>(null)
   const matching = useMemo(() => filterTasks(rows, filters), [rows, filters])
@@ -109,15 +126,17 @@ export function MobileTaskListView({
   const today = localDay(nowMs)
   const unscheduled = matching.filter((row) => !row.plannedBlocks?.length)
   const allDay = new Set(events.filter((e) => e.allDay).map((e) => e.eventId))
-  const scheduled =
-    view === 'list'
-      ? []
-      : matching.filter((row) => row.plannedBlocks?.some((block) => overlaps(block, days[0], weekEnd)))
+  const scheduled = matching.filter((row) =>
+    row.plannedBlocks?.some((block) => overlaps(block, days[0], weekEnd))
+  )
   const slots = view === 'calendar' ? taskSlots(scheduled, firstDay, end) : []
   const update = (changes: Partial<TaskFilters>) => onFilters({ ...filters, ...changes })
   const projectCounts = new Map<string, number>()
   for (const r of rows) projectCounts.set(projectLabel(r), (projectCounts.get(projectLabel(r)) ?? 0) + 1)
-  const filterActive = !!(filters.status || filters.priority || filters.tag)
+  const selectedStatuses = filters.statuses ?? defaultStatuses
+  const allStatusesSelected = isAllStatusesSelected(selectedStatuses)
+  const statusChanged = !isDefaultStatusSelection(selectedStatuses)
+  const filterActive = !!(statusChanged || filters.priority || filters.tag)
   const switchView = (next: MobileTasksSubView) => {
     setAdvanced(false)
     onView(next)
@@ -152,26 +171,19 @@ export function MobileTaskListView({
   const focus = (row: GanttRow) => (row.rowId === focusId ? ' focusrow' : '')
   const listItem = (row: GanttRow) => {
     const { tone, icon: Icon, label } = taskStyles[row.status]
-    const block = row.plannedBlocks?.find((b) => overlaps(b, firstDay, end)) ?? row.plannedBlocks?.[0]
-    const when = block
-      ? [
-          localDay(block.startAt) === today ? t('今天') : dayLabel(block.startAt),
-          allDay.has(block.eventId) ? t('全天') : clock(block.startAt)
-        ].join(' ')
-      : t('未排期')
     return (
       <div key={row.rowId} className={'task' + focus(row)} data-tone={tone}>
-        <button className="row" onClick={() => open(row, block)}>
+        <button className="row" onClick={() => open(row)}>
           <Icon size={18} />
           <span className="lines">
             <b>{row.taskTitle}</b>
             <small>
               <em>{label()}</em>
-              {[toolLabel(row), when].filter(Boolean).join(' · ')}
+              {[toolLabel(row), t('未排期')].filter(Boolean).join(' · ')}
             </small>
           </span>
         </button>
-        {!block && onSchedule && (
+        {onSchedule ? (
           <button
             type="button"
             className="schedule-btn"
@@ -183,8 +195,9 @@ export function MobileTaskListView({
           >
             {t('排期')}
           </button>
+        ) : (
+          session(row)
         )}
-        {(block || !onSchedule) && session(row)}
       </div>
     )
   }
@@ -225,21 +238,49 @@ export function MobileTaskListView({
       </button>
     )
   }
-  const groups = new Map<string, GanttRow[]>()
-  const completed: GanttRow[] = []
-  if (view !== 'calendar')
-    for (const row of view === 'list' ? matching : scheduled) {
-      if (view === 'list' && row.status === 'completed' && !filters.query && !filters.status) {
-        completed.push(row)
-        continue
+  const groups: Array<{
+    key: string
+    name: string
+    kind: 'project' | 'tag' | 'standalone'
+    items: GanttRow[]
+  }> = []
+  if (view === 'gantt') {
+    if (ganttGroupBy === 'tag') {
+      const byTag = new Map<string, { name: string; items: GanttRow[] }>()
+      const standalone: GanttRow[] = []
+      for (const row of scheduled) {
+        const tagName = row.tagName?.trim()
+        if (!row.tagId && !tagName) {
+          standalone.push(row)
+          continue
+        }
+        const tagKey = row.tagId ? 'tag:' + row.tagId : 'tagname:' + tagName!
+        const entry = byTag.get(tagKey)
+        if (entry) entry.items.push(row)
+        else byTag.set(tagKey, { name: tagName || t('未命名标签'), items: [row] })
       }
-      const name = projectLabel(row)
-      if (!groups.has(name)) groups.set(name, [])
-      groups.get(name)!.push(row)
+      for (const [key, { name, items }] of byTag) {
+        groups.push({ key, name, kind: 'tag', items })
+      }
+      if (standalone.length > 0) {
+        groups.push({ key: 'tag:__standalone__', name: t('独立任务'), kind: 'standalone', items: standalone })
+      }
+    } else {
+      const byProject = new Map<string, GanttRow[]>()
+      for (const row of scheduled) {
+        const name = projectLabel(row)
+        const list = byProject.get(name)
+        if (list) list.push(row)
+        else byProject.set(name, [row])
+      }
+      for (const [name, items] of byProject) {
+        groups.push({ key: 'project:' + name, name, kind: 'project', items })
+      }
     }
-  const group = (name: string, items: GanttRow[], done = false) => {
-    const key = done ? 'done' : 'project:' + name
-    const collapsed = folded[key] ?? (done && !items.some((r) => r.rowId === focusId))
+  }
+  const group = ({ key, name, kind, items }: (typeof groups)[number]) => {
+    const collapsed = folded[key] ?? false
+    const tone = kind === 'tag' ? 'violet' : kind === 'standalone' ? 'sub' : 'brand'
     return (
       <div key={key} className="branch">
         <button
@@ -247,14 +288,14 @@ export function MobileTaskListView({
           aria-expanded={!collapsed}
           onClick={() => setFolded({ ...folded, [key]: !collapsed })}
         >
-          <span className="gicon" data-tone={done ? 'sub' : 'brand'}>
-            {done ? <CircleCheck size={18} /> : <Folder size={18} />}
+          <span className="gicon" data-tone={tone}>
+            {kind === 'project' ? <Folder size={18} /> : <Tag size={17} />}
           </span>
           <b className="truncate">{name}</b>
           <span className="count">{items.length}</span>
           {collapsed ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
         </button>
-        {!collapsed && items.map(view === 'list' ? listItem : ganttItem)}
+        {!collapsed && items.map(ganttItem)}
       </div>
     )
   }
@@ -277,6 +318,18 @@ export function MobileTaskListView({
       >
         <SlidersHorizontal size={19} />
       </button>
+      {onQuickCreate && (
+        <button
+          type="button"
+          data-mobile-quick-create=""
+          disabled={isReadOnly}
+          aria-label={t('快速新建任务')}
+          className="create-btn"
+          onClick={onQuickCreate}
+        >
+          <Plus size={19} />
+        </button>
+      )}
     </div>
   )
   const chips = (
@@ -288,9 +341,9 @@ export function MobileTaskListView({
         </button>
       )}
       {filterActive && (
-        <button className="clear" onClick={() => update({ status: '', priority: '', tag: '' })}>
+        <button className="clear" onClick={() => update({ statuses: defaultStatuses, priority: '', tag: '' })}>
           <span>
-            {[filters.status && taskStyles[filters.status].label(), filters.priority, filters.tag]
+            {[statusChanged && formatStatusSelectionLabel(selectedStatuses), filters.priority, filters.tag]
               .filter(Boolean)
               .join(' · ')}
           </span>
@@ -331,19 +384,19 @@ export function MobileTaskListView({
       >
         {toolbar}
         {!advanced && (
-          <MobileMast title={t('任务')} scene="flag">
-            <button className="when" onClick={() => setSheet('project')}>
+          <div className="subbar">
+            <button type="button" className="scope-pill" onClick={() => setSheet('project')}>
               <span>
                 {filters.project || t('全部项目')} · {t('{0} 项', matching.length)}
               </span>
-              <ChevronDown size={15} />
+              <ChevronDown size={14} />
             </button>
-          </MobileMast>
+          </div>
         )}
         {tools}
         {searchField}
         {chips}
-        {!advanced && view !== 'list' && (
+        {!advanced && (
           <div className="dayline">
             <button className="step" aria-label={t('上一周')} onClick={() => onDay(localDay(firstDay, -7))}>
               <ChevronLeft size={16} />
@@ -436,48 +489,67 @@ export function MobileTaskListView({
             </>
           ) : (
             <div className="sectionwrap" style={{ '--col': days.indexOf(firstDay) } as CSSProperties}>
-              {view === 'gantt' && (
-                <>
-                  <div className="tableline">
-                    <strong className="sub">{t('任务名称')}</strong>
-                    <div className="axis">
-                      {days.map((d) => (
-                        <button
-                          className="daypick"
-                          key={d}
-                          aria-pressed={d === firstDay}
-                          onClick={() => {
-                            onDay(d)
-                            switchView('calendar')
-                          }}
-                        >
-                          <span>
-                            {new Date(d).toLocaleDateString(getLocale(), { weekday: 'narrow' })}
-                            <b>{new Date(d).getDate()}</b>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="glegend">
-                    {statuses
-                      .filter((status) => scheduled.some((r) => r.status === status))
-                      .map((status) => (
-                        <span data-tone={taskStyles[status].tone} key={status}>
-                          <i />
-                          {taskStyles[status].label()}
-                        </span>
-                      ))}
-                  </div>
-                </>
-              )}
-              {Array.from(groups, ([name, items]) => group(name, items))}
-              {completed.length > 0 && group(t('已完成'), completed, true)}
-              {!groups.size && !completed.length && empty}
+              <div className="gtoolbar">
+                <div className="mobile-segments" role="group">
+                  {(
+                    [
+                      ['tag', t('按标签')],
+                      ['project', t('按项目')]
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      type="button"
+                      key={id}
+                      data-mobile-gantt-group={id}
+                      aria-pressed={ganttGroupBy === id}
+                      onClick={() => setGanttGroupBy(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button type="button" className="link ml-auto min-w-11" data-mobile-gantt-shortcut="15min"
+                  onClick={() => setAdvanced('15min')}>
+                  {t('15分')}
+                </button>
+              </div>
+              <div className="tableline">
+                <strong className="sub">{t('任务名称')}</strong>
+                <div className="axis">
+                  {days.map((d) => (
+                    <button
+                      className="daypick"
+                      key={d}
+                      aria-pressed={d === firstDay}
+                      onClick={() => {
+                        onDay(d)
+                        switchView('calendar')
+                      }}
+                    >
+                      <span>
+                        {new Date(d).toLocaleDateString(getLocale(), { weekday: 'narrow' })}
+                        <b>{new Date(d).getDate()}</b>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="glegend">
+                {statuses
+                  .filter((status) => scheduled.some((r) => r.status === status))
+                  .map((status) => (
+                    <span data-tone={taskStyles[status].tone} key={status}>
+                      <i />
+                      {taskStyles[status].label()}
+                    </span>
+                  ))}
+              </div>
+              {groups.map(group)}
+              {!groups.length && empty}
             </div>
           ))}
       </div>
-      {advanced && renderAdvanced(matching)}
+      {advanced && renderAdvanced(matching, ganttGroupBy, advanced === '15min' ? '15min' : undefined)}
       <MobileBottomSheet
         isOpen={!!sheet}
         title={sheet === 'filter' ? t('更多筛选条件') : sheet === 'project' ? t('全部项目') : t('未排期')}
@@ -502,18 +574,16 @@ export function MobileTaskListView({
           {sheet === 'unscheduled' && <div className="sectionwrap">{unscheduled.map(listItem)}</div>}
           {sheet === 'filter' && (
             <>
-              {view !== 'list' && (
-                <button
-                  className="pick"
-                  onClick={() => {
-                    setAdvanced(!advanced)
-                    close()
-                  }}
-                >
-                  {advanced ? t('返回简洁视图') : calendar ? t('时间网格') : t('高级甘特图')}
-                  <ChevronRight size={16} />
-                </button>
-              )}
+              <button
+                className="pick"
+                onClick={() => {
+                  setAdvanced(advanced ? false : 'default')
+                  close()
+                }}
+              >
+                {advanced ? t('返回简洁视图') : calendar ? t('时间网格') : t('高级甘特图')}
+                <ChevronRight size={16} />
+              </button>
               <div className="grid grid-cols-2 gap-2 my-2">
                 <select
                   className="mobile-search-field px-2"
@@ -538,21 +608,57 @@ export function MobileTaskListView({
                   )}
                 </select>
               </div>
-              {(['', ...statuses] as const).map((status) => (
-                <button
-                  className="pick"
-                  key={status}
-                  aria-pressed={status === filters.status}
-                  onClick={() => {
-                    update({ status })
-                    close()
-                  }}
-                >
-                  {status ? taskStyles[status].label() : t('全部状态')}
-                  {status === filters.status && <Check size={17} />}
-                </button>
-              ))}
               <button
+                type="button"
+                role="checkbox"
+                className="pick"
+                aria-checked={allStatusesSelected}
+                onClick={() => update({ statuses: allStatusesSelected ? [] : [...statuses] })}
+              >
+                <span
+                  aria-hidden="true"
+                  className={
+                    'size-4 shrink-0 rounded border flex items-center justify-center ' +
+                    (allStatusesSelected
+                      ? 'bg-[var(--brand)] border-[var(--brand)] text-white'
+                      : 'border-[var(--m-border)]')
+                  }
+                >
+                  {allStatusesSelected && <Check size={12} />}
+                </span>
+                <span>{t('全部状态')}</span>
+                <small>
+                  {selectedStatuses.length}/{statuses.length}
+                </small>
+              </button>
+              {statuses.map((status) => {
+                const checked = selectedStatuses.includes(status)
+                return (
+                  <button
+                    type="button"
+                    role="checkbox"
+                    className="pick"
+                    key={status}
+                    aria-checked={checked}
+                    onClick={() => update({ statuses: toggleStatusFilter(selectedStatuses, status) })}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className={
+                        'size-4 shrink-0 rounded border flex items-center justify-center ' +
+                        (checked
+                          ? 'bg-[var(--brand)] border-[var(--brand)] text-white'
+                          : 'border-[var(--m-border)]')
+                      }
+                    >
+                      {checked && <Check size={12} />}
+                    </span>
+                    <span>{taskStyles[status].label()}</span>
+                  </button>
+                )
+              })}
+              <button
+                type="button"
                 className="pick"
                 onClick={() => {
                   onFilters(emptyFilters)

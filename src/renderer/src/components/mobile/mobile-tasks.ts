@@ -10,6 +10,7 @@ import {
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import { getLocale, t } from '../../../../shared/i18n'
+import { deriveTagRollupStatus, type TagRollupStatus } from '../../../../shared/workbench'
 import type {
   CalendarEventAutomation,
   CalendarEventItem,
@@ -17,6 +18,8 @@ import type {
   GanttRow,
   PlannedBlock,
   SessionStatus,
+  SubtaskRunState,
+  TagRecord,
   TaskPriority
 } from '../../../../shared/types'
 
@@ -50,6 +53,29 @@ export function canLaunchTask(auto?: CalendarEventAutomation | null) {
     auto.status !== 'running' && auto.status !== 'preparing' && auto.runState !== 'stopping' && !auto.closedAt
 }
 
+const tagRunStates: Partial<Record<SessionStatus, SubtaskRunState>> = {
+  answering: 'running',
+  questioning: 'waiting_human',
+  error: 'failed',
+  completed: 'completed'
+}
+
+export function mobileTagRollup(tag: TagRecord | undefined, rows: GanttRow[]) {
+  const tasks = rows.map(({ status, completion }) => ({
+    runState: completion ? 'completed' : tagRunStates[status]
+  }))
+  return deriveTagRollupStatus(tag ?? {}, tasks, [])
+}
+
+export const tagRollupLabels: Partial<Record<TagRollupStatus, () => string>> = {
+  closed: () => t('已收口'),
+  plan_pending: () => t('草案待确认'),
+  waiting_reply: () => t('待答复'),
+  error: () => t('已报错'),
+  waiting_review: () => t('待验收'),
+  ready_to_close: () => t('待整单收口')
+}
+
 export const taskStyles = {
   answering: { tone: 'brand', icon: Activity, label: () => t('运行中') },
   questioning: { tone: 'violet', icon: MessageSquareReply, label: () => t('待回复') },
@@ -60,6 +86,7 @@ export const taskStyles = {
   cancelled: { tone: 'sub', icon: CircleX, label: () => t('已取消') }
 } as const
 export const statuses = Object.keys(taskStyles) as SessionStatus[]
+export const defaultStatuses: SessionStatus[] = statuses.filter((status) => status !== 'completed')
 export const toolLabel = (row: GanttRow) => (row.tool ? formatCliToolLabel(row.tool) : '')
 export const projectLabel = (row: GanttRow) => row.linkedProjectName || row.projectName || t('未分组')
 
@@ -68,17 +95,55 @@ export type TaskFilters = {
   project: string
   tag: string
   priority: TaskPriority | ''
-  status: SessionStatus | ''
+  statuses: SessionStatus[]
 }
-export const emptyFilters: TaskFilters = { query: '', project: '', tag: '', priority: '', status: '' }
+export const emptyFilters: TaskFilters = {
+  query: '',
+  project: '',
+  tag: '',
+  priority: '',
+  statuses: defaultStatuses
+}
+
+export function isAllStatusesSelected(selected: readonly SessionStatus[]): boolean {
+  return statuses.every((status) => selected.includes(status))
+}
+
+export function isDefaultStatusSelection(selected: readonly SessionStatus[]): boolean {
+  return (
+    selected.length === defaultStatuses.length &&
+    defaultStatuses.every((status) => selected.includes(status))
+  )
+}
+
+export function toggleStatusFilter(
+  selected: readonly SessionStatus[],
+  status: SessionStatus
+): SessionStatus[] {
+  return selected.includes(status)
+    ? selected.filter((item) => item !== status)
+    : statuses.filter((item) => item === status || selected.includes(item))
+}
+
+export function formatStatusSelectionLabel(selected: readonly SessionStatus[]): string {
+  if (isAllStatusesSelected(selected)) return t('全部状态')
+  if (selected.length === 0) return t('无选择')
+  if (selected.length === 1) return taskStyles[selected[0]].label()
+  if (selected.length === statuses.length - 1) {
+    const missing = statuses.find((status) => !selected.includes(status))!
+    return t('除{0}外', taskStyles[missing].label())
+  }
+  return selected.map((status) => taskStyles[status].label()).join(' · ')
+}
 
 export function filterTasks(rows: GanttRow[], filters: TaskFilters) {
   const q = filters.query.trim().toLowerCase()
+  const selectedStatuses = filters.statuses ?? defaultStatuses
   return rows
     .filter(
       (row) =>
         (!filters.project || projectLabel(row) === filters.project) &&
-        (!filters.status || row.status === filters.status) &&
+        selectedStatuses.includes(row.status) &&
         (!filters.tag || row.tagName === filters.tag) &&
         (!filters.priority || (row.priority ?? 'P1') === filters.priority) &&
         (!q ||
