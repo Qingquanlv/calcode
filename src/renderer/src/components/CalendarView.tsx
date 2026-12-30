@@ -1,5 +1,6 @@
 import { readCalendarCache, readCalendarAutomations } from '../utils/calendar-snapshot'
 import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
+import { isMacPlatform } from '../../../shared/platform'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { AlertTriangle, AtSign, Check, X } from 'lucide-react'
 import type {
@@ -1272,7 +1273,17 @@ export const CalendarView = memo(function CalendarView({
       )
       if (!removed) return
       if (cut) setClipboardEvents([ev])
-      onToast(cut ? t('已剪切「{0}」，点击目标时段按 ⌘V 粘贴', ev.title) : t('已删除「{0}」（⌘Z 可撤销）', ev.title), 'info')
+      const mac = isMacPlatform()
+      onToast(
+        cut
+          ? mac
+            ? t('已剪切「{0}」，点击目标时段按 ⌘V 粘贴', ev.title)
+            : t('已剪切「{0}」，点击目标时段按 Ctrl+V 粘贴', ev.title)
+          : mac
+            ? t('已删除「{0}」（⌘Z 可撤销）', ev.title)
+            : t('已删除「{0}」（Ctrl+Z 可撤销）', ev.title),
+        'info'
+      )
     },
     [handleDelete, onToast]
   )
@@ -1364,10 +1375,15 @@ export const CalendarView = memo(function CalendarView({
       })
       if (cut) setClipboardEvents(writable)
       setSelectedEventId(null)
+      const mac = isMacPlatform()
       onToast(
         cut
-          ? t('已剪切 {0} 条日程，点击目标时段按 ⌘V 粘贴', writable.length)
-          : t('已删除 {0} 条日程（⌘Z 可撤销）', writable.length),
+          ? mac
+            ? t('已剪切 {0} 条日程，点击目标时段按 ⌘V 粘贴', writable.length)
+            : t('已剪切 {0} 条日程，点击目标时段按 Ctrl+V 粘贴', writable.length)
+          : mac
+            ? t('已删除 {0} 条日程（⌘Z 可撤销）', writable.length)
+            : t('已删除 {0} 条日程（Ctrl+Z 可撤销）', writable.length),
         'info'
       )
     },

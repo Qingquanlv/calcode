@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, chmodSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { writeFakeNodeCli } from './helpers/fake-cli'
 import type { SessionChatStreamEvent } from '../src/shared/types'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { ChatAttachmentStore } from '../src/main/services/chat-attachment-store'
@@ -48,13 +49,16 @@ describe('SessionChatService', () => {
   })
 
   it('streams stdout from official CLI resume command and enforces per-session lock', async () => {
-    const fakeCodexPath = join(tempDir, 'fake-codex.sh')
-    writeFileSync(
-      fakeCodexPath,
-      '#!/bin/sh\nPROMPT=$(cat)\necho "ARGS:$*"\necho "PROMPT:$PROMPT"\n',
-      'utf8'
+    const fakeCodexPath = writeFakeNodeCli(
+      tempDir,
+      'fake-codex',
+      [
+        'const fs = require("node:fs");',
+        'const prompt = fs.readFileSync(0, "utf8");',
+        'console.log("ARGS:" + process.argv.slice(2).join(" "));',
+        'console.log("PROMPT:" + prompt);'
+      ].join('\n')
     )
-    chmodSync(fakeCodexPath, 0o755)
     settingsStore.saveSettings({ agentCommands: { codex: fakeCodexPath } })
 
     const events: SessionChatStreamEvent[] = []
@@ -103,8 +107,16 @@ describe('SessionChatService', () => {
   })
 
   it('passes the OpenCode prompt through stdin and does not echo CLI diagnostics', async () => {
-    const cli = join(tempDir, 'fixture-opencode')
-    writeFileSync(cli, '#!/bin/sh\ninput=$(cat)\n[ "$#" -eq 3 ] && [ "$input" = "private prompt" ] || exit 6\necho "sensitive fixture" >&2\nexit 7\n', { mode: 0o700 })
+    const cli = writeFakeNodeCli(
+      tempDir,
+      'fixture-opencode',
+      [
+        'const fs = require("node:fs");',
+        'const input = fs.readFileSync(0, "utf8");',
+        'if (process.argv.slice(2).length !== 3 || input !== "private prompt") process.exit(6);',
+        'process.stderr.write("sensitive fixture\\n", () => process.exit(7));'
+      ].join('\n')
+    )
     settingsStore.saveSettings({ agentCommands: { opencode: cli } })
     const done = await new Promise<SessionChatStreamEvent>(resolve => {
       const service = new SessionChatService({
@@ -117,9 +129,7 @@ describe('SessionChatService', () => {
   })
 
   it('supports cancelling an in-flight resume process', async () => {
-    const slowCliPath = join(tempDir, 'slow-claude.sh')
-    writeFileSync(slowCliPath, '#!/bin/sh\nsleep 10\n', 'utf8')
-    chmodSync(slowCliPath, 0o755)
+    const slowCliPath = writeFakeNodeCli(tempDir, 'slow-claude', 'setTimeout(() => {}, 10000);')
     settingsStore.saveSettings({ agentCommands: { 'claude-code': slowCliPath } })
 
     const events: SessionChatStreamEvent[] = []
@@ -150,13 +160,15 @@ describe('SessionChatService', () => {
   })
 
   it('escalates cancelMessage to SIGKILL when a CLI ignores SIGTERM', async () => {
-    const stubbornCliPath = join(tempDir, 'stubborn-claude.sh')
-    writeFileSync(
-      stubbornCliPath,
-      '#!/bin/sh\ntrap "" TERM\necho "READY"\nsleep 20\n',
-      'utf8'
+    const stubbornCliPath = writeFakeNodeCli(
+      tempDir,
+      'stubborn-claude',
+      [
+        'process.on("SIGTERM", () => {});',
+        'process.stdout.write("READY\\n");',
+        'setTimeout(() => {}, 20000);'
+      ].join('\n')
     )
-    chmodSync(stubbornCliPath, 0o755)
     settingsStore.saveSettings({ agentCommands: { 'claude-code': stubbornCliPath } })
 
     const events: SessionChatStreamEvent[] = []
@@ -193,20 +205,17 @@ describe('SessionChatService', () => {
   }, 15_000)
 
   it('streams Antigravity CLI stream-json agent_response deltas via stdin JSON', async () => {
-    const fakeAgyPath = join(tempDir, 'fake-agy.sh')
-    writeFileSync(
-      fakeAgyPath,
+    const fakeAgyPath = writeFakeNodeCli(
+      tempDir,
+      'fake-agy',
       [
-        '#!/bin/sh',
-        'INPUT=$(cat)',
-        'echo "{\\"event\\":\\"init\\",\\"conversation_id\\":\\"agy-1\\"}"',
-        'echo "{\\"event\\":\\"step_update\\",\\"step_update\\":{\\"step_type\\":\\"agent_response\\",\\"text_delta\\":\\"ARGS:$* | \\"}}"',
-        'echo "{\\"event\\":\\"step_update\\",\\"step_update\\":{\\"step_type\\":\\"agent_response\\",\\"text_delta\\":\\"DONE\\"}}"',
-        'echo "{\\"event\\":\\"result\\",\\"result\\":{\\"status\\":\\"SUCCESS\\",\\"response\\":\\"FALLBACK\\"}}"'
-      ].join('\n') + '\n',
-      'utf8'
+        'process.stdin.resume();',
+        'console.log(JSON.stringify({ event: "init", conversation_id: "agy-1" }));',
+        'console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "ARGS:" + process.argv.slice(2).join(" ") + " | " } }));',
+        'console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "DONE" } }));',
+        'console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "FALLBACK" } }));'
+      ].join('\n')
     )
-    chmodSync(fakeAgyPath, 0o755)
     settingsStore.saveSettings({ agentCommands: { agy: fakeAgyPath } })
 
     const events: SessionChatStreamEvent[] = []
@@ -253,19 +262,16 @@ describe('SessionChatService', () => {
   })
 
   it('surfaces friendly Antigravity not-found error instead of opaque exit 1', async () => {
-    const fakeAgyPath = join(tempDir, 'fake-agy-not-found.sh')
-    writeFileSync(
-      fakeAgyPath,
+    const fakeAgyPath = writeFakeNodeCli(
+      tempDir,
+      'fake-agy-not-found',
       [
-        '#!/bin/sh',
-        'cat >/dev/null',
-        'echo "error: conversation \\"agy-missing\\" not found" >&2',
-        'echo "{\\"event\\":\\"result\\",\\"result\\":{\\"status\\":\\"ERROR\\",\\"error\\":\\"conversation \\\\\\"agy-missing\\\\\\" not found\\"}}"',
-        'exit 1'
-      ].join('\n') + '\n',
-      'utf8'
+        'process.stdin.resume();',
+        'process.stderr.write("error: conversation \\"agy-missing\\" not found\\n");',
+        'console.log(JSON.stringify({ event: "result", result: { status: "ERROR", error: "conversation \\"agy-missing\\" not found" } }));',
+        'process.exit(1);'
+      ].join('\n')
     )
-    chmodSync(fakeAgyPath, 0o755)
     settingsStore.saveSettings({ agentCommands: { agy: fakeAgyPath } })
 
     const events: SessionChatStreamEvent[] = []
@@ -289,12 +295,11 @@ describe('SessionChatService', () => {
   })
 
   it('survives disconnectAll() with DetachedCliRunner and streams remaining output after reattachActiveRuns()', async () => {
-    const fakeAgyPath = join(tempDir, 'fake-agy-detached.js')
     const releaseFile = join(tempDir, 'release-detached-1')
-    writeFileSync(
-      fakeAgyPath,
+    const fakeAgyPath = writeFakeNodeCli(
+      tempDir,
+      'fake-agy-detached',
       [
-        `#!${process.execPath}`,
         'const fs = require("node:fs");',
         `const releaseFile = ${JSON.stringify(releaseFile)};`,
         'process.stdin.resume();',
@@ -307,10 +312,8 @@ describe('SessionChatService', () => {
         '  process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "第一段第二段" } }) + "\\n");',
         '  process.exit(0);',
         '}, 25);'
-      ].join('\n') + '\n',
-      'utf8'
+      ].join('\n')
     )
-    chmodSync(fakeAgyPath, 0o755)
     settingsStore.saveSettings({ agentCommands: { agy: fakeAgyPath } })
     const runsDir = join(tempDir, 'runs')
 
@@ -371,13 +374,11 @@ describe('SessionChatService', () => {
   })
 
   it('stops a detached resume run on explicit cancelMessage() with manual-stop error', async () => {
-    const fakeCodexPath = join(tempDir, 'fake-codex-hang.js')
-    writeFileSync(
-      fakeCodexPath,
-      '#!/usr/bin/env node\nprocess.stdin.resume();\nprocess.stdout.write("ready\\n");\nsetInterval(() => {}, 1000);\n',
-      'utf8'
+    const fakeCodexPath = writeFakeNodeCli(
+      tempDir,
+      'fake-codex-hang',
+      'process.stdin.resume();\nprocess.stdout.write("ready\\n");\nsetInterval(() => {}, 1000);\n'
     )
-    chmodSync(fakeCodexPath, 0o755)
     settingsStore.saveSettings({ agentCommands: { codex: fakeCodexPath } })
 
     const runner = new DetachedCliRunner({ runsDir: join(tempDir, 'runs-cancel'), nodeExecPath: process.execPath })
@@ -414,12 +415,11 @@ describe('SessionChatService', () => {
   })
 
   it('preserves origin=automation across disconnectAll and reattachActiveRuns (Important #3)', async () => {
-    const fakeAgyPath = join(tempDir, 'fake-agy-origin.mjs')
     const releaseFile = join(tempDir, 'release-origin-1')
-    writeFileSync(
-      fakeAgyPath,
+    const fakeAgyPath = writeFakeNodeCli(
+      tempDir,
+      'fake-agy-origin',
       [
-        `#!${process.execPath}`,
         'import fs from "node:fs"',
         `const releaseFile = ${JSON.stringify(releaseFile)}`,
         'process.stdin.resume()',
@@ -433,9 +433,9 @@ describe('SessionChatService', () => {
         '    console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "auto-done" } }))',
         '  }, 25)',
         '})'
-      ].join('\n')
+      ].join('\n'),
+      { cjs: false }
     )
-    chmodSync(fakeAgyPath, 0o755)
     settingsStore.saveSettings({ agentCommands: { agy: fakeAgyPath } })
 
     const runsDir = join(tempDir, 'runs-origin')
@@ -544,16 +544,17 @@ describe('SessionChatService', () => {
     const attachmentStore = new ChatAttachmentStore(attachmentsDir)
     const saved = attachmentStore.saveFromBuffer(TINY_PNG, { name: 'bug.png', mimeType: 'image/png' })
 
-    const fakeAgyPath = join(tempDir, 'fake-agy.sh')
-    writeFileSync(
-      fakeAgyPath,
-      `#!/bin/sh
-PROMPT=$(cat)
-echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"ARGS:'"$*"'|IN:"}}'
-printf '%s\n' "$PROMPT" | node -e "const s=require('fs').readFileSync(0,'utf8');console.log(JSON.stringify({event:'step_update',step_update:{step_type:'agent_response',text_delta:s}}))"
-echo '{"event":"result","result":{"status":"OK"}}'
-`,
-      { mode: 0o755 }
+    const fakeAgyPath = writeFakeNodeCli(
+      tempDir,
+      'fake-agy-img',
+      [
+        'const fs = require("node:fs");',
+        'const prompt = fs.readFileSync(0, "utf8");',
+        'const args = process.argv.slice(2).join(" ");',
+        'console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: "ARGS:" + args + "|IN:" } }));',
+        'console.log(JSON.stringify({ event: "step_update", step_update: { step_type: "agent_response", text_delta: prompt } }));',
+        'console.log(JSON.stringify({ event: "result", result: { status: "OK" } }));'
+      ].join('\n')
     )
     settingsStore.saveSettings({ agentCommands: { agy: fakeAgyPath } })
 
@@ -602,18 +603,19 @@ echo '{"event":"result","result":{"status":"OK"}}'
     const attachmentStore = new ChatAttachmentStore(join(tempDir, 'chat-attachments-cc'))
     const saved = attachmentStore.saveFromBuffer(TINY_PNG, { name: 'ui.png', mimeType: 'image/png' })
 
-    const fakeClaudePath = join(tempDir, 'fake-claude-stream.sh')
-    writeFileSync(
-      fakeClaudePath,
-      `#!/bin/sh
-cat >/dev/null
-echo '{"type":"system","subtype":"init"}'
-echo '{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hello "}}'
-echo '{"type":"content_block_delta","delta":{"type":"text_delta","text":"World"}}'
-echo '{"type":"assistant","message":{"content":[{"type":"text","text":"Hello World"}]}}'
-echo '{"type":"result","result":"Hello World"}'
-`,
-      { mode: 0o755 }
+    const fakeClaudePath = writeFakeNodeCli(
+      tempDir,
+      'fake-claude-stream',
+      [
+        'process.stdin.resume();',
+        'process.stdin.on("end", () => {',
+        '  console.log(JSON.stringify({ type: "system", subtype: "init" }));',
+        '  console.log(JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "Hello " } }));',
+        '  console.log(JSON.stringify({ type: "content_block_delta", delta: { type: "text_delta", text: "World" } }));',
+        '  console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Hello World" }] } }));',
+        '  console.log(JSON.stringify({ type: "result", result: "Hello World" }));',
+        '});'
+      ].join('\n')
     )
     settingsStore.saveSettings({ agentCommands: { 'claude-code': fakeClaudePath } })
 

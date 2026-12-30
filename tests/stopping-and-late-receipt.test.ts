@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { writeFakeNodeCli } from './helpers/fake-cli'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import type { AgentAdapter } from '../src/main/adapters/types'
 import {
@@ -411,18 +412,19 @@ describe('Issue #43: stop starting subtask, late session receipt auto-stop, and 
     const wtRoot = makeTempDir('calcode-issue43-proc-wt-')
     const binDir = makeTempDir('calcode-issue43-bin-')
     const markerFile = join(binDir, 'started.txt')
-    const fakeCli = join(binDir, 'fake-codex')
 
     // Simulated CLI: writes marker immediately, delays emitting session ID, then keeps Turn 1 running.
-    writeFileSync(
-      fakeCli,
-      `#!/bin/sh
-echo "started" > "${markerFile}"
-sleep 5
-echo '{"type":"thread.started","thread_id":"should-never-bind"}'
-sleep 30
-`,
-      { mode: 0o700 }
+    const fakeCli = writeFakeNodeCli(
+      binDir,
+      'fake-codex',
+      [
+        'const fs = require("node:fs");',
+        `fs.writeFileSync(${JSON.stringify(markerFile)}, "started\\n");`,
+        'setTimeout(() => {',
+        '  process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "should-never-bind" }) + "\\n");',
+        '}, 5000);',
+        'setTimeout(() => {}, 30000);'
+      ].join('\n')
     )
 
     const settingsStore = new SettingsStore(db)
@@ -505,19 +507,19 @@ sleep 30
     const wtRoot = makeTempDir('calcode-issue43-trap-wt-')
     const binDir = makeTempDir('calcode-issue43-trap-bin-')
     const markerFile = join(binDir, 'trap-started.txt')
-    const fakeCli = join(binDir, 'fake-codex-trap')
 
     // Simulated CLI traps SIGTERM, emits a late thread.started receipt, then exits.
-    writeFileSync(
-      fakeCli,
-      `#!/bin/sh
-trap 'echo '\''{"type":"thread.started","thread_id":"late-trapped-sess"}'\''; exit 0' TERM
-echo "started" > "${markerFile}"
-while true; do
-  sleep 0.1
-done
-`,
-      { mode: 0o700 }
+    const fakeCli = writeFakeNodeCli(
+      binDir,
+      'fake-codex-trap',
+      [
+        'const fs = require("node:fs");',
+        'process.on("SIGTERM", () => {',
+        '  process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "late-trapped-sess" }) + "\\n", () => process.exit(0));',
+        '});',
+        `fs.writeFileSync(${JSON.stringify(markerFile)}, "started\\n");`,
+        'setInterval(() => {}, 100);'
+      ].join('\n')
     )
 
     const settingsStore = new SettingsStore(db)
@@ -709,13 +711,10 @@ done
     const repoDir = createTempRepo()
     const wtRoot = makeTempDir('calcode-bug1-wt-')
     const binDir = makeTempDir('calcode-bug1-bin-')
-    const fakeCli = join(binDir, 'fake-codex-ok')
-    writeFileSync(
-      fakeCli,
-      `#!/bin/sh
-echo '{"type":"thread.started","thread_id":"retry-ok-sess"}'
-`,
-      { mode: 0o700 }
+    const fakeCli = writeFakeNodeCli(
+      binDir,
+      'fake-codex-ok',
+      'console.log(JSON.stringify({ type: "thread.started", thread_id: "retry-ok-sess" }));'
     )
 
     const settingsStore = new SettingsStore(db)

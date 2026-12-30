@@ -180,7 +180,7 @@ describe('matchTasksToSessions', () => {
   })
 })
 
-describe('buildLaunchAction & openInNativeApp', () => {
+describe.skipIf(process.platform === 'win32')('buildLaunchAction & openInNativeApp', () => {
   it.each(CLI_AGENT_TOOLS)('uses the same escaped command when copying or launching %s', tool => {
     const cwd = "/tmp/a'b;echo"
     const sessionId = 'id;$(echo)'
@@ -1170,7 +1170,7 @@ describe('SessionWatcher', () => {
   })
 })
 
-describe('isDesktopAppInstalled', () => {
+describe.skipIf(process.platform === 'win32')('isDesktopAppInstalled', () => {
   it('detects Codex when packaged as ChatGPT.app with com.openai.codex bundle ID, and ignores legacy ChatGPT.app', () => {
     const dir = mkdtempSync(join(tmpdir(), 'calcode-apps-'))
     try {

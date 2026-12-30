@@ -1,8 +1,9 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { writeFakeNodeCli } from './helpers/fake-cli'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import {
   AgentLauncherService,
@@ -190,7 +191,7 @@ describe('Worker delivery protocol, report parsing & transient error classifier'
       provider: 'github',
       repo: 'org/repo',
       branchName: 'calcode/demo',
-      ghCliPath: '/bin/sh',
+      ghCliPath: process.execPath,
       execFn: async () => {
         calls++
         if (calls === 1) throw new Error('Post "https://api.github.com/graphql": EOF')
@@ -809,7 +810,7 @@ describe('TaskDeliveryVerifier: Pure-CI 4-Hook Pipeline (fail-fast verify, stop-
       baseBranch: 'main',
       worktreesRoot: wtRoot
     })
-    symlinkSync(targetNm, join(wt.worktreePath, 'node_modules'))
+    symlinkSync(targetNm, join(wt.worktreePath, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
 
     // Untracked node_modules symlink alone must not count as dirty files
     const cleanSummary = await getWorktreeSummary(wt.worktreePath, 'main')
@@ -1060,11 +1061,10 @@ describe('TaskDeliveryVerifier: Pure-CI 4-Hook Pipeline (fail-fast verify, stop-
     const dir = makeTempDir('calcode-watchdog-')
     const db = new AppCacheDb(join(dir, 'cache.sqlite'))
     const settingsStore = new SettingsStore(db)
-    const fakeCli = join(dir, 'fake-codex.mjs')
-    writeFileSync(
-      fakeCli,
-      `#!${process.execPath}
-const mode = process.env.WATCHDOG_MODE || 'active'
+    const fakeCli = writeFakeNodeCli(
+      dir,
+      'fake-codex',
+      `const mode = process.env.WATCHDOG_MODE || 'active'
 console.log(JSON.stringify({ type: 'thread.started', thread_id: 'wd-session-1' }))
 if (mode === 'active') {
   let count = 0
@@ -1083,10 +1083,8 @@ if (mode === 'active') {
     console.log(JSON.stringify({ type: 'tick' }))
   }, 70)
 }
-`,
-      'utf8'
+`
     )
-    chmodSync(fakeCli, 0o755)
     settingsStore.saveSettings({
       agentCommands: { codex: fakeCli }
     })
@@ -1192,7 +1190,7 @@ if (mode === 'active') {
       baseBranch: 'main',
       worktreesRoot: wtRoot
     })
-    symlinkSync(targetNm, join(wt.worktreePath, 'node_modules'))
+    symlinkSync(targetNm, join(wt.worktreePath, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir')
     db.updateCalendarAutomationRuntime(created.event.eventId, {
       status: 'created',
       runState: 'running',
@@ -1488,5 +1486,5 @@ if (mode === 'active') {
     execFileSync('git', ['commit', '-m', 'worker commit'], { cwd: worktreePath, stdio: 'ignore' })
     const afterCommit = await getWorktreeSummary(worktreePath, 'main')
     expect(afterCommit.aheadCount).toBe(1)
-  })
+  }, 15_000)
 })

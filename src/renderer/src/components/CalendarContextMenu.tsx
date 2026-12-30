@@ -12,6 +12,7 @@ import {
   X
 } from 'lucide-react'
 import { t } from '../../../shared/i18n'
+import { formatPrimaryShortcut, isMacPlatform } from '../../../shared/platform'
 import type { CalendarEventAutomation, CalendarEventItem } from '../../../shared/types'
 import { endOfDay } from '../utils/calendar-range'
 
@@ -265,7 +266,7 @@ export function CalendarContextMenu({
               <Copy className="w-3.5 h-3.5 text-[#646A73]" />
               <span>{t('复制')}</span>
             </span>
-            <span className="text-[10px] text-[#8F959E]">⌘C</span>
+            <span className="text-[10px] text-[#8F959E]">{formatPrimaryShortcut('C')}</span>
           </button>
 
           {!contextMenu.event.isReadOnly && (
@@ -286,7 +287,7 @@ export function CalendarContextMenu({
                 <Scissors className="w-3.5 h-3.5 text-[#646A73]" />
                 <span>{t('剪切')}</span>
               </span>
-              <span className="text-[10px] text-[#8F959E]">⌘X</span>
+              <span className="text-[10px] text-[#8F959E]">{formatPrimaryShortcut('X')}</span>
             </button>
           )}
 
@@ -307,7 +308,7 @@ export function CalendarContextMenu({
               <CopyPlus className="w-3.5 h-3.5 text-[#646A73]" />
               <span>{t('创建副本')}</span>
             </span>
-            <span className="text-[10px] text-[#8F959E]">⌘D</span>
+            <span className="text-[10px] text-[#8F959E]">{formatPrimaryShortcut('D')}</span>
           </button>
 
           {(() => {
@@ -332,7 +333,7 @@ export function CalendarContextMenu({
                       <Trash2 className="w-3.5 h-3.5" />
                       <span>{t('删除已选 ({0})', multiSelected.length)}</span>
                     </span>
-                    <span className="text-[10px] text-[#B42318]/70">⌫</span>
+                    <span className="text-[10px] text-[#B42318]/70">{isMacPlatform() ? '⌫' : 'Del'}</span>
                   </button>
                 </>
               )
@@ -400,7 +401,7 @@ export function CalendarContextMenu({
                     : t('粘贴日程')}
               </span>
             </span>
-            <span className="text-[10px] text-[#8F959E] shrink-0">⌘V</span>
+            <span className="text-[10px] text-[#8F959E] shrink-0">{formatPrimaryShortcut('V')}</span>
           </button>
         </>
       )}

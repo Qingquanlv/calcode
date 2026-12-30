@@ -9,9 +9,10 @@ import {
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { writeFakeNodeCli } from './helpers/fake-cli'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import {
   ensureAntigravityClientSidecar,
@@ -28,6 +29,17 @@ describe('AGY Client official Sidecar + agentapi session bridge', () => {
     const dir = mkdtempSync(join(tmpdir(), prefix))
     tempDirs.push(dir)
     return dir
+  }
+
+  function buildPathEnv(binDir: string): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {}
+    for (const [key, value] of Object.entries(process.env)) {
+      if (process.platform === 'win32' && key.toLowerCase() === 'path') continue
+      if (value !== undefined) env[key] = value
+    }
+    const existingPath = process.env.PATH ?? process.env.Path ?? ''
+    env.PATH = existingPath ? `${binDir}${delimiter}${existingPath}` : binDir
+    return env
   }
 
   afterEach(() => {
@@ -70,7 +82,8 @@ describe('AGY Client official Sidecar + agentapi session bridge', () => {
 
     const sidecarJsonPath = join(spec.sidecarDir, 'sidecar.json')
     expect(existsSync(sidecarJsonPath)).toBe(true)
-    expect(existsSync(join(spec.sidecarDir, 'run-bridge.sh'))).toBe(true)
+    const isWin = process.platform === 'win32'
+    expect(existsSync(join(spec.sidecarDir, isWin ? 'run-bridge.cmd' : 'run-bridge.sh'))).toBe(true)
     expect(existsSync(join(spec.sidecarDir, 'bridge.mjs'))).toBe(true)
 
     const parsed = JSON.parse(readFileSync(sidecarJsonPath, 'utf8')) as {
@@ -84,8 +97,8 @@ describe('AGY Client official Sidecar + agentapi session bridge', () => {
       }
     }
     expect(parsed.display_name).toBe('CalCode · CalCode')
-    expect(parsed.command).toBe('/bin/sh')
-    expect(parsed.args).toEqual(['run-bridge.sh'])
+    expect(parsed.command).toBe(isWin ? 'cmd.exe' : '/bin/sh')
+    expect(parsed.args).toEqual(isWin ? ['/d', '/c', 'run-bridge.cmd'] : ['run-bridge.sh'])
     expect(parsed.restart_policy).toBe('always')
 
     const uris = parsed.agent_permissions.workspace_uris
@@ -158,10 +171,9 @@ describe('AGY Client official Sidecar + agentapi session bridge', () => {
     mkdirSync(worktreeDir, { recursive: true })
 
     // Mock official `agentapi` CLI writing real brain/<id>/.system_generated/logs/transcript.jsonl entries
-    const fakeAgentApi = join(binDir, 'agentapi')
-    const helperJs = join(binDir, 'fake-agentapi.mjs')
-    writeFileSync(
-      helperJs,
+    writeFakeNodeCli(
+      binDir,
+      'agentapi',
       `import { appendFileSync, mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -209,12 +221,7 @@ if (sub === 'new-conversation') {
   process.stdout.write(JSON.stringify({ response: { sendMessage: { recipientId: convId, content: prompt } } }) + '\\n')
 }
 `,
-      'utf8'
-    )
-    writeFileSync(
-      fakeAgentApi,
-      `#!/bin/sh\nexec "${process.execPath}" "${helperJs}" "$@"\n`,
-      { mode: 0o755 }
+      { cjs: false }
     )
 
     const spec = ensureAntigravityClientSidecar({
@@ -227,10 +234,9 @@ if (sub === 'new-conversation') {
     const bridgeProc = spawn(process.execPath, [join(spec.sidecarDir, 'bridge.mjs')], {
       cwd: spec.sidecarDir,
       env: {
-        ...process.env,
+        ...buildPathEnv(binDir),
         CALCODE_BRIDGE_SOCKET: spec.socketPath,
-        CALCODE_SIDECAR_ID: spec.sidecarId,
-        PATH: `${binDir}:${process.env.PATH ?? ''}`
+        CALCODE_SIDECAR_ID: spec.sidecarId
       },
       stdio: 'ignore'
     })
@@ -381,7 +387,9 @@ if (sub === 'new-conversation') {
     mkdirSync(binDir, { recursive: true })
     mkdirSync(repoDir, { recursive: true })
     // Stub macOS `open` so the subprocess never pops the real GUI during tests.
-    writeFileSync(join(binDir, 'open'), '#!/bin/sh\nexit 0\n', { mode: 0o755 })
+    if (process.platform !== 'win32') {
+      writeFakeNodeCli(binDir, 'open', 'process.exit(0)')
+    }
 
     const projectRoot = process.cwd()
     const runnerBootstrap = [
@@ -399,9 +407,8 @@ if (sub === 'new-conversation') {
         {
           cwd: repoDir,
           env: {
-            ...process.env,
+            ...buildPathEnv(binDir),
             NODE_PATH: join(projectRoot, 'node_modules'),
-            PATH: `${binDir}:${process.env.PATH ?? ''}`,
             CALCODE_AGY_BRIDGE_HOME: home,
             CALCODE_AGY_WAIT_READY_MS: '150'
           },

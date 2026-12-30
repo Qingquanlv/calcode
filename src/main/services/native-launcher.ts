@@ -1,5 +1,5 @@
 import { t } from '../../shared/i18n'
-import { execFile as execFileCb } from 'node:child_process'
+import { execFile as execFileCb, spawn } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, type Dirent } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -11,7 +11,11 @@ import {
   getDefaultAgentRegistry,
   type AgentProviderRegistry
 } from '../providers/agent-registry'
-import { DESKTOP_APP_BUNDLE_ID_BY_TOOL } from './cli-runtime'
+import {
+  DESKTOP_APP_BUNDLE_ID_BY_TOOL,
+  findDesktopAppExecutable,
+  resolveExecutable
+} from './cli-runtime'
 
 const execFileAsync = promisify(execFileCb)
 
@@ -44,11 +48,14 @@ export type LaunchPlan =
 
 export interface NativeLauncherDeps {
   customCommand?: string
+  platform?: NodeJS.Platform
   openExternal: (url: string) => Promise<void>
   execFile: (file: string, args: string[]) => Promise<void>
   writeClipboard: (text: string) => void | Promise<void>
   claudeAppSupportRoots?: string[]
   pathExists?: (path: string) => boolean
+  resolveExecutable?: (command: string) => string | null
+  findDesktopAppExecutable?: (tool: OpenNativeAppRequest['tool']) => string | null
 }
 
 interface ClaudeDesktopSessionRecord {
@@ -69,10 +76,20 @@ export interface ResolvedClaudeDesktopSession {
   targetCwd?: string
 }
 
-function getDefaultClaudeAppSupportRoots(): string[] {
-  if (process.platform !== 'darwin') return []
-  const appSupport = join(homedir(), 'Library', 'Application Support')
-  return [join(appSupport, 'Claude'), join(appSupport, 'Claude-3p')]
+export function getDefaultClaudeAppSupportRoots(
+  platform: NodeJS.Platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+  home: string = homedir()
+): string[] {
+  if (platform === 'darwin') {
+    const appSupport = join(home, 'Library', 'Application Support')
+    return [join(appSupport, 'Claude'), join(appSupport, 'Claude-3p')]
+  }
+  if (platform === 'win32') {
+    const appData = env.APPDATA || join(home, 'AppData', 'Roaming')
+    return [join(appData, 'Claude')]
+  }
+  return []
 }
 
 function readClaudeDesktopSessions(roots: string[]): ClaudeDesktopSessionRecord[] {
@@ -141,10 +158,10 @@ function readClaudeDesktopSessions(roots: string[]): ClaudeDesktopSessionRecord[
  * Read-only resolver that redirects Claude Desktop `claude://resume` deep links away from
  * sessions whose original working directory was removed, avoiding repeated retarget/fork prompts.
  */
-function resolveClaudeDesktopSession(
+export function resolveClaudeDesktopSession(
   sessionId: string,
   reqCwd?: string,
-  deps?: Pick<NativeLauncherDeps, 'claudeAppSupportRoots' | 'pathExists'>
+  deps?: Pick<NativeLauncherDeps, 'claudeAppSupportRoots' | 'pathExists' | 'platform'>
 ): ResolvedClaudeDesktopSession {
   const cleanId = stripControlChars(sessionId).trim()
   const pathExists = deps?.pathExists ?? existsSync
@@ -153,7 +170,7 @@ function resolveClaudeDesktopSession(
     return { sessionId: cleanId, redirected: false, cwdMissing: false }
   }
 
-  const roots = deps?.claudeAppSupportRoots ?? getDefaultClaudeAppSupportRoots()
+  const roots = deps?.claudeAppSupportRoots ?? getDefaultClaudeAppSupportRoots(deps?.platform)
   const records = readClaudeDesktopSessions(roots)
   const desktopId = `local_${cleanId}`
   const sourceRecord = records.find(
@@ -258,24 +275,55 @@ function buildTerminalAppleScript(command: string): string {
 }
 
 /**
- * Pure planner describing how to open a session in its native desktop app, macOS Terminal.app (CLI mode), or iTerm2.
+ * Pure planner describing how to open a session in its native desktop app,
+ * macOS Terminal.app / iTerm2, or Windows Terminal / cmd.exe.
  */
 export function buildLaunchAction(
   req: OpenNativeAppRequest,
   customCommand?: string,
-  registry: AgentProviderRegistry = getDefaultAgentRegistry()
+  registryOrPlatform?: AgentProviderRegistry | NodeJS.Platform,
+  platformOverride?: NodeJS.Platform
 ): LaunchPlan {
-  return registry.require(req.tool).buildNativeLaunchPlan(req, customCommand)
+  const registry =
+    registryOrPlatform && typeof registryOrPlatform === 'object'
+      ? registryOrPlatform
+      : getDefaultAgentRegistry()
+  const platform =
+    typeof registryOrPlatform === 'string' ? registryOrPlatform : platformOverride
+  return registry.require(req.tool).buildNativeLaunchPlan(req, customCommand, platform)
 }
 
 async function defaultExecFile(file: string, args: string[]): Promise<void> {
-  await execFileAsync(file, args)
+  await execFileAsync(file, args, { windowsHide: true })
 }
 
-async function defaultOpenExternal(url: string): Promise<void> {
+async function defaultLaunchDetached(file: string, args: string[]): Promise<void> {
+  await new Promise<void>((resolvePromise, rejectPromise) => {
+    try {
+      const child = spawn(file, args, {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false
+      })
+      child.once('error', (err) => rejectPromise(err))
+      child.once('spawn', () => {
+        child.unref()
+        resolvePromise()
+      })
+    } catch (err) {
+      rejectPromise(err)
+    }
+  })
+}
+
+async function defaultOpenExternal(url: string, platform: NodeJS.Platform = process.platform): Promise<void> {
   const electron = await loadElectronLauncherApis()
   if (electron?.shell?.openExternal) {
     await electron.shell.openExternal(url)
+    return
+  }
+  if (platform === 'win32') {
+    await defaultExecFile('cmd.exe', ['/d', '/s', '/c', 'start', '', url])
     return
   }
   await defaultExecFile('open', [url])
@@ -291,19 +339,25 @@ async function defaultWriteClipboard(text: string): Promise<void> {
 }
 
 /**
- * Executes the launch plan for opening a session in its native app or iTerm2.
+ * Executes the launch plan for opening a session in its native app or terminal.
  */
 export async function openInNativeApp(
   req: OpenNativeAppRequest,
   deps?: Partial<NativeLauncherDeps>
 ): Promise<LaunchResult> {
-  const openExternal = deps?.openExternal ?? defaultOpenExternal
+  const platform = deps?.platform ?? process.platform
+  const openExternal = deps?.openExternal ?? ((url: string) => defaultOpenExternal(url, platform))
   const execFile = deps?.execFile ?? defaultExecFile
+  const launchWindowsUi = deps?.execFile ?? defaultLaunchDetached
   const writeClipboard = deps?.writeClipboard ?? defaultWriteClipboard
+  const resolveBin = deps?.resolveExecutable ?? ((cmd: string) => resolveExecutable(cmd, { platform }))
+  const findDesktopExe =
+    deps?.findDesktopAppExecutable ??
+    ((tool: OpenNativeAppRequest['tool']) => findDesktopAppExecutable(tool, undefined, { platform }))
 
-  let plan = buildLaunchAction(req, deps?.customCommand)
+  let plan = buildLaunchAction(req, deps?.customCommand, undefined, platform)
   if (req.tool === 'claude-code' && plan.kind === 'url') {
-    const resolved = resolveClaudeDesktopSession(req.sessionId, req.cwd, deps)
+    const resolved = resolveClaudeDesktopSession(req.sessionId, req.cwd, { ...deps, platform })
     if (resolved.redirected) {
       plan = {
         ...plan,
@@ -334,14 +388,20 @@ export async function openInNativeApp(
         await openExternal(plan.url)
       } catch (err) {
         if (plan.fallbackApp) {
-          try {
-            await execFile('open', ['-a', plan.fallbackApp])
-          } catch (fallbackErr) {
-            const bundleId = DESKTOP_APP_BUNDLE_ID_BY_TOOL[req.tool]
-            if (bundleId) {
-              await execFile('open', ['-b', bundleId])
-            } else {
-              throw fallbackErr
+          if (platform === 'win32') {
+            const desktopExe = findDesktopExe(req.tool)
+            if (!desktopExe) throw err
+            await launchWindowsUi(desktopExe, [])
+          } else {
+            try {
+              await execFile('open', ['-a', plan.fallbackApp])
+            } catch (fallbackErr) {
+              const bundleId = DESKTOP_APP_BUNDLE_ID_BY_TOOL[req.tool]
+              if (bundleId) {
+                await execFile('open', ['-b', bundleId])
+              } else {
+                throw fallbackErr
+              }
             }
           }
           return {
@@ -353,11 +413,28 @@ export async function openInNativeApp(
         }
       }
     } else if (plan.kind === 'app') {
-      await execFile('open', ['-a', plan.appName])
-    } else if (plan.kind === 'iterm') {
-      await execFile('osascript', ['-e', buildItermAppleScript(plan.command)])
-    } else if (plan.kind === 'terminal') {
-      await execFile('osascript', ['-e', buildTerminalAppleScript(plan.command)])
+      if (platform === 'win32') {
+        const desktopExe = findDesktopExe(req.tool)
+        if (!desktopExe) {
+          throw new Error(`Windows executable not found for ${req.tool}`)
+        }
+        await launchWindowsUi(desktopExe, [])
+      } else {
+        await execFile('open', ['-a', plan.appName])
+      }
+    } else if (plan.kind === 'iterm' || plan.kind === 'terminal') {
+      if (platform === 'win32') {
+        const wt = resolveBin('wt')
+        if (wt) {
+          await launchWindowsUi(wt, ['new-tab', 'cmd.exe', '/k', plan.command])
+        } else {
+          await execFile('cmd.exe', ['/d', '/c', 'start', 'CalCode', 'cmd.exe', '/k', plan.command])
+        }
+      } else if (plan.kind === 'iterm') {
+        await execFile('osascript', ['-e', buildItermAppleScript(plan.command)])
+      } else {
+        await execFile('osascript', ['-e', buildTerminalAppleScript(plan.command)])
+      }
     }
 
     return {

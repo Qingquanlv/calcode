@@ -1,5 +1,6 @@
 import { t } from '../../shared/i18n'
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { mapRawEventToCalendarItem, MAX_EVENTKIT_SPAN_MS, type RawCalendarEvent } from '../../shared/calendar-events'
 import type {
   CalendarEventItem,
@@ -76,7 +77,8 @@ function calendarFailure(code: unknown, writing: boolean): string {
 async function runCalendarHelper(
   helperPath: string,
   args: string[],
-  payload?: string
+  payload?: string,
+  platform: NodeJS.Platform = process.platform
 ): Promise<
   | {
       ok: true
@@ -87,11 +89,18 @@ async function runCalendarHelper(
     }
   | { ok: false; errorCode: 'PERMISSION_DENIED' | 'HELPER_FAILED'; message: string }
 > {
+  if (platform !== 'darwin' && (!helperPath || !existsSync(helperPath))) {
+    return {
+      ok: false,
+      errorCode: 'HELPER_FAILED',
+      message: t('当前系统不支持同步 macOS 日历，日程仅保存在本地')
+    }
+  }
   return new Promise((resolve) => {
     const child = execFile(
       helperPath,
       args,
-      { timeout: HELPER_TIMEOUT_MS, maxBuffer: HELPER_MAX_BUFFER_BYTES },
+      { timeout: HELPER_TIMEOUT_MS, maxBuffer: HELPER_MAX_BUFFER_BYTES, windowsHide: true },
       (err, stdout) => {
         const parsed = tryParseJson(stdout)
 
@@ -127,8 +136,11 @@ async function runCalendarHelper(
 /**
  * Lists all macOS EventKit event calendars and their write permissions via the Swift helper.
  */
-export async function listCalendars(helperPath: string): Promise<CalendarListResult> {
-  const res = await runCalendarHelper(helperPath, ['--list-calendars'])
+export async function listCalendars(
+  helperPath: string,
+  platform: NodeJS.Platform = process.platform
+): Promise<CalendarListResult> {
+  const res = await runCalendarHelper(helperPath, ['--list-calendars'], undefined, platform)
   if (!res.ok) {
     return res
   }
@@ -144,6 +156,7 @@ export async function fetchCalendarEventsWindow(options: {
   startAt: number
   endAt: number
   includedCalendars?: string[]
+  platform?: NodeJS.Platform
 }): Promise<CalendarEventsResult> {
   let cursor = options.startAt
   const end = options.endAt
@@ -161,10 +174,15 @@ export async function fetchCalendarEventsWindow(options: {
   let defaultCalendarName = ''
   do {
     const next = Math.min(end, cursor + MAX_EVENTKIT_SPAN_MS)
-    const res = await runCalendarHelper(options.helperPath, [
-      '--start', new Date(cursor).toISOString(),
-      '--end', new Date(next).toISOString()
-    ])
+    const res = await runCalendarHelper(
+      options.helperPath,
+      [
+        '--start', new Date(cursor).toISOString(),
+        '--end', new Date(next).toISOString()
+      ],
+      undefined,
+      options.platform
+    )
     if (!res.ok) return res
     for (const event of res.events) byId.set(event.eventId, event)
     calendars = res.calendarMeta

@@ -18,6 +18,7 @@ import {
 import { join, resolve } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 import type { AgentLauncherTool } from '../../shared/agents'
+import { killPidTree } from './cli-runtime'
 
 export type DetachedRunPurpose = 'launch' | 'resume'
 export type DetachedRunOrigin = 'automation' | 'manual_chat'
@@ -105,9 +106,30 @@ function isPidRunning(pid: number): boolean {
 }
 
 function writeJsonAtomic(filePath: string, payload: unknown): void {
+  const json = JSON.stringify(payload)
   const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
-  writeFileSync(tmpPath, JSON.stringify(payload), { mode: 0o600 })
-  renameSync(tmpPath, filePath)
+  writeFileSync(tmpPath, json, { mode: 0o600 })
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      renameSync(tmpPath, filePath)
+      return
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+        if (attempt === 2) {
+          writeFileSync(filePath, json, { mode: 0o600 })
+          try {
+            rmSync(tmpPath, { force: true })
+          } catch {
+            // Ignore temp cleanup failure
+          }
+          return
+        }
+        continue
+      }
+      throw err
+    }
+  }
 }
 
 function readNewBytes(filePath: string, fromOffset: number): { bytes: Buffer; nextOffset: number } {
@@ -261,10 +283,23 @@ export class DetachedCliRunner {
     }
     const runnerPid = meta.runnerPid || this.pendingRunnerPids.get(runId) || 0
     if (runnerPid <= 0) return { ok: false }
-    try {
-      process.kill(runnerPid, 'SIGTERM')
-    } catch {
-      return { ok: false }
+    const runDir = this.runDirFor(runId)
+    if (process.platform === 'win32') {
+      // On Windows, signal graceful shutdown via stop.flag so cli-runner-entry tears down
+      // the child process tree cleanly and flushes meta.json instead of hard-killing only the runner.
+      if (runDir) {
+        try {
+          writeFileSync(join(runDir, 'stop.flag'), String(Date.now()), { mode: 0o600 })
+        } catch {
+          // Fall through to hard kill fallback below
+        }
+      }
+    } else {
+      try {
+        process.kill(runnerPid, 'SIGTERM')
+      } catch {
+        return { ok: false }
+      }
     }
     const lockToken = meta.lockToken
     const forceTimer = setTimeout(() => {
@@ -272,6 +307,13 @@ export class DetachedCliRunner {
       if (!latest || latest.lockToken !== lockToken) return
       const latestPid = latest.runnerPid || this.pendingRunnerPids.get(runId) || 0
       if (latestPid !== runnerPid || !this.isAlive(latest)) return
+      if (process.platform === 'win32') {
+        if (latest.childPid && latest.childPid > 0) {
+          killPidTree(latest.childPid, 'SIGKILL', 'win32')
+        }
+        killPidTree(runnerPid, 'SIGKILL', 'win32')
+        return
+      }
       try {
         process.kill(runnerPid, 'SIGKILL')
       } catch {
@@ -356,6 +398,7 @@ export class DetachedCliRunner {
     const runner = spawn(this.nodeExecPath, [this.runnerScriptPath, runDir], {
       cwd: input.cwd,
       detached: true,
+      windowsHide: true,
       stdio: 'ignore',
       env: runnerEnv
     })
@@ -509,7 +552,10 @@ export class DetachedCliRunner {
         return
       }
       // Allow a brief grace period right after spawn before declaring an unexpected crash.
-      const alive = currentMeta.runnerPid > 0 ? this.isAlive(currentMeta) : false
+      // Delegate to isAlive() even when meta.runnerPid is still 0 so a slow-booting runner
+      // (e.g. Windows Defender / heavy CI load) is tracked via pendingRunnerPids instead of
+      // being prematurely marked finished before cli-runner-entry writes runnerPid.
+      const alive = this.isAlive(currentMeta)
       if (!alive && Date.now() - currentMeta.startedAt > 1_000) {
         missingAliveChecks += 1
         if (missingAliveChecks >= 3) {

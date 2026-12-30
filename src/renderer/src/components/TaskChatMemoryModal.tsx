@@ -1,6 +1,7 @@
 import { memo, useCallback, useEffect, useState } from 'react'
 import { Brain, Check, Loader2, Minimize2, RotateCw, Save, Trash2, X } from 'lucide-react'
 import { t } from '../../../shared/i18n'
+import { isMacPlatform } from '../../../shared/platform'
 import type { MemoryEntryMeta, TaskChatMemoryFiles, TaskChatMemoryStatus } from '../../../shared/types'
 
 const memoryKeys = { memory: 'memoryMd', user: 'userMd', daily: 'todayDailyMd' } as const
@@ -467,7 +468,7 @@ export const TaskChatMemoryModal = memo(function TaskChatMemoryModal({
                 <button
                   type="button"
                   disabled={memorySaving || !!memoryBusyAction || memoryEdits[memoryTab] === undefined}
-                  title={t('保存当前记忆文件 (⌘S)')}
+                  title={isMacPlatform() ? t('保存当前记忆文件 (⌘S)') : t('保存当前记忆文件 (Ctrl+S)')}
                   onClick={() => void handleSaveMemoryDraft()}
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium bg-[#245BDB] hover:bg-[#1E4EC2] text-white cursor-pointer disabled:opacity-50"
                 >

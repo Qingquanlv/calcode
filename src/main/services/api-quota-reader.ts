@@ -1,4 +1,5 @@
 import type { QuotaBalanceEntry, QuotaPrepaidBalance, QuotaReason, QuotaWindow } from '../../shared/types'
+import { resolveDefaultFetch } from './openai-client'
 
 export type ApiQuotaResult =
   | { kind: 'balance'; observedAt: number; prepaidBalance: QuotaPrepaidBalance }
@@ -108,7 +109,7 @@ export async function readApiProviderQuota(options: {
 }): Promise<ApiQuotaResult> {
   const spec = API_QUOTA_SPECS[options.presetId]
   if (!spec) return null
-  const fetchFn = options.fetchImpl ?? globalThis.fetch
+  const fetchFn = options.fetchImpl ?? resolveDefaultFetch() ?? globalThis.fetch
   const res = await fetchFn(spec.url, {
     method: 'GET',
     headers: { Authorization: `Bearer ${options.apiKey}`, Accept: 'application/json' },

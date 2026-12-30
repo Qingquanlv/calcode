@@ -104,7 +104,9 @@ describe('local Markdown memory', () => {
     store.writeMemory({ target: 'memory', content, bypassValidation: true, mode: 'replace' })
     store.writeMemory({ target: 'memory', content: '新增' })
     expect(store.getMemoryMd()).toBe(content + '- 新增\n')
-    expect(statSync(join(store.rootDir, 'MEMORY.md')).mode & 0o077).toBe(0)
+    if (process.platform !== 'win32') {
+      expect(statSync(join(store.rootDir, 'MEMORY.md')).mode & 0o077).toBe(0)
+    }
   })
 
   it('keeps original editor content but hides credentials on every model-facing read', async () => {

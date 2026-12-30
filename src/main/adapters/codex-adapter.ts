@@ -2,6 +2,7 @@ import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { isWindowsAbsolutePath } from '../../shared/platform'
 import type { SessionIndexItem, SessionRuntimeState, SessionTokenSample, SessionTokenUsage } from '../../shared/types'
 import { appendTokenSample, buildTokenUsage, finalizeTokenSamples } from '../services/token-pricing'
 import { analyzeSessionTurns, type RawMessageEvent } from '../services/turn-analyzer'
@@ -286,11 +287,21 @@ function normalizeRolloutPath(baseDir: string, rawPath: string | null | undefine
     return undefined
   }
   const trimmed = rawPath.trim()
-  return isAbsolute(trimmed) ? trimmed : resolve(baseDir, trimmed)
+  return isAbsolute(trimmed) || isWindowsAbsolutePath(trimmed) ? trimmed : resolve(baseDir, trimmed)
+}
+
+export function resolveCodexHomeDir(
+  baseDir?: string,
+  options?: { env?: NodeJS.ProcessEnv; home?: string }
+): string {
+  if (baseDir) return baseDir
+  const env = options?.env ?? process.env
+  if (env.CODEX_HOME?.trim()) return env.CODEX_HOME.trim()
+  return join(options?.home ?? homedir(), '.codex')
 }
 
 export function createCodexAdapter(baseDir?: string): AgentAdapter {
-  const rootDir = baseDir ?? join(homedir(), '.codex')
+  const rootDir = resolveCodexHomeDir(baseDir)
   const dbPath = join(rootDir, 'state_5.sqlite')
   const rolloutCache = new BoundedLruCache<string, CodexRolloutCacheEntry>(64)
 

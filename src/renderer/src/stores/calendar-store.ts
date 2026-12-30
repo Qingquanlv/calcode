@@ -1,3 +1,4 @@
+import { isMacPlatform } from '../../../shared/platform'
 import { createBoundStore } from './create-store'
 import type { CalendarPeriod } from '../utils/calendar-range'
 import type { ZoomScale } from '../utils/gantt-math'
@@ -75,7 +76,7 @@ function createInitialCalendarState(storage?: Storage | null) {
     ganttPeriod: readSavedGanttPeriod(storage),
     ganttAnchorDate: now,
     calendarRefreshTick: 0,
-    calendarPullDecision: 'loading' as CalendarPullDecision,
+    calendarPullDecision: (isMacPlatform() ? 'loading' : 'skipped') as CalendarPullDecision,
     focusTarget: null as CalendarFocusTarget | null
   }
 }

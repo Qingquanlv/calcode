@@ -300,6 +300,17 @@ export function parseMacOsClipboardFilePaths(plistOrUrlText: string): string[] {
   return results
 }
 
+/**
+ * Decodes Windows Explorer `FileNameW` clipboard buffers (null-terminated UTF-16LE file path).
+ */
+export function parseWindowsClipboardFileNameW(buf: Buffer): string[] {
+  if (!buf || buf.length < 2) return []
+  const decoded = buf.toString('utf16le')
+  const firstNull = decoded.indexOf('\0')
+  const rawPath = (firstNull >= 0 ? decoded.slice(0, firstNull) : decoded).trim()
+  return rawPath ? [rawPath] : []
+}
+
 function sanitizeDisplayName(name: string | undefined, ext: string): string {
   const base = name ? basename(name.trim()).replace(/[\r\n\0]/g, '') : ''
   if (!base) return `image.${ext}`

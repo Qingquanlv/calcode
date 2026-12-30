@@ -1,6 +1,11 @@
 import { spawn } from 'node:child_process'
 import type { QuotaGroup, QuotaReason, QuotaWindow } from '../../shared/types'
-import { EXTENDED_PATH, resolveExecutable } from '../services/cli-runtime'
+import {
+  buildCliEnv,
+  buildSpawnInvocation,
+  killChildProcessTree,
+  resolveExecutable
+} from '../services/cli-runtime'
 
 export interface AntigravityQuotaProjection {
   groups: QuotaGroup[]
@@ -147,21 +152,18 @@ export async function readAntigravityQuota(options: {
       resolve(result)
     }
 
-    const child = spawn(executable, ['usage', '--output-format', 'json'], {
+    const invocation = buildSpawnInvocation(executable, ['usage', '--output-format', 'json'])
+    const child = spawn(invocation.command, invocation.args, {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
-        ...process.env,
-        PATH: EXTENDED_PATH,
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      env: buildCliEnv({
         AGY_CLI_DISABLE_AUTO_UPDATE: 'true'
-      }
+      })
     })
 
     const onAbort = () => {
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        // ignore kill errors
-      }
+      killChildProcessTree(child, 'SIGTERM')
       finish(null)
     }
     options.signal?.addEventListener('abort', onAbort, { once: true })

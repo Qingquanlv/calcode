@@ -223,8 +223,27 @@ function extractMetadataFromZstd(rolloutPath: string): {
  * Adapter for DeepSeek Harness (`dsh`) sessions under `~/.dsh/storages/session_projcache.json`
  * and `~/.dsh/sessions/<slug>/<sessionId>/session[.v4].jsonl.zstd`.
  */
+export function resolveDeepSeekHarnessRootDir(
+  baseDir?: string,
+  options?: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; pathExists?: (path: string) => boolean }
+): string {
+  if (baseDir) return baseDir
+  const platform = options?.platform ?? process.platform
+  const env = options?.env ?? process.env
+  const home = options?.home ?? homedir()
+  const pathExists = options?.pathExists ?? existsSync
+  if (env.DSH_HOME?.trim()) return env.DSH_HOME.trim()
+  const primary = join(home, '.dsh')
+  if (platform === 'win32' && !pathExists(primary)) {
+    const localAppData = env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local')
+    const winFallback = join(localAppData, 'dsh')
+    if (pathExists(winFallback)) return winFallback
+  }
+  return primary
+}
+
 export function createDeepSeekHarnessAdapter(baseDir?: string): AgentAdapter {
-  const rootDir = baseDir ?? join(homedir(), '.dsh')
+  const rootDir = resolveDeepSeekHarnessRootDir(baseDir)
   const sessionsDir = join(rootDir, 'sessions')
   const projCachePath = join(rootDir, 'storages', 'session_projcache.json')
   const rolloutCache = new BoundedLruCache<

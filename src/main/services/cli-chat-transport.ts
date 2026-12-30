@@ -13,7 +13,7 @@ import {
   getDefaultAgentRegistry,
   type AgentProviderRegistry
 } from '../providers/agent-registry'
-import { EXTENDED_PATH, resolveExecutable } from './cli-runtime'
+import { buildCliEnv, buildSpawnInvocation, killChildProcessTree, resolveExecutable } from './cli-runtime'
 import {
   extractOpenAiMessageText,
   type OpenAiChatCompletionResponse,
@@ -382,9 +382,12 @@ export async function callCliChatCompletion(params: {
     timedOut: boolean
     aborted: boolean
   }>((resolve, reject) => {
-    const child = spawn(executable, spec.args, {
+    const invocation = buildSpawnInvocation(executable, spec.args)
+    const child = spawn(invocation.command, invocation.args, {
       cwd: homedir(),
-      env: { ...process.env, PATH: EXTENDED_PATH },
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      env: buildCliEnv(),
       stdio: ['pipe', 'pipe', 'pipe']
     })
 
@@ -413,17 +416,11 @@ export async function callCliChatCompletion(params: {
     }
 
     const killChild = () => {
-      try {
-        child.kill('SIGTERM')
-      } catch {
-        // Ignore kill error
-      }
+      killChildProcessTree(child, 'SIGTERM')
       if (!killTimer) {
         killTimer = setTimeout(() => {
-          try {
-            child.kill('SIGKILL')
-          } catch {
-            // Ignore SIGKILL error
+          if (child.exitCode === null && !child.killed) {
+            killChildProcessTree(child, 'SIGKILL')
           }
         }, 2000)
       }

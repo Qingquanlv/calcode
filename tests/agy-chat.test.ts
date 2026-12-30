@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { writeFakeNodeCli } from './helpers/fake-cli'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { SessionChatService } from '../src/main/services/session-chat-service'
 import { SettingsStore } from '../src/main/services/settings-store'
@@ -34,7 +35,8 @@ describe('AGY chat interruptions', () => {
     dir = mkdtempSync(join(tmpdir(), 'calcode-agy-'))
     cache = new AppCacheDb(':memory:')
     settingsStore = new SettingsStore(cache)
-    settingsStore.saveSettings({ agentCommands: { agy: join(dir, 'agy') } })
+    const cli = writeFakeNodeCli(dir, 'agy', '')
+    settingsStore.saveSettings({ agentCommands: { agy: cli } })
   })
 
   afterEach(() => {
@@ -44,12 +46,18 @@ describe('AGY chat interruptions', () => {
 
   function writeCli(lines: string[], exitCode: number | null) {
     // Leave the final JSON line unterminated to exercise the close handler.
-    writeFileSync(join(dir, 'agy'), [
-      '#!/bin/sh',
-      'cat >/dev/null',
-      `printf '%s' '${lines.join('\n')}'`,
-      exitCode === null ? 'kill -TERM $$' : `exit ${exitCode}`
-    ].join('\n'), { mode: 0o700 })
+    const payload = JSON.stringify(lines.join('\n'))
+    const finish = exitCode === null ? "process.kill(process.pid, 'SIGTERM')" : `process.exit(${exitCode})`
+    writeFakeNodeCli(
+      dir,
+      'agy',
+      [
+        'process.stdin.resume();',
+        'process.stdin.on("end", () => {',
+        `  process.stdout.write(${payload}, () => { ${finish}; });`,
+        '});'
+      ].join('\n')
+    )
   }
 
   const mainCases = [
@@ -99,23 +107,34 @@ describe('AGY chat interruptions', () => {
       ...(lines.includes(delta) ? [{ ...session, chunk: '正在分析…' }] : []),
       { ...session, done: true, error: expect.stringMatching(/AGY CLI.*中断/) }
     ])
-    expect(await verification).toMatchObject({ exitCode, runState: 'failed' })
+    const verified = await verification
+    if (process.platform === 'win32' && exitCode === null) {
+      // Windows terminates self-signaled processes with a non-zero exit code instead of POSIX signal=SIGTERM.
+      expect(verified).toMatchObject({ runState: 'failed' })
+      expect(verified?.exitCode).not.toBe(0)
+    } else {
+      expect(verified).toMatchObject({ exitCode, runState: 'failed' })
+    }
   })
 
   it('invokes AGY main chat without --print and surfaces stderr diagnostic when CLI exits non-zero', async () => {
     // Reject --print when passed with --input-format stream-json (mirrors real agy >= 1.6.4 behavior).
-    writeFileSync(join(dir, 'agy'), [
-      '#!/bin/sh',
-      'for arg in "$@"; do',
-      '  if [ "$arg" = "--print" ] || [ "$arg" = "-p" ]; then',
-      '    echo "Error: --print took next flag as its prompt" >&2',
-      '    exit 2',
-      '  fi',
-      'done',
-      'cat >/dev/null',
-      'printf "%s\\n" \'{"event":"result","result":{"status":"SUCCESS","response":"主会话回复正常"}}\'',
-      'exit 0'
-    ].join('\n'), { mode: 0o700 })
+    writeFakeNodeCli(
+      dir,
+      'agy',
+      [
+        'for (const arg of process.argv.slice(2)) {',
+        '  if (arg === "--print" || arg === "-p") {',
+        '    process.stderr.write("Error: --print took next flag as its prompt\\n");',
+        '    process.exit(2);',
+        '  }',
+        '}',
+        'process.stdin.resume();',
+        'process.stdin.on("end", () => {',
+        '  process.stdout.write(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "主会话回复正常" } }) + "\\n", () => process.exit(0));',
+        '});'
+      ].join('\n')
+    )
 
     const service = new TaskChatService({
       cache, settingsStore, memoryDir: dir,
@@ -132,12 +151,16 @@ describe('AGY chat interruptions', () => {
     expect(res.assistantMessage.content).toBe('主会话回复正常')
 
     // When AGY exits 2 with a stderr error, surface the diagnostic reason in the thrown error.
-    writeFileSync(join(dir, 'agy'), [
-      '#!/bin/sh',
-      'cat >/dev/null',
-      'echo "Error: invalid model selection" >&2',
-      'exit 2'
-    ].join('\n'), { mode: 0o700 })
+    writeFakeNodeCli(
+      dir,
+      'agy',
+      [
+        'process.stdin.resume();',
+        'process.stdin.on("end", () => {',
+        '  process.stderr.write("Error: invalid model selection\\n", () => process.exit(2));',
+        '});'
+      ].join('\n')
+    )
     await expect(
       service.sendMessage({
         text: '再次测试',

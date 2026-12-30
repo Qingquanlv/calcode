@@ -7,9 +7,13 @@ import {
   BrowserWindow,
   dialog,
   Menu,
+  nativeImage,
+  nativeTheme,
   Notification,
+  screen,
   shell,
   systemPreferences,
+  Tray,
   type MenuItemConstructorOptions
 } from 'electron'
 import { createAgyAdapter, createAntigravityAdapter } from './adapters/antigravity-adapter'
@@ -51,7 +55,33 @@ import { TriageQueueService } from './services/triage-queue-service'
 import { SessionWatcher } from './services/session-watcher'
 import { createLocalKeySafeStorage, SettingsStore } from './services/settings-store'
 import { migrateLegacyUserData, MigrationConflict } from './services/user-data-migration'
+import { parsePersistedWindowState, resolveRestoredWindowBounds } from './services/window-bounds'
 import { WorkTaskService } from './services/work-task-service'
+
+const KEY_WINDOW_BOUNDS = 'settings_window_bounds_v1'
+
+function resolveAppIconPath(): string {
+  const isWin = process.platform === 'win32'
+  const candidates = app.isPackaged
+    ? isWin
+      ? [
+          join(process.resourcesPath, 'icon.ico'),
+          join(app.getAppPath(), 'build', 'icon.ico'),
+          join(process.resourcesPath, 'icon.png'),
+          join(app.getAppPath(), 'build', 'icon.png')
+        ]
+      : [
+          join(process.resourcesPath, 'icon.png'),
+          join(app.getAppPath(), 'build', 'icon.png')
+        ]
+    : isWin
+      ? [
+          join(app.getAppPath(), 'build', 'icon.ico'),
+          join(app.getAppPath(), 'build', 'icon.png')
+        ]
+      : [join(app.getAppPath(), 'build', 'icon.png')]
+  return candidates.find((p) => existsSync(p)) ?? candidates[0]
+}
 
 function resolveCalendarHelperPath(): string {
   return app.isPackaged
@@ -85,8 +115,9 @@ function isAllowedRendererNavigation(url: string): boolean {
 
 function installApplicationMenu(openSettingsInWindow: () => void): void {
   const appName = 'CalCode'
+  const isMac = process.platform === 'darwin'
   const template: MenuItemConstructorOptions[] = [
-    ...(process.platform === 'darwin'
+    ...(isMac
       ? [
           {
             label: appName,
@@ -110,7 +141,22 @@ function installApplicationMenu(openSettingsInWindow: () => void): void {
           }
         ]
       : []),
-    { role: 'fileMenu', label: t('文件') },
+    ...(isMac
+      ? [{ role: 'fileMenu' as const, label: t('文件') }]
+      : [
+          {
+            label: t('文件'),
+            submenu: [
+              {
+                label: t('设置...'),
+                accelerator: 'CommandOrControl+,',
+                click: openSettingsInWindow
+              },
+              { type: 'separator' as const },
+              { role: 'quit' as const, label: t('退出 {0}', appName) }
+            ]
+          }
+        ]),
     {
       label: t('编辑'),
       submenu: [
@@ -131,7 +177,7 @@ function installApplicationMenu(openSettingsInWindow: () => void): void {
         },
         {
           label: t('重做'),
-          accelerator: 'Shift+CommandOrControl+Z',
+          accelerator: isMac ? 'Shift+CommandOrControl+Z' : 'Control+Y',
           click: (_item, focusedWindow) => {
             if (!(focusedWindow instanceof BrowserWindow)) return
             void focusedWindow.webContents.executeJavaScript(
@@ -175,21 +221,95 @@ function installApplicationMenu(openSettingsInWindow: () => void): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }
 
-function createMainWindow(watcher: SessionWatcher, notificationsEnabled: () => boolean): BrowserWindow {
+function createMainWindow(
+  watcher: SessionWatcher,
+  notificationsEnabled: () => boolean,
+  cache: AppCacheDb,
+  shouldHideToTrayOnClose: () => boolean
+): BrowserWindow {
+  const isMac = process.platform === 'darwin'
+  const isWin = process.platform === 'win32'
+  const savedBounds = parsePersistedWindowState(cache.getSetting(KEY_WINDOW_BOUNDS))
+  const displays = screen.getAllDisplays().map((d) => d.workArea)
+  const primaryWorkArea = screen.getPrimaryDisplay()?.workArea
+  const restored = resolveRestoredWindowBounds(savedBounds, displays, primaryWorkArea)
+  const iconPath = resolveAppIconPath()
+
   const win = new BrowserWindow({
-    width: 1440,
-    height: 860,
+    ...(restored.x !== undefined && restored.y !== undefined ? { x: restored.x, y: restored.y } : {}),
+    width: restored.width,
+    height: restored.height,
     minWidth: 1024,
     minHeight: 640,
-    titleBarStyle: 'hiddenInset',
-    // Expose the space occupied by the macOS window buttons to CSS.
-    titleBarOverlay: process.platform === 'darwin',
-    trafficLightPosition: { x: 14, y: 13 },
+    backgroundColor: '#F5F6F7',
+    ...(isWin && existsSync(iconPath) ? { icon: iconPath } : {}),
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset' as const,
+          // Expose the space occupied by the macOS window buttons to CSS.
+          titleBarOverlay: true,
+          trafficLightPosition: { x: 14, y: 13 }
+        }
+      : isWin
+        ? {
+            titleBarStyle: 'hidden' as const,
+            autoHideMenuBar: true,
+            titleBarOverlay: {
+              color: '#F5F7FA',
+              symbolColor: '#1F2329',
+              height: 51
+            }
+          }
+        : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true
+    }
+  })
+
+  if (restored.isMaximized) {
+    win.maximize()
+  }
+
+  let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null
+  const persistWindowBounds = () => {
+    if (win.isDestroyed()) return
+    try {
+      const bounds = win.isMaximized() ? win.getNormalBounds() : win.getBounds()
+      cache.setSetting(
+        KEY_WINDOW_BOUNDS,
+        JSON.stringify({
+          x: bounds.x,
+          y: bounds.y,
+          width: bounds.width,
+          height: bounds.height,
+          isMaximized: win.isMaximized()
+        })
+      )
+    } catch {
+      // Ignore transient persistence errors during shutdown
+    }
+  }
+  const schedulePersistBounds = () => {
+    if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
+    saveBoundsTimer = setTimeout(persistWindowBounds, 300)
+    saveBoundsTimer.unref?.()
+  }
+  win.on('move', schedulePersistBounds)
+  win.on('resize', schedulePersistBounds)
+  win.on('maximize', schedulePersistBounds)
+  win.on('unmaximize', schedulePersistBounds)
+  win.on('close', (event) => {
+    if (saveBoundsTimer) {
+      clearTimeout(saveBoundsTimer)
+      saveBoundsTimer = null
+    }
+    persistWindowBounds()
+    if (shouldHideToTrayOnClose()) {
+      event.preventDefault()
+      win.hide()
     }
   })
 
@@ -238,12 +358,18 @@ const calcodeUserDataDir = join(app.getPath('appData'), 'calcode')
 const legacyUserDataDir = join(app.getPath('appData'), 'ai-session-gantt')
 app.setPath('userData', calcodeUserDataDir)
 app.setName('CalCode')
+if (process.platform === 'win32') {
+  app.setAppUserModelId('com.local.calcode')
+}
 // Recovery assumes the previous scheduler is gone. Lock before migration or any database access.
 const isPrimaryInstance = app.requestSingleInstanceLock()
 if (!isPrimaryInstance) app.quit()
 
 app.whenReady().then(async () => {
   if (!isPrimaryInstance) return
+  if (process.platform === 'win32') {
+    nativeTheme.themeSource = 'light'
+  }
   const systemLanguage = app.getPreferredSystemLanguages()[0] || app.getLocale()
   initializeLanguage('system', systemLanguage)
   if (!app.isPackaged) app.dock?.setIcon(join(app.getAppPath(), 'build/icon.png'))
@@ -287,12 +413,19 @@ app.whenReady().then(async () => {
   const settingsStore = new SettingsStore(cache, localSafeStorage)
   settingsStore.initializeOnboarding(newProfile)
   let mainWindow: BrowserWindow | null = null
+  let tray: Tray | null = null
   let quitting = false
   const notificationsEnabled = () => !quitting && settingsStore.replyNotificationsEnabled()
 
+  const shouldHideToTrayOnClose = () =>
+    process.platform === 'win32' &&
+    !quitting &&
+    Boolean(tray) &&
+    settingsStore.closeToTrayEnabled()
+
   function focusMainWindow() {
     if (!mainWindow || mainWindow.isDestroyed()) {
-      mainWindow = createMainWindow(watcher, notificationsEnabled)
+      mainWindow = createMainWindow(watcher, notificationsEnabled, cache, shouldHideToTrayOnClose)
       mainWindow.on('show', checkExternalChanges)
       mainWindow.on('focus', checkExternalChanges)
     }
@@ -893,6 +1026,14 @@ app.whenReady().then(async () => {
   })
   app.once('before-quit', () => {
     quitting = true
+    if (tray) {
+      try {
+        tray.destroy()
+      } catch {
+        // Ignore tray destroy errors
+      }
+      tray = null
+    }
     unregisterIpc()
     void remoteAccessService.stop()
     streams.stop()
@@ -921,12 +1062,57 @@ app.whenReady().then(async () => {
     }, 3_000)
     recoveryTimer.unref?.()
   }
-  const refreshMenu = () => installApplicationMenu(() => {
+  const openSettingsFromShell = () => {
     const win = focusMainWindow()
     const openSettings = () => send('onOpenSettings')
     if (win.webContents.isLoadingMainFrame()) win.webContents.once('did-finish-load', openSettings)
     else openSettings()
-  })
+  }
+
+  const refreshWindowsTray = () => {
+    if (process.platform !== 'win32' || quitting) return
+    if (!tray) {
+      const iconPath = resolveAppIconPath()
+      if (!existsSync(iconPath)) return
+      try {
+        const icon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 })
+        tray = new Tray(icon)
+        tray.setToolTip('CalCode')
+        tray.on('click', () => {
+          if (!quitting) focusMainWindow()
+        })
+      } catch {
+        return
+      }
+    }
+    const loginSettings = app.getLoginItemSettings()
+    tray.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: t('显示 CalCode'), click: () => focusMainWindow() },
+        { label: t('设置...'), click: openSettingsFromShell },
+        { type: 'separator' },
+        {
+          label: t('开机自动启动'),
+          type: 'checkbox',
+          checked: Boolean(loginSettings.openAtLogin),
+          click: (item) => {
+            try {
+              app.setLoginItemSettings({ openAtLogin: item.checked })
+            } catch {
+              // Ignore login item errors in unpackaged/restricted environments
+            }
+          }
+        },
+        { type: 'separator' },
+        { label: t('退出 {0}', 'CalCode'), click: () => app.quit() }
+      ])
+    )
+  }
+
+  const refreshMenu = () => {
+    installApplicationMenu(openSettingsFromShell)
+    refreshWindowsTray()
+  }
   refreshMenu()
   const unsubscribeMenu = subscribeLanguage(refreshMenu)
   app.once('before-quit', unsubscribeMenu)

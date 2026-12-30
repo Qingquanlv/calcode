@@ -681,5 +681,14 @@ export default {
   '确认执行此敏感操作？': 'Confirm this sensitive action?',
   '确认收口该标签目标并清理干净 Worktree？': 'Close this tag goal and remove clean worktrees?',
   '确认执行本次单次授权？': 'Approve this single-run execution?',
-  '记忆治理': 'Memory review'
+  '记忆治理': 'Memory review',
+  '当前系统不支持同步 macOS 日历，日程仅保存在本地': 'macOS Calendar sync is unavailable on this platform. Events are saved locally.',
+  '显示 CalCode': 'Show CalCode',
+  '开机自动启动': 'Launch at Login',
+  '回答结束时发送系统通知': 'Send system notifications when replies finish',
+  '本地日历与排期': 'Local calendar and scheduling',
+  '当前平台默认使用 CalCode 本地 SQLite 日历存储，所有日程排期、定时触发和智能体任务均可独立运行，无需依赖外部日历服务。':
+    'CalCode stores schedules locally in SQLite on this platform. All planning, timed triggers, and agent tasks run independently without external calendar services.',
+  'Apple EventKit 双向同步仅适用于 macOS。Windows 端 Outlook / ICS 日历同步已列入后续演进计划。':
+    'Two-way Apple EventKit sync is macOS-only. Outlook and ICS calendar sync for Windows is planned for a future release.'
 } as const

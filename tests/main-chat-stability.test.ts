@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { writeFakeNodeCli } from './helpers/fake-cli'
 import type { TaskChatProgressEvent } from '../src/shared/types'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { MemoryStore } from '../src/main/services/memory-store'
@@ -299,17 +300,19 @@ describe('Main Chat stream, CLI interruption, and restart recovery', () => {
   })
 
   it('rejects non-AGY CLI runs that emit partial progress before failing or exiting non-zero', async () => {
-    const fakeCodex = join(tempDir, 'fake-codex')
-    writeFileSync(
-      fakeCodex,
+    const fakeCodex = writeFakeNodeCli(
+      tempDir,
+      'fake-codex',
       [
-        '#!/bin/sh',
-        'cat >/dev/null',
-        'echo \'{"type":"item.completed","item":{"type":"agent_message","text":"正在分析第一步…"}}\'',
-        'echo \'{"type":"turn.failed","error":{"message":"rate limit"}}\'',
-        'exit 1'
-      ].join('\n'),
-      { mode: 0o700 }
+        'process.stdin.resume();',
+        'process.stdin.on("end", () => {',
+        '  const out = [',
+        '    JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "正在分析第一步…" } }),',
+        '    JSON.stringify({ type: "turn.failed", error: { message: "rate limit" } })',
+        '  ].join("\\n") + "\\n";',
+        '  process.stdout.write(out, () => process.exit(1));',
+        '});'
+      ].join('\n')
     )
     settingsStore.saveSettings({ agentCommands: { codex: fakeCodex } })
 
@@ -335,16 +338,19 @@ describe('Main Chat stream, CLI interruption, and restart recovery', () => {
     expect(cache.listChatTranscriptEntries(sessionId)).toEqual([])
 
     // Clean exit with structured error event must also fail closed even when partial text was emitted
-    writeFileSync(
-      fakeCodex,
+    writeFakeNodeCli(
+      tempDir,
+      'fake-codex',
       [
-        '#!/bin/sh',
-        'cat >/dev/null',
-        'echo \'{"type":"item.completed","item":{"type":"agent_message","text":"半截输出"}}\'',
-        'echo \'{"type":"error","message":"stream aborted"}\'',
-        'exit 0'
-      ].join('\n'),
-      { mode: 0o700 }
+        'process.stdin.resume();',
+        'process.stdin.on("end", () => {',
+        '  const out = [',
+        '    JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: "半截输出" } }),',
+        '    JSON.stringify({ type: "error", message: "stream aborted" })',
+        '  ].join("\\n") + "\\n";',
+        '  process.stdout.write(out, () => process.exit(0));',
+        '});'
+      ].join('\n')
     )
     await expect(
       service.sendMessage({

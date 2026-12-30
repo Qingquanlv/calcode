@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import {
   closeSync,
   existsSync,
@@ -10,6 +10,9 @@ import {
   writeSync
 } from 'node:fs'
 import { join } from 'node:path'
+
+// Keep cli-runner-entry.ts free of relative TypeScript imports so Node can execute
+// it directly in tests without a bundler as well as via out/main/cli-runner.js.
 
 interface RunnerSpec {
   executable: string
@@ -37,22 +40,95 @@ interface RunnerMeta {
   lockToken: string
 }
 
-function writeMetaAtomic(metaPath: string, meta: RunnerMeta): void {
-  const tmpPath = `${metaPath}.${process.pid}.tmp`
-  writeFileSync(tmpPath, JSON.stringify(meta), { mode: 0o600 })
-  renameSync(tmpPath, metaPath)
+function escapeWindowsPercent(value: string): string {
+  return value.replace(/%/g, '%%cd:~,%')
 }
 
-function readJsonFile<T>(filePath: string): T | null {
-  try {
-    return JSON.parse(readFileSync(filePath, 'utf8')) as T
-  } catch {
-    return null
+function escapeWindowsBatchArg(arg: string): string {
+  const singleLine = arg.replace(/\r\n|\r|\n/g, ' ')
+  let quoted = '"'
+  let backslashes = 0
+  for (const ch of singleLine) {
+    if (ch === '\\') {
+      backslashes += 1
+      continue
+    }
+    if (ch === '"') {
+      quoted += '\\'.repeat(backslashes * 2) + '""'
+    } else {
+      quoted += '\\'.repeat(backslashes) + ch
+    }
+    backslashes = 0
   }
+  quoted += '\\'.repeat(backslashes * 2) + '"'
+  return escapeWindowsPercent(quoted)
+}
+
+function buildSpawnInvocation(
+  executablePath: string,
+  args: string[]
+): { command: string; args: string[]; windowsVerbatimArguments: boolean } {
+  if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(executablePath.trim())) {
+    const comspec = process.env.COMSPEC || 'cmd.exe'
+    const safeExe = `"${escapeWindowsPercent(executablePath.replace(/[\r\n"]/g, ''))}"`
+    const escapedArgs = args.map(escapeWindowsBatchArg).join(' ')
+    const cmdLine = escapedArgs ? `"${safeExe} ${escapedArgs}"` : `"${safeExe}"`
+    return {
+      command: comspec,
+      args: ['/d', '/e:on', '/v:off', '/s', '/c', cmdLine],
+      windowsVerbatimArguments: true
+    }
+  }
+  if (process.platform === 'win32' && /\.ps1$/i.test(executablePath.trim())) {
+    return {
+      command: 'powershell.exe',
+      args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', executablePath, ...args],
+      windowsVerbatimArguments: false
+    }
+  }
+  return { command: executablePath, args, windowsVerbatimArguments: false }
+}
+
+function mergeProcessEnv(extraEnv?: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  if (!extraEnv) return process.env
+  const env: NodeJS.ProcessEnv = {}
+  const hasExplicitPath =
+    process.platform === 'win32' &&
+    Object.keys(extraEnv).some((key) => key.toLowerCase() === 'path' && extraEnv[key] !== undefined)
+  for (const [key, val] of Object.entries(process.env)) {
+    if (hasExplicitPath && key.toLowerCase() === 'path') continue
+    if (val !== undefined) env[key] = val
+  }
+  for (const [key, val] of Object.entries(extraEnv)) {
+    if (val === undefined) continue
+    if (process.platform === 'win32' && key.toLowerCase() === 'path') {
+      env.PATH = val
+      continue
+    }
+    env[key] = val
+  }
+  return env
 }
 
 function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (process.platform !== 'win32' && child.pid && child.pid > 0) {
+  if (process.platform === 'win32') {
+    if (child.pid && child.pid > 0) {
+      try {
+        execFile('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {
+          // Best-effort process tree termination on Windows
+        })
+      } catch {
+        // Fall back to direct kill below
+      }
+    }
+    try {
+      child.kill()
+    } catch {
+      // Ignore kill error
+    }
+    return
+  }
+  if (child.pid && child.pid > 0) {
     try {
       process.kill(-child.pid, signal)
       return
@@ -67,6 +143,41 @@ function signalProcessGroup(child: ChildProcess, signal: NodeJS.Signals): void {
   }
 }
 
+function writeMetaAtomic(metaPath: string, meta: RunnerMeta): void {
+  const payload = JSON.stringify(meta)
+  const tmpPath = `${metaPath}.${process.pid}.tmp`
+  writeFileSync(tmpPath, payload, { mode: 0o600 })
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      renameSync(tmpPath, metaPath)
+      return
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code
+      if (process.platform === 'win32' && (code === 'EPERM' || code === 'EBUSY' || code === 'EACCES')) {
+        if (attempt === 2) {
+          writeFileSync(metaPath, payload, { mode: 0o600 })
+          try {
+            unlinkSync(tmpPath)
+          } catch {
+            // Ignore cleanup failure
+          }
+          return
+        }
+        continue
+      }
+      throw err
+    }
+  }
+}
+
+function readJsonFile<T>(filePath: string): T | null {
+  try {
+    return JSON.parse(readFileSync(filePath, 'utf8')) as T
+  } catch {
+    return null
+  }
+}
+
 function main(): void {
   const runDir = process.argv[2]
   if (!runDir || !existsSync(runDir)) {
@@ -76,6 +187,7 @@ function main(): void {
   const specPath = join(runDir, 'spec.json')
   const metaPath = join(runDir, 'meta.json')
   const lockPath = join(runDir, 'runner.lock')
+  const stopFlagPath = join(runDir, 'stop.flag')
   const stdoutPath = join(runDir, 'stdout.log')
   const stderrPath = join(runDir, 'stderr.log')
 
@@ -110,7 +222,9 @@ function main(): void {
   const stderrFd = openSync(stderrPath, 'a', 0o600)
 
   let finalized = false
+  let stopRequested = false
   let forceKillTimer: NodeJS.Timeout | null = null
+  let stopPollTimer: NodeJS.Timeout | null = null
   let child: ChildProcess | null = null
 
   const cleanupLock = () => {
@@ -118,6 +232,11 @@ function main(): void {
       if (existsSync(lockPath)) unlinkSync(lockPath)
     } catch {
       // Ignore lock cleanup error
+    }
+    try {
+      if (existsSync(stopFlagPath)) unlinkSync(stopFlagPath)
+    } catch {
+      // Ignore stop flag cleanup error
     }
   }
 
@@ -131,6 +250,10 @@ function main(): void {
     if (forceKillTimer) {
       clearTimeout(forceKillTimer)
       forceKillTimer = null
+    }
+    if (stopPollTimer) {
+      clearInterval(stopPollTimer)
+      stopPollTimer = null
     }
     try {
       closeSync(stdoutFd)
@@ -156,6 +279,8 @@ function main(): void {
   }
 
   const forwardStop = (sig: NodeJS.Signals) => {
+    if (stopRequested) return
+    stopRequested = true
     if (!child || finalized) {
       finalize({ exitCode: null, signal: sig })
       return
@@ -174,11 +299,22 @@ function main(): void {
   process.on('SIGTERM', () => forwardStop('SIGTERM'))
   process.on('SIGINT', () => forwardStop('SIGINT'))
 
+  // On Windows, SIGTERM cannot be delivered gracefully cross-process; poll stop.flag written by DetachedCliRunner.stopRun.
+  stopPollTimer = setInterval(() => {
+    if (!finalized && existsSync(stopFlagPath)) {
+      forwardStop('SIGTERM')
+    }
+  }, 100)
+  stopPollTimer.unref?.()
+
   try {
-    child = spawn(spec.executable, spec.args, {
+    const invocation = buildSpawnInvocation(spec.executable, spec.args)
+    child = spawn(invocation.command, invocation.args, {
       cwd: spec.cwd,
       detached: process.platform !== 'win32',
-      env: spec.env ? { ...process.env, ...spec.env } : process.env,
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      env: mergeProcessEnv(spec.env),
       stdio: ['pipe', 'pipe', 'pipe']
     })
   } catch (err) {
@@ -237,7 +373,7 @@ function main(): void {
   child.on('close', (code, signal) => {
     finalize({
       exitCode: code,
-      signal
+      signal: signal ?? (stopRequested ? 'SIGTERM' : null)
     })
   })
 }

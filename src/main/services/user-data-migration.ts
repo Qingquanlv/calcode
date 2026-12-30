@@ -31,7 +31,7 @@ export async function migrateLegacyUserData(legacy: string, current: string): Pr
   mkdirSync(current, { recursive: true, mode: 0o700 })
   const profile = lstatSync(current)
   if (!profile.isDirectory()) throw new Error('Invalid CalCode profile directory')
-  if (profile.mode & 0o077) chmodSync(current, 0o700)
+  if (process.platform !== 'win32' && (profile.mode & 0o077)) chmodSync(current, 0o700)
   const source = join(legacy, DB)
   const target = join(current, DB)
   if (lstatSync(target, { throwIfNoEntry: false }) || !lstatSync(source, { throwIfNoEntry: false })) return
@@ -46,7 +46,7 @@ export async function migrateLegacyUserData(legacy: string, current: string): Pr
     } finally {
       db.close()
     }
-    chmodSync(snapshot, 0o600)
+    if (process.platform !== 'win32') chmodSync(snapshot, 0o600)
     if (lstatSync(target, { throwIfNoEntry: false })) return
     if (SIDECARS.some(file => lstatSync(join(current, file), { throwIfNoEntry: false }))) {
       throw new MigrationConflict(t('目标目录存在独立的数据库日志，请先备份并检查。'))
@@ -72,7 +72,17 @@ export async function migrateLegacyUserData(legacy: string, current: string): Pr
     }
     mergeMissing(files, current)
     // A hard link publishes the complete file atomically and fails if another DB appeared.
-    linkSync(snapshot, target)
+    try {
+      linkSync(snapshot, target)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code
+      if (process.platform === 'win32' && (code === 'EXDEV' || code === 'EPERM' || code === 'EACCES')) {
+        if (lstatSync(target, { throwIfNoEntry: false })) throw err
+        renameSync(snapshot, target)
+      } else {
+        throw err
+      }
+    }
   } finally {
     try {
       rmSync(stage, { recursive: true, force: true })

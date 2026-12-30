@@ -8,7 +8,7 @@ import type {
   GithubTriggerBinding
 } from '../../shared/types'
 import { repositoryKey } from '../../shared/github'
-import { EXTENDED_PATH, resolveExecutable } from './cli-runtime'
+import { buildCliEnv, buildSpawnInvocation, resolveExecutable } from './cli-runtime'
 import { redactSecrets } from './secret-redaction'
 
 const execFileAsync = promisify(execFileCb)
@@ -49,14 +49,13 @@ export interface PollBindingResult {
 }
 
 async function defaultGhExec(file: string, args: string[]): Promise<{ stdout: string; stderr: string }> {
-  const { stdout, stderr } = await execFileAsync(file, args, {
+  const invocation = buildSpawnInvocation(file, args)
+  const { stdout, stderr } = await execFileAsync(invocation.command, invocation.args, {
     timeout: CMD_TIMEOUT_MS,
     maxBuffer: MAX_BUFFER,
-    env: {
-      ...process.env,
-      PATH: EXTENDED_PATH,
-      GH_PROMPT_DISABLED: '1'
-    }
+    windowsHide: true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+    env: buildCliEnv({ GH_PROMPT_DISABLED: '1' })
   })
   return {
     stdout: typeof stdout === 'string' ? stdout : String(stdout ?? ''),
@@ -246,7 +245,10 @@ export async function checkGithubCliStatus(
       account: null,
       ghPath: null,
       scopes: [],
-      error: t('未检测到本机 gh CLI，请先执行 brew install gh && gh auth login')
+      error:
+        process.platform === 'win32'
+          ? t('未检测到本机 gh CLI，请先执行 winget install GitHub.cli && gh auth login')
+          : t('未检测到本机 gh CLI，请先执行 brew install gh && gh auth login')
     }
   }
 

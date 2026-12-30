@@ -1,3 +1,5 @@
+import { isWindowsAbsolutePath } from './platform'
+
 // Key order is also the display order for automatic matches on the board.
 export const TOOL_LABELS = {
   codex: 'Codex',
@@ -96,8 +98,23 @@ export function agentDefaults<T>(value: T): Record<ToolType, T> {
   return Object.fromEntries(TOOL_ORDER.map(tool => [tool, value])) as Record<ToolType, T>
 }
 
-// Accept a binary name or a path. Absolute and home paths can contain spaces.
+// Accept a binary name or a path. Absolute, UNC, quoted, and home paths can contain spaces.
 export function executableName(command: string): string {
-  const value = command.trim()
-  return value.startsWith('/') || value.startsWith('~/') ? value : value.split(/\s+/)[0]
+  const trimmed = command.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('"')) {
+    const closingIdx = trimmed.indexOf('"', 1)
+    if (closingIdx > 1) {
+      return trimmed.slice(1, closingIdx).trim()
+    }
+  }
+  if (
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('~/') ||
+    trimmed.startsWith('~\\') ||
+    isWindowsAbsolutePath(trimmed)
+  ) {
+    return trimmed
+  }
+  return trimmed.split(/\s+/)[0]
 }

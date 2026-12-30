@@ -7,14 +7,26 @@ import { t } from '../../shared/i18n'
 import type { AgentLogin, ConnectionResult, LocalAgent } from '../../shared/onboarding'
 import type { ToolType } from '../../shared/types'
 import { callCliChatCompletion } from './cli-chat-transport'
-import { clearDesktopAppCache, EXTENDED_PATH, isDesktopAppInstalled, resolveExecutable } from './cli-runtime'
+import {
+  buildCliEnv,
+  buildSpawnInvocation,
+  clearDesktopAppCache,
+  isDesktopAppInstalled,
+  resolveExecutable
+} from './cli-runtime'
 import type { SettingsStore } from './settings-store'
 
 function loginStatus(file: string, args: string[]): Promise<{ code: number | null; output: string }> {
   return new Promise(resolve => {
-    const child = execFile(file, args, {
-      timeout: 3500, killSignal: 'SIGKILL', maxBuffer: 16_384, cwd: homedir(),
-      env: { ...process.env, PATH: EXTENDED_PATH, NO_COLOR: '1' }
+    const invocation = buildSpawnInvocation(file, args)
+    const child = execFile(invocation.command, invocation.args, {
+      timeout: 3500,
+      killSignal: 'SIGKILL',
+      maxBuffer: 16_384,
+      cwd: homedir(),
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      env: buildCliEnv({ NO_COLOR: '1' })
     }, (err, stdout, stderr) => {
       // Keep the raw response (which can include account details) inside the probe.
       resolve({ code: err ? typeof err.code === 'number' ? err.code : null : 0, output: stdout || stderr })

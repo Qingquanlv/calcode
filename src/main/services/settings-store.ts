@@ -40,6 +40,7 @@ const KEY_INCLUDED_CALENDARS = 'settings_included_calendars'
 const KEY_DEFAULT_WRITE_CALENDAR = 'settings_default_write_calendar'
 const KEY_API_KEY_ENCRYPTED = 'api_key_encrypted'
 const KEY_NOTIFY_ON_REPLY = 'settings_notify_on_reply'
+const KEY_CLOSE_TO_TRAY = 'settings_close_to_tray'
 const KEY_DAILY_DISPATCH_BUDGET_USD = 'settings_daily_dispatch_budget_usd'
 const DAILY_DISPATCH_BUDGET_BOUNDS = { min: 1, max: 100_000 }
 const KEY_ENABLED_AGENTS = 'settings_enabled_agents'
@@ -199,18 +200,24 @@ export function createLocalKeySafeStorage(keyFilePath: string): SafeStorageAdapt
 
   const getOrCreateKey = (): Buffer => {
     if (cachedKey) return cachedKey
-    if (!lstatSync(keyFilePath, { throwIfNoEntry: false })) {
+    const existing = lstatSync(keyFilePath, { throwIfNoEntry: false })
+    if (!existing) {
       mkdirSync(dirname(keyFilePath), { recursive: true, mode: 0o700 })
       const key = randomBytes(32)
       writeFileSync(keyFilePath, key.toString('hex'), { mode: 0o600, flag: 'wx' })
       cachedKey = key
       return key
     }
-    const fd = openSync(keyFilePath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    if (existing.isSymbolicLink()) throw new Error('Invalid local key file')
+    const openFlags =
+      process.platform === 'win32'
+        ? constants.O_RDONLY
+        : constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    const fd = openSync(keyFilePath, openFlags)
     try {
       const stat = fstatSync(fd)
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > 128) throw new Error('Invalid local key file')
-      if (stat.mode & 0o077) fchmodSync(fd, 0o600)
+      if (process.platform !== 'win32' && (stat.mode & 0o077)) fchmodSync(fd, 0o600)
       const raw = readFileSync(fd)
       if (raw.length === 32) cachedKey = raw
       else {
@@ -680,6 +687,10 @@ export class SettingsStore {
     return this.cache.getSetting(KEY_NOTIFY_ON_REPLY) !== 'false'
   }
 
+  closeToTrayEnabled(): boolean {
+    return this.cache.getSetting(KEY_CLOSE_TO_TRAY) !== 'false'
+  }
+
   getAgentSettings() {
     const enabledAgents = agentDefaults(true)
     const saved = readAgentRecord(this.cache.getSetting(KEY_ENABLED_AGENTS))
@@ -755,6 +766,7 @@ export class SettingsStore {
       includedCalendars,
       defaultWriteCalendar: this.getDefaultWriteCalendar(),
       notifyOnReplyComplete: this.replyNotificationsEnabled(),
+      closeToTrayOnClose: this.closeToTrayEnabled(),
       dailyDispatchBudgetUsd: this.getDailyDispatchBudgetUsd(),
       ...agentSettings,
       llmProviders,
@@ -821,6 +833,10 @@ export class SettingsStore {
 
     if (patch.notifyOnReplyComplete !== undefined) {
       this.cache.setSetting(KEY_NOTIFY_ON_REPLY, patch.notifyOnReplyComplete ? 'true' : 'false')
+    }
+
+    if (patch.closeToTrayOnClose !== undefined) {
+      this.cache.setSetting(KEY_CLOSE_TO_TRAY, patch.closeToTrayOnClose ? 'true' : 'false')
     }
 
     if (patch.dailyDispatchBudgetUsd !== undefined) {

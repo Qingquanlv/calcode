@@ -1,5 +1,6 @@
 import { moveMenuFocus } from '../utils/menu-keyboard'
 import { getLanguagePreference, setLanguagePreference, t, type LanguagePreference } from '../../../shared/i18n'
+import { isMacPlatform } from '../../../shared/platform'
 import { agentDefaults, TOOL_ORDER } from '../../../shared/agents'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -107,6 +108,7 @@ export function SettingsModal({
   const [modelFilter, setModelFilter] = useState('')
   const [defaultWriteCalendar, setDefaultWriteCalendar] = useState('')
   const [notifyOnReplyComplete, setNotifyOnReplyComplete] = useState(true)
+  const [closeToTrayOnClose, setCloseToTrayOnClose] = useState(true)
   const [dailyBudgetLimited, setDailyBudgetLimited] = useState(true)
   const [dailyBudgetInput, setDailyBudgetInput] = useState('15')
 
@@ -174,7 +176,8 @@ export function SettingsModal({
   const dirty = Boolean(initial && (calendarsChanged || agentsChanged || modelChanged || agentModesChanged ||
     dailyBudgetChanged ||
     customPrompt !== initial.customPrompt || defaultWriteCalendar !== (initial.defaultWriteCalendar ?? '') ||
-    notifyOnReplyComplete !== (initial.notifyOnReplyComplete ?? true)))
+    notifyOnReplyComplete !== (initial.notifyOnReplyComplete ?? true) ||
+    closeToTrayOnClose !== (initial.closeToTrayOnClose ?? true)))
 
   const editorStart = useRef<ProviderEditorState | null>(null)
   const editorDirty = editor && editorStart.current && (
@@ -254,6 +257,7 @@ export function SettingsModal({
         setInitial(settings)
         setDefaultWriteCalendar(settings.defaultWriteCalendar ?? '')
         setNotifyOnReplyComplete(settings.notifyOnReplyComplete ?? true)
+        setCloseToTrayOnClose(settings.closeToTrayOnClose ?? true)
         const savedBudget = settings.dailyDispatchBudgetUsd === undefined ? 15 : settings.dailyDispatchBudgetUsd
         setDailyBudgetLimited(savedBudget !== null)
         setDailyBudgetInput(String(savedBudget ?? 15))
@@ -538,6 +542,7 @@ export function SettingsModal({
         includedCalendars,
         defaultWriteCalendar,
         notifyOnReplyComplete,
+        closeToTrayOnClose,
         ...(dailyBudgetChanged ? { dailyDispatchBudgetUsd: normalizedDailyBudget } : {}),
         ...(agentsChanged ? { enabledAgents, agentCommands } : {}),
         agentModes,
@@ -734,6 +739,8 @@ export function SettingsModal({
                 section={activeSection}
                 notifyOnReplyComplete={notifyOnReplyComplete}
                 onChangeNotifyOnReplyComplete={setNotifyOnReplyComplete}
+                closeToTrayOnClose={closeToTrayOnClose}
+                onChangeCloseToTrayOnClose={setCloseToTrayOnClose}
                 dailyBudgetLimited={dailyBudgetLimited}
                 dailyBudgetInput={dailyBudgetInput}
                 onChangeDailyBudgetLimited={setDailyBudgetLimited}
@@ -763,7 +770,7 @@ export function SettingsModal({
           </button>
           <button
             type="submit"
-            title={t('保存 (⌘S)')}
+            title={isMacPlatform() ? t('保存 (⌘S)') : t('保存 (Ctrl+S)')}
             disabled={!initial || loading || saving || (editingProvider && needsNewKey)}
             className="h-[32px] px-4 text-xs font-medium text-white bg-[#245BDB] hover:bg-[#3370FF] disabled:opacity-60 rounded-md transition-colors cursor-pointer"
           >

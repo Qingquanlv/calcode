@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import {
   chmodSync,
@@ -15,8 +15,10 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { t } from '../../shared/i18n'
+import { normalizePathForCompare } from '../../shared/platform'
 import type { AgentEffortLevel } from '../../shared/types'
 import { resolveAgyModelAndEffort, resolveGitWorktreeMainRepo } from '../providers/agent-registry'
+import { findDesktopAppExecutable } from './cli-runtime'
 
 export interface AntigravitySidecarSpec {
   sidecarId: string
@@ -47,6 +49,7 @@ export interface ResolveAntigravitySidecarOptions {
   sidecarsBaseDir?: string
   bridgeSocketDir?: string
   nodeExecPath?: string
+  platform?: NodeJS.Platform
 }
 
 const DEFAULT_SCOPED_ACCESS_GRANTS = [
@@ -83,19 +86,20 @@ function isWithinDir(parentDir: string, childDir: string): boolean {
 }
 
 function writeIfChanged(filePath: string, content: string, mode?: number): boolean {
+  const applyMode = mode !== undefined && process.platform !== 'win32'
   if (existsSync(filePath)) {
     try {
       const existing = readFileSync(filePath, 'utf8')
       if (existing === content) {
-        if (mode !== undefined) chmodSync(filePath, mode)
+        if (applyMode) chmodSync(filePath, mode)
         return false
       }
     } catch {
       // Fall through to rewrite
     }
   }
-  writeFileSync(filePath, content, mode !== undefined ? { encoding: 'utf8', mode } : 'utf8')
-  if (mode !== undefined) {
+  writeFileSync(filePath, content, applyMode ? { encoding: 'utf8', mode } : 'utf8')
+  if (applyMode) {
     try {
       chmodSync(filePath, mode)
     } catch {
@@ -103,6 +107,21 @@ function writeIfChanged(filePath: string, content: string, mode?: number): boole
     }
   }
   return true
+}
+
+function escapeCmdSetValue(raw: string): string {
+  return raw.replace(/[\r\n"]/g, '')
+}
+
+function buildBridgeRunnerCmdScript(params: {
+  sidecarId: string
+  socketPath: string
+  nodeExecPath: string
+}): string {
+  const safeSocket = escapeCmdSetValue(params.socketPath)
+  const safeSidecar = escapeCmdSetValue(params.sidecarId)
+  const safeExec = escapeCmdSetValue(params.nodeExecPath)
+  return `@echo off\r\nsetlocal\r\nset "CALCODE_BRIDGE_SOCKET=${safeSocket}"\r\nset "CALCODE_SIDECAR_ID=${safeSidecar}"\r\nset "PREFERRED_NODE=${safeExec}"\r\nif exist "%PREFERRED_NODE%" (\r\n  set "ELECTRON_RUN_AS_NODE=1"\r\n  "%PREFERRED_NODE%" "%~dp0bridge.mjs"\r\n  exit /b %ERRORLEVEL%\r\n)\r\nnode "%~dp0bridge.mjs"\r\n`
 }
 
 function shellSingleQuote(raw: string): string {
@@ -134,7 +153,7 @@ const BRIDGE_MJS_SOURCE = `import { execFile } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
-import { dirname } from 'node:path'
+import { dirname, join } from 'node:path'
 
 const socketPath = process.env.CALCODE_BRIDGE_SOCKET
 const sidecarId = process.env.CALCODE_SIDECAR_ID || 'calcode-default'
@@ -143,28 +162,119 @@ if (!socketPath) {
   process.exit(1)
 }
 
-mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 })
-try {
-  if (existsSync(socketPath)) rmSync(socketPath, { force: true })
-} catch {
-  // Ignore stale socket cleanup failure
+const isNamedPipe = socketPath.startsWith('\\\\\\\\.\\\\pipe\\\\')
+if (!isNamedPipe) {
+  mkdirSync(dirname(socketPath), { recursive: true, mode: 0o700 })
+  try {
+    if (existsSync(socketPath)) rmSync(socketPath, { force: true })
+  } catch {
+    // Ignore stale socket cleanup failure
+  }
+}
+
+function resolveAgentApiCommand() {
+  if (process.platform !== 'win32') return 'agentapi'
+  let pathValue = ''
+  if (typeof process.env.PATH === 'string') {
+    pathValue = process.env.PATH
+  } else if (typeof process.env.Path === 'string') {
+    pathValue = process.env.Path
+  } else {
+    for (const [key, val] of Object.entries(process.env)) {
+      if (key.toLowerCase() === 'path' && typeof val === 'string') {
+        pathValue = val
+        break
+      }
+    }
+  }
+  const preferred = ['.exe', '.cmd', '.bat', '.com']
+  const rawExts = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
+    .split(';')
+    .map((ext) => ext.trim().toLowerCase())
+    .filter((ext) => ext.startsWith('.') && ext.length > 1)
+  const exts = []
+  const pushUnique = (ext) => {
+    if (!exts.includes(ext)) exts.push(ext)
+  }
+  for (const ext of preferred) {
+    if (rawExts.includes(ext)) pushUnique(ext)
+  }
+  for (const ext of rawExts) pushUnique(ext)
+  for (const ext of preferred) pushUnique(ext)
+  for (const rawDir of pathValue.split(';')) {
+    const dir = rawDir.trim()
+    if (!dir) continue
+    for (const ext of exts) {
+      const candidate = join(dir, 'agentapi' + ext)
+      try {
+        if (statSync(candidate).isFile()) return candidate
+      } catch {
+        // Continue scanning PATH
+      }
+    }
+  }
+  return 'agentapi'
+}
+
+function escapeWindowsPercent(value) {
+  return String(value).replace(/%/g, '%%cd:~,%')
+}
+
+function escapeWindowsBatchArg(arg) {
+  const singleLine = String(arg).replace(/\\r\\n|\\r|\\n/g, ' ')
+  let quoted = '"'
+  let backslashes = 0
+  for (const ch of singleLine) {
+    if (ch === '\\\\') {
+      backslashes += 1
+      continue
+    }
+    if (ch === '"') {
+      quoted += '\\\\'.repeat(backslashes * 2) + '""'
+    } else {
+      quoted += '\\\\'.repeat(backslashes) + ch
+    }
+    backslashes = 0
+  }
+  quoted += '\\\\'.repeat(backslashes * 2) + '"'
+  return escapeWindowsPercent(quoted)
 }
 
 function runAgentApi(args, timeoutMs = 25_000) {
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      'agentapi',
-      args,
-      { timeout: timeoutMs, maxBuffer: 2 * 1024 * 1024, env: process.env },
-      (err, stdout, stderr) => {
-        if (err) {
-          const detail = (stderr || stdout || err.message || 'agentapi failed').toString().trim()
-          reject(new Error(detail))
-          return
-        }
-        resolve((stdout || '').toString())
+  const resolved = resolveAgentApiCommand()
+  const isWinBatch = process.platform === 'win32' && /\\.(?:cmd|bat)$/i.test(resolved)
+  const file = isWinBatch ? (process.env.COMSPEC || 'cmd.exe') : resolved
+  const finalArgs = isWinBatch
+    ? (() => {
+        const safeExe = '"' + escapeWindowsPercent(resolved.replace(/[\\r\\n"]/g, '')) + '"'
+        const escapedArgs = args.map(escapeWindowsBatchArg).join(' ')
+        const cmdLine = escapedArgs ? '"' + safeExe + ' ' + escapedArgs + '"' : '"' + safeExe + '"'
+        return ['/d', '/e:on', '/v:off', '/s', '/c', cmdLine]
+      })()
+    : args
+  const options = isWinBatch
+    ? {
+        timeout: timeoutMs,
+        maxBuffer: 2 * 1024 * 1024,
+        windowsVerbatimArguments: true,
+        windowsHide: true,
+        env: process.env
       }
-    )
+    : {
+        timeout: timeoutMs,
+        maxBuffer: 2 * 1024 * 1024,
+        windowsHide: true,
+        env: process.env
+      }
+  return new Promise((resolve, reject) => {
+    const child = execFile(file, finalArgs, options, (err, stdout, stderr) => {
+      if (err) {
+        const detail = (stderr || stdout || err.message || 'agentapi failed').toString().trim()
+        reject(new Error(detail))
+        return
+      }
+      resolve((stdout || '').toString())
+    })
     child.stdin?.end()
   })
 }
@@ -335,15 +445,19 @@ const server = createServer((socket) => {
 })
 
 server.listen(socketPath, () => {
-  try {
-    chmodSync(socketPath, 0o600)
-  } catch {
-    // Ignore chmod error
+  if (!isNamedPipe && process.platform !== 'win32') {
+    try {
+      chmodSync(socketPath, 0o600)
+    } catch {
+      // Ignore chmod error
+    }
   }
-  try {
-    ownSocketIno = statSync(socketPath).ino
-  } catch {
-    ownSocketIno = null
+  if (!isNamedPipe) {
+    try {
+      ownSocketIno = statSync(socketPath).ino
+    } catch {
+      ownSocketIno = null
+    }
   }
 })
 
@@ -353,11 +467,13 @@ const cleanup = () => {
   try {
     server.close()
   } catch {}
-  try {
-    if (existsSync(socketPath) && (ownSocketIno === null || statSync(socketPath).ino === ownSocketIno)) {
-      rmSync(socketPath, { force: true })
-    }
-  } catch {}
+  if (!isNamedPipe) {
+    try {
+      if (existsSync(socketPath) && (ownSocketIno === null || statSync(socketPath).ino === ownSocketIno)) {
+        rmSync(socketPath, { force: true })
+      }
+    } catch {}
+  }
   if (inFlight <= 0) {
     process.exit(0)
     return
@@ -371,11 +487,20 @@ process.on('SIGINT', cleanup)
 
 const MAX_UNIX_SOCKET_BYTES = 96
 
+function isWindowsNamedPipePath(socketPath: string): boolean {
+  return socketPath.startsWith('\\\\.\\pipe\\')
+}
+
 function resolveBridgeSocketPath(params: {
   explicitDir?: string
   homeDir: string
   sockHash: string
+  platform?: NodeJS.Platform
 }): string {
+  const platform = params.platform ?? process.platform
+  if (platform === 'win32' && !params.explicitDir) {
+    return `\\\\.\\pipe\\calcode-ab-${params.sockHash}`
+  }
   const fileName = `cc-${params.sockHash}.sock`
   if (params.explicitDir) {
     return join(params.explicitDir, fileName)
@@ -399,10 +524,14 @@ export function resolveAntigravitySidecarSpec(
   const home = safeRealpath(rawHome)
   const sidecarsBaseDir = opts.sidecarsBaseDir ?? join(rawHome, '.gemini', 'config', 'sidecars')
 
+  const platform = opts.platform ?? process.platform
+  const normalizedHome = normalizePathForCompare(home, platform)
   const cleanCwd = opts.cwd?.trim() ? safeRealpath(opts.cwd.trim()) : null
   const mainRepoRaw = cleanCwd ? resolveGitWorktreeMainRepo(cleanCwd) : null
   const mainRepoDir = mainRepoRaw ? safeRealpath(mainRepoRaw) : cleanCwd
-  const hasDedicatedProject = Boolean(mainRepoDir && mainRepoDir !== home)
+  const hasDedicatedProject = Boolean(
+    mainRepoDir && normalizePathForCompare(mainRepoDir, platform) !== normalizedHome
+  )
 
   const sidecarId = hasDedicatedProject
     ? `calcode-${slugifyProjectDir(mainRepoDir!)}-${createHash('sha256')
@@ -418,7 +547,8 @@ export function resolveAntigravitySidecarSpec(
   const socketPath = resolveBridgeSocketPath({
     explicitDir: opts.bridgeSocketDir,
     homeDir: rawHome,
-    sockHash
+    sockHash,
+    platform
   })
 
   const calcodeWorktreesDir = safeRealpath(join(opts.homeDir ?? homedir(), '.calcode', 'worktrees'))
@@ -440,7 +570,9 @@ export function resolveAntigravitySidecarSpec(
         isWithinDir(calcodeWorktreesDir, cleanCwd) ||
         isWithinDir(calcodeSharedDir, cleanCwd))
   )
-  if (cleanCwd && cleanCwd !== home && !cwdAlreadyCovered) addDirUri(cleanCwd)
+  if (cleanCwd && normalizePathForCompare(cleanCwd, platform) !== normalizedHome && !cwdAlreadyCovered) {
+    addDirUri(cleanCwd)
+  }
   addDirUri(calcodeWorktreesDir)
   addDirUri(calcodeSharedDir)
   for (const extra of opts.extraWritableDirs ?? []) {
@@ -461,8 +593,8 @@ export function resolveAntigravitySidecarSpec(
     sidecarConfig: {
       display_name: displayName,
       description,
-      command: '/bin/sh',
-      args: ['run-bridge.sh'],
+      command: platform === 'win32' ? 'cmd.exe' : '/bin/sh',
+      args: platform === 'win32' ? ['/d', '/c', 'run-bridge.cmd'] : ['run-bridge.sh'],
       restart_policy: 'always',
       agent_permissions: {
         workspace_uris: workspaceUris,
@@ -479,21 +611,26 @@ export function ensureAntigravityClientSidecar(
   mkdirSync(join(homeRoot, '.calcode', 'worktrees'), { recursive: true })
   mkdirSync(join(homeRoot, '.calcode', 'shared'), { recursive: true })
 
+  const platform = opts.platform ?? process.platform
   const spec = resolveAntigravitySidecarSpec(opts)
   mkdirSync(spec.sidecarDir, { recursive: true })
-  const socketDir = dirname(spec.socketPath)
-  mkdirSync(socketDir, { recursive: true, mode: 0o700 })
-  try {
-    const st = lstatSync(socketDir)
-    if (st.isSymbolicLink()) {
-      throw new Error(`Refusing symlinked bridge socket directory: ${socketDir}`)
+  if (!isWindowsNamedPipePath(spec.socketPath)) {
+    const socketDir = dirname(spec.socketPath)
+    mkdirSync(socketDir, { recursive: true, mode: 0o700 })
+    try {
+      const st = lstatSync(socketDir)
+      if (st.isSymbolicLink()) {
+        throw new Error(`Refusing symlinked bridge socket directory: ${socketDir}`)
+      }
+      if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
+        throw new Error(`Refusing bridge socket directory owned by uid ${st.uid}: ${socketDir}`)
+      }
+      if (platform !== 'win32') {
+        chmodSync(socketDir, 0o700)
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Refusing ')) throw err
     }
-    if (typeof process.getuid === 'function' && st.uid !== process.getuid()) {
-      throw new Error(`Refusing bridge socket directory owned by uid ${st.uid}: ${socketDir}`)
-    }
-    chmodSync(socketDir, 0o700)
-  } catch (err) {
-    if (err instanceof Error && err.message.startsWith('Refusing ')) throw err
   }
 
   // Preserve previously authorized workspace_uris on updates so multi-worktree runs never shrink scope.
@@ -519,15 +656,25 @@ export function ensureAntigravityClientSidecar(
   }
 
   const updatedJson = writeIfChanged(sidecarJsonPath, `${JSON.stringify(spec.sidecarConfig, null, 2)}\n`)
-  const updatedScript = writeIfChanged(
-    join(spec.sidecarDir, 'run-bridge.sh'),
-    buildBridgeRunnerShellScript({
-      sidecarId: spec.sidecarId,
-      socketPath: spec.socketPath,
-      nodeExecPath: opts.nodeExecPath ?? process.execPath
-    }),
-    0o755
-  )
+  const updatedScript =
+    platform === 'win32'
+      ? writeIfChanged(
+          join(spec.sidecarDir, 'run-bridge.cmd'),
+          buildBridgeRunnerCmdScript({
+            sidecarId: spec.sidecarId,
+            socketPath: spec.socketPath,
+            nodeExecPath: opts.nodeExecPath ?? process.execPath
+          })
+        )
+      : writeIfChanged(
+          join(spec.sidecarDir, 'run-bridge.sh'),
+          buildBridgeRunnerShellScript({
+            sidecarId: spec.sidecarId,
+            socketPath: spec.socketPath,
+            nodeExecPath: opts.nodeExecPath ?? process.execPath
+          }),
+          0o755
+        )
   const updatedBridge = writeIfChanged(join(spec.sidecarDir, 'bridge.mjs'), BRIDGE_MJS_SOURCE)
   spec.filesUpdated = updatedJson || updatedScript || updatedBridge
   return spec
@@ -563,7 +710,7 @@ export function callAntigravitySidecarRpc<T = Record<string, unknown>>(
   timeoutMs = 25_000
 ): Promise<T> {
   return new Promise<T>((resolvePromise, rejectPromise) => {
-    if (!existsSync(socketPath)) {
+    if (!isWindowsNamedPipePath(socketPath) && !existsSync(socketPath)) {
       rejectPromise(new Error(`Bridge socket not found: ${socketPath}`))
       return
     }
@@ -685,6 +832,17 @@ export function buildAgyClientRunnerInvocation(
 }
 
 function defaultWakeAntigravityApp(background: boolean): Promise<void> {
+  if (process.platform === 'win32') {
+    const exe = findDesktopAppExecutable('antigravity', undefined, { platform: 'win32' })
+    if (!exe) return Promise.resolve()
+    try {
+      const child = spawn(exe, [], { detached: true, stdio: 'ignore', windowsHide: background })
+      child.unref()
+    } catch {
+      // Best-effort wake on Windows
+    }
+    return Promise.resolve()
+  }
   if (process.platform !== 'darwin') return Promise.resolve()
   const args = background ? ['-g', '-a', 'Antigravity'] : ['-a', 'Antigravity']
   return new Promise((resolvePromise) => {
@@ -907,10 +1065,10 @@ export async function runAntigravityClientSession(
       : resolvedAgy.model
     : ''
 
-  const normalizedHome = safeRealpath(homeRoot)
+  const normalizedHome = normalizePathForCompare(safeRealpath(homeRoot))
   const cleanCwd = opts.cwd?.trim() ? safeRealpath(opts.cwd.trim()) : null
   const effectivePrompt =
-    opts.purpose === 'launch' && cleanCwd && cleanCwd !== normalizedHome
+    opts.purpose === 'launch' && cleanCwd && normalizePathForCompare(cleanCwd) !== normalizedHome
       ? `${t('【当前任务工作目录】{0}（请直接在该目录内读取、修改文件和执行命令）', cleanCwd)}\n\n${opts.prompt}`
       : opts.prompt
 
