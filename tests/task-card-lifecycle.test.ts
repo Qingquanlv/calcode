@@ -1120,4 +1120,200 @@ describe('interactive task card -> Calendar & Gantt sync and right-panel integri
       host.querySelector('[data-attached-event-chip="ev-calcode"]')?.getAttribute('data-attachment-focused')
     ).toBeNull()
   }, 15_000)
+
+  it('supports single-card triage header click, auto-collapses triage on non-triage clicks, and auto-selects on expand', async () => {
+    const dayStart = new Date(2026, 11, 30, 0, 0, 0).getTime()
+    const eventOnly = makeEvent('ev-only-triage', '唯一待决策任务', dayStart + 12 * HOUR_MS)
+    const eventOther = makeEvent('ev-other-task', '普通未开始任务', dayStart + 14 * HOUR_MS)
+    const rowOnly = makeRow('row-only-triage', {
+      taskTitle: '唯一待决策任务',
+      projectName: 'demo-web',
+      status: 'answered',
+      plannedBlocks: [
+        { eventId: 'ev-only-triage', calendarName: 'Work', startAt: eventOnly.startAt, endAt: eventOnly.endAt }
+      ]
+    })
+    const rowOther = makeRow('row-other-task', {
+      taskTitle: '普通未开始任务',
+      projectName: 'calcode',
+      status: 'unlinked',
+      plannedBlocks: [
+        { eventId: 'ev-other-task', calendarName: 'Work', startAt: eventOther.startAt, endAt: eventOther.endAt }
+      ]
+    })
+
+    const onlyTriage = makeTriageItem('row-only-triage', 'ev-only-triage', {
+      taskTitle: '唯一待决策任务',
+      projectName: 'demo-web',
+      category: 'ready_review',
+      status: 'answered',
+      startAt: eventOnly.startAt
+    })
+
+    const mockApi: Partial<ElectronAPI> = {
+      getSettings: vi.fn(async () => ({
+        baseUrl: '',
+        model: '',
+        hasApiKey: false,
+        customPrompt: '',
+        includedCalendars: []
+      })),
+      getAgentLaunchOptions: vi.fn(async () => []),
+      getTaskChatHistory: vi.fn(async () => []),
+      getTaskChatMemoryStatus: vi.fn(async () => null as never),
+      getTaskChatStates: vi.fn(async () => ({})),
+      onTaskChatState: vi.fn(() => () => {}),
+      listTriageQueue: vi.fn(async () => [onlyTriage]),
+      onTriageUpdated: vi.fn(() => () => {}),
+      getWorkbench: vi.fn(async () => ({
+        tasks: [],
+        tags: [],
+        profiles: {},
+        events: []
+      })),
+      getBoard: vi.fn(async () => ({
+        rows: [rowOnly, rowOther],
+        warnings: [],
+        lastSyncedAt: Date.now()
+      })),
+      getCalendarCache: vi.fn(async () => ({
+        events: [eventOnly, eventOther],
+        calendars: [{ name: 'Work', type: 'local', color: '#245BDB', allowsModifications: true }],
+        pendingOps: [],
+        defaultCalendarName: 'Work',
+        defaultWriteCalendar: 'Work',
+        updatedAt: Date.now(),
+        completedManualEventIds: []
+      })),
+      listCalendarAutomations: vi.fn(async () => [
+        makeAutomation('ev-only-triage', { runState: 'ready', status: 'created' })
+      ]),
+      listTags: vi.fn(async () => []),
+      listProjects: vi.fn(async () => []),
+      getSessionDetail: vi.fn(async () => ({ state: null, summary: null })),
+      inspectSubtaskDelivery: vi.fn(async () => null),
+      getAutomationActionCount: vi.fn(async () => 0),
+      getQuotaSnapshot: vi.fn(async () => ({ checkedAt: Date.now(), items: [] })),
+      listGanttPlans: vi.fn(async () => [])
+    }
+
+    const storage = new Map<string, string>([['calcode.active-section', 'calendar']])
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => storage.delete(key)
+    })
+    vi.stubGlobal('api', mockApi)
+    vi.stubGlobal('ResizeObserver', class {
+      observe() {}
+      disconnect() {}
+    })
+
+    useCalendarStore.getState().navigateCalendar(dayStart + 9 * HOUR_MS, 'day', null)
+    useCalendarStore.getState().setCalendarPullDecision('skipped')
+    useCalendarStore.getState().setGanttAnchorDate(dayStart + 9 * HOUR_MS)
+    useChatStore.getState().setActiveTaskTabId('main', null)
+
+    const { App } = await vi.importActual<{ App: ComponentType }>('../src/renderer/src/App')
+    await act(async () => {
+      root.render(createElement(App))
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40))
+    })
+
+    const dock = () => host.querySelector('[data-triage-dock]')
+    expect(dock()?.getAttribute('data-triage-collapsed')).toBe('false')
+
+    // 1. Single decision card header is clickable and locates Calendar event
+    const singleHeaderBtn = host.querySelector(
+      `[data-triage-card-header="${onlyTriage.itemId}"]`
+    ) as HTMLButtonElement
+    expect(singleHeaderBtn).not.toBeNull()
+    await act(async () => {
+      singleHeaderBtn.click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(
+      host.querySelector('[data-calendar-event="ev-only-triage"]')?.getAttribute('data-calendar-located')
+    ).toBe('true')
+
+    // Attach ev-only-triage too via Calendar click (keeps triage expanded)
+    const onlyCalCard = host.querySelector('[data-calendar-event="ev-only-triage"]') as HTMLElement
+    await act(async () => {
+      onlyCalCard.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      window.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(dock()?.getAttribute('data-triage-collapsed')).toBe('false')
+    expect(
+      host.querySelector('[data-attached-event-chip="ev-only-triage"]')?.getAttribute('data-attachment-focused')
+    ).toBe('true')
+
+    // 2. Click a non-triage Calendar card -> triage dock collapses automatically
+    const otherCalCard = host.querySelector('[data-calendar-event="ev-other-task"]') as HTMLElement
+    await act(async () => {
+      otherCalCard.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 0 }))
+      window.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true, button: 0 }))
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(dock()?.getAttribute('data-triage-collapsed')).toBe('true')
+    expect(
+      host.querySelector('[data-attached-event-chip="ev-other-task"]')?.getAttribute('data-attachment-focused')
+    ).toBe('true')
+
+    // 3. Expand triage dock -> auto-selects active triage card in Calendar & @attached chips
+    const expandBtn = Array.from(dock()!.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('展开决策卡')
+    ) as HTMLButtonElement
+    expect(expandBtn).not.toBeNull()
+    await act(async () => {
+      expandBtn.click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(dock()?.getAttribute('data-triage-collapsed')).toBe('false')
+    expect(
+      host.querySelector('[data-calendar-event="ev-only-triage"]')?.getAttribute('data-calendar-located')
+    ).toBe('true')
+    expect(
+      host.querySelector('[data-attached-event-chip="ev-only-triage"]')?.getAttribute('data-attachment-focused')
+    ).toBe('true')
+    expect(
+      host.querySelector('[data-attached-event-chip="ev-other-task"]')?.getAttribute('data-attachment-focused')
+    ).toBeNull()
+
+    // 4. Click non-triage @attached chip -> collapses triage dock again; clicking triage chip re-expands it
+    const otherChipBtn = host.querySelector(
+      '[data-attached-event-chip="ev-other-task"] button[aria-pressed]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      otherChipBtn.click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(dock()?.getAttribute('data-triage-collapsed')).toBe('true')
+
+    const onlyChipBtn = host.querySelector(
+      '[data-attached-event-chip="ev-only-triage"] button[aria-pressed]'
+    ) as HTMLButtonElement
+    await act(async () => {
+      onlyChipBtn.click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(dock()?.getAttribute('data-triage-collapsed')).toBe('false')
+    expect(
+      host.querySelector('[data-calendar-event="ev-only-triage"]')?.getAttribute('data-calendar-located')
+    ).toBe('true')
+  }, 15_000)
 })

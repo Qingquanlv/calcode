@@ -607,6 +607,7 @@ export function App() {
 
   const syncTriageSelectionForTarget = useCallback(
     (target: { eventId?: string | null; rowId?: string | null }) => {
+      if (triageItemsRef.current.length === 0) return
       let rowId = target.rowId ?? null
       let eventId = target.eventId ?? null
       if (!rowId && eventId) {
@@ -619,13 +620,22 @@ export function App() {
           visibleRows.current.find((r) => r.rowId === rowId)?.plannedBlocks[0]?.eventId ?? null
       }
       const matched = findMatchingTriageItem(triageItemsRef.current, { eventId, rowId })
-      if (!matched) return
+      if (!matched) {
+        workbench.setTriageExpanded(false)
+        return
+      }
       if (workbench.triageTagId && matched.tagId !== workbench.triageTagId) {
         workbench.setTriageTagId(null)
       }
       workbench.setEntryId(resolveTriageEntryKey(matched))
+      workbench.setTriageExpanded(true)
     },
-    [workbench.setEntryId, workbench.setTriageTagId, workbench.triageTagId]
+    [
+      workbench.setEntryId,
+      workbench.setTriageExpanded,
+      workbench.setTriageTagId,
+      workbench.triageTagId
+    ]
   )
 
   const handleAttachRowToChat = useCallback(

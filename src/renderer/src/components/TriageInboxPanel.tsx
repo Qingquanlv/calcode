@@ -923,6 +923,17 @@ export function TriageInboxPanel({
     ? `#${activeItem.tagName}`
     : activeItem?.projectName || null
 
+  const handleToggleCollapsed = () => {
+    const nextCollapsed = !collapsed
+    setCollapsed(nextCollapsed)
+    if (!nextCollapsed) {
+      const target = activeItem ?? visibleItems[0] ?? allAvailableItems[0] ?? null
+      if (target) {
+        selectQueueItem(target)
+      }
+    }
+  }
+
   return (
     <div
       data-triage-dock=""
@@ -932,7 +943,7 @@ export function TriageInboxPanel({
       <div className="rounded-xl border border-[#DCE2EC] bg-white shadow-[0_2px_10px_rgba(15,23,42,0.05)] overflow-hidden">
         <TriageDockHeader
           collapsed={collapsed}
-          onToggleCollapsed={() => setCollapsed((v) => !v)}
+          onToggleCollapsed={handleToggleCollapsed}
           headerItem={headerItem}
           activeItem={activeItem}
           activeIndex={activeIndex}
@@ -1005,9 +1016,23 @@ export function TriageInboxPanel({
                 )}
 
                 {/* Clean Context Header: omit duplicated title & ETR when already highlighted in top queue strip */}
-                <div className="space-y-1">
+                <div
+                  className="space-y-1"
+                  onClick={(e) => {
+                    if (queueStripShown) return
+                    const target = e.target as HTMLElement | null
+                    if (target?.closest('button, a')) return
+                    selectQueueItem(activeItem)
+                  }}
+                >
                   {!queueStripShown && (
-                    <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      data-triage-card-header={activeItem.itemId}
+                      onClick={() => selectQueueItem(activeItem)}
+                      title={`${activeItem.taskTitle} · ${t('点击定位到左侧视图与待决策')}`}
+                      className="w-full flex items-center justify-between gap-2 -mx-1.5 px-1.5 py-1 rounded-lg hover:bg-[#EDF3FF] transition-colors cursor-pointer text-left group"
+                    >
                       <div className="flex items-center gap-1.5 min-w-0">
                         {activeCategoryMeta && (
                           <span
@@ -1017,7 +1042,7 @@ export function TriageInboxPanel({
                         )}
                         <span
                           data-triage-card-title=""
-                          className="text-[13px] font-semibold text-[#1F2329] leading-snug truncate"
+                          className="text-[13px] font-semibold text-[#1F2329] group-hover:text-[#245BDB] leading-snug truncate"
                         >
                           {activeItem.taskTitle}
                         </span>
@@ -1031,7 +1056,7 @@ export function TriageInboxPanel({
                           <span>{activeEtr}</span>
                         </span>
                       )}
-                    </div>
+                    </button>
                   )}
 
                   <div className="flex items-center justify-between gap-2 text-[11px] text-[#646A73]">
