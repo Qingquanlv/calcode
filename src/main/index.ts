@@ -717,7 +717,11 @@ app.whenReady().then(async () => {
 
   const calendarSessionScheduler = new CalendarSessionScheduler({
     cache,
-    getBudgetSpent: createDispatchBudgetReader(cache, (tool, id) => orchestrator.getSessionRuntimeState(tool, id)),
+    getBudgetSpent: createDispatchBudgetReader(
+      cache,
+      (tool, id) => orchestrator.getSessionRuntimeState(tool, id),
+      () => settingsStore.getDailyDispatchBudgetUsd()
+    ),
     detachedRunner,
     launchSession: input => agentLauncher.launchSession(input),
     attachRun: input => agentLauncher.attachRun(input),

@@ -16,7 +16,8 @@ export interface DispatchSpend {
 /** Use the dashboard's local token accounting. A session linked to several blocks counts only once. */
 export function createDispatchBudgetReader(
   cache: AppCacheDb,
-  getRuntime: (tool: ToolType, sessionId: string) => Promise<SessionRuntimeState | null>
+  getRuntime: (tool: ToolType, sessionId: string) => Promise<SessionRuntimeState | null>,
+  getDailyBudgetUsd?: () => number | null
 ) {
   async function measure(now: number) {
     const start = new Date(now).setHours(0, 0, 0, 0)
@@ -56,9 +57,11 @@ export function createDispatchBudgetReader(
   return async (tagId: string | null, now: number): Promise<DispatchSpend> => {
     if (sample?.at !== now) sample = { at: now, data: measure(now) }
     const { daily, totals, unknown } = await sample.data
+    const dailyBudgetUsd = getDailyBudgetUsd ? getDailyBudgetUsd() : undefined
     return {
       dailySpentUsd: daily,
-      tagSpentUsd: tagId && unknown.has(tagId) ? null : totals.get(tagId ?? '') ?? 0
+      tagSpentUsd: tagId && unknown.has(tagId) ? null : totals.get(tagId ?? '') ?? 0,
+      ...(dailyBudgetUsd !== undefined ? { dailyBudgetUsd } : {})
     }
   }
 }

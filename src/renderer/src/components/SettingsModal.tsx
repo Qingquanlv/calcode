@@ -10,6 +10,7 @@ import {
   Settings,
   Smartphone,
   UserCog,
+  Wallet,
   X
 } from 'lucide-react'
 import { providerEndpoint } from '../../../shared/llm-provider-presets'
@@ -60,6 +61,12 @@ const SETTINGS_NAV_ITEMS: ReadonlyArray<{
     icon: UserCog
   },
   {
+    id: 'budget',
+    get label() { return t('派发预算') },
+    get description() { return t('每日自动派发总预算上限') },
+    icon: Wallet
+  },
+  {
     id: 'notification',
     get label() { return t('系统通知') },
     get description() { return t('回答完成提醒开关') },
@@ -100,6 +107,8 @@ export function SettingsModal({
   const [modelFilter, setModelFilter] = useState('')
   const [defaultWriteCalendar, setDefaultWriteCalendar] = useState('')
   const [notifyOnReplyComplete, setNotifyOnReplyComplete] = useState(true)
+  const [dailyBudgetLimited, setDailyBudgetLimited] = useState(true)
+  const [dailyBudgetInput, setDailyBudgetInput] = useState('15')
 
   // Task execution agents config
   const [agentStatuses, setAgentStatuses] = useState<AgentStatusInfo[]>([])
@@ -148,7 +157,22 @@ export function SettingsModal({
   const agentModesChanged = Boolean(
     initial && TOOL_ORDER.some(tool => agentModes[tool] !== (initial.agentModes?.[tool] ?? 'chat'))
   )
+  const initialDailyBudget = initial ? (initial.dailyDispatchBudgetUsd === undefined ? 15 : initial.dailyDispatchBudgetUsd) : 15
+  const parsedDailyBudget = dailyBudgetLimited ? Number(dailyBudgetInput.trim()) : null
+  const normalizedDailyBudget =
+    parsedDailyBudget === null
+      ? null
+      : Number.isFinite(parsedDailyBudget)
+        ? Number(parsedDailyBudget.toFixed(2))
+        : Number.NaN
+  const dailyBudgetChanged = Boolean(
+    initial && (
+      (initialDailyBudget === null) !== !dailyBudgetLimited ||
+      (dailyBudgetLimited && normalizedDailyBudget !== initialDailyBudget)
+    )
+  )
   const dirty = Boolean(initial && (calendarsChanged || agentsChanged || modelChanged || agentModesChanged ||
+    dailyBudgetChanged ||
     customPrompt !== initial.customPrompt || defaultWriteCalendar !== (initial.defaultWriteCalendar ?? '') ||
     notifyOnReplyComplete !== (initial.notifyOnReplyComplete ?? true)))
 
@@ -230,6 +254,9 @@ export function SettingsModal({
         setInitial(settings)
         setDefaultWriteCalendar(settings.defaultWriteCalendar ?? '')
         setNotifyOnReplyComplete(settings.notifyOnReplyComplete ?? true)
+        const savedBudget = settings.dailyDispatchBudgetUsd === undefined ? 15 : settings.dailyDispatchBudgetUsd
+        setDailyBudgetLimited(savedBudget !== null)
+        setDailyBudgetInput(String(savedBudget ?? 15))
         const nextEnabled = { ...agentDefaults(true), ...(settings.enabledAgents ?? {}) }
         setEnabledAgents(nextEnabled)
         setAgentCommands(settings.agentCommands ?? {})
@@ -498,6 +525,11 @@ export function SettingsModal({
       setError(['请先保存或取消正在编辑的提供商，其他设置会保留。'])
       return
     }
+    if (dailyBudgetLimited && (!Number.isFinite(normalizedDailyBudget) || normalizedDailyBudget! < 1 || normalizedDailyBudget! > 100_000)) {
+      setActiveSection('budget')
+      setError(['每日预算上限需为 1 至 100000 之间的数字'])
+      return
+    }
     setSaving(true)
     setError(null)
     try {
@@ -506,6 +538,7 @@ export function SettingsModal({
         includedCalendars,
         defaultWriteCalendar,
         notifyOnReplyComplete,
+        ...(dailyBudgetChanged ? { dailyDispatchBudgetUsd: normalizedDailyBudget } : {}),
         ...(agentsChanged ? { enabledAgents, agentCommands } : {}),
         agentModes,
         ...(modelChanged && defaultModel ? {
@@ -701,6 +734,10 @@ export function SettingsModal({
                 section={activeSection}
                 notifyOnReplyComplete={notifyOnReplyComplete}
                 onChangeNotifyOnReplyComplete={setNotifyOnReplyComplete}
+                dailyBudgetLimited={dailyBudgetLimited}
+                dailyBudgetInput={dailyBudgetInput}
+                onChangeDailyBudgetLimited={setDailyBudgetLimited}
+                onChangeDailyBudgetInput={setDailyBudgetInput}
                 calendars={calendars}
                 calendarsLoaded={calendarsLoaded}
                 includedCalendars={includedCalendars}

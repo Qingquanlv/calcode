@@ -1,11 +1,17 @@
-import { Calendar, Loader2 } from 'lucide-react'
+import { Calendar, Loader2, Wallet } from 'lucide-react'
 import { t } from '../../../../shared/i18n'
 import type { CalendarMeta } from '../../../../shared/types'
 
+const DAILY_BUDGET_PRESETS = [15, 50, 100, 200, 500] as const
+
 interface GeneralAndCalendarSettingsSectionProps {
-  section: 'notification' | 'calendar'
+  section: 'budget' | 'notification' | 'calendar'
   notifyOnReplyComplete: boolean
   onChangeNotifyOnReplyComplete: (checked: boolean) => void
+  dailyBudgetLimited: boolean
+  dailyBudgetInput: string
+  onChangeDailyBudgetLimited: (limited: boolean) => void
+  onChangeDailyBudgetInput: (value: string) => void
   calendars: CalendarMeta[]
   calendarsLoaded: boolean
   includedCalendars: string[]
@@ -21,6 +27,10 @@ export function GeneralAndCalendarSettingsSection({
   section,
   notifyOnReplyComplete,
   onChangeNotifyOnReplyComplete,
+  dailyBudgetLimited,
+  dailyBudgetInput,
+  onChangeDailyBudgetLimited,
+  onChangeDailyBudgetInput,
   calendars,
   calendarsLoaded,
   includedCalendars,
@@ -31,6 +41,81 @@ export function GeneralAndCalendarSettingsSection({
   onToggleCalendar,
   onRetryLoadCalendars
 }: GeneralAndCalendarSettingsSectionProps) {
+  if (section === 'budget') {
+    const parsedPreset = Number(dailyBudgetInput.trim())
+    return (
+      <section className="space-y-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#1F2329]">
+            <Wallet className="w-4 h-4 text-[#245BDB]" />
+            <h3>{t('每日自动派发预算上限')}</h3>
+          </div>
+          <p className="text-xs leading-relaxed text-text-secondary">
+            {t('控制每天自动派发新任务时的累计费用上限（按本地 Token 用量估算）。达到上限后新任务将暂停派发，可在标签页单次放行或随时在此调高。')}
+          </p>
+        </div>
+
+        <label className="flex items-center gap-2.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={dailyBudgetLimited}
+            onChange={(e) => onChangeDailyBudgetLimited(e.target.checked)}
+            className="rounded border-[#DEE0E3] text-[#245BDB] focus:ring-[#3370FF]"
+          />
+          <span className="font-medium text-[#1F2329]">{t('启用每日总预算上限')}</span>
+        </label>
+
+        {dailyBudgetLimited ? (
+          <div className="space-y-3 p-3.5 rounded-lg bg-[#FAFBFD] border border-[#EBEDF0]">
+            <label className="block space-y-1.5">
+              <span className="block font-medium text-[#1F2329]">{t('每日上限（USD）')}</span>
+              <div className="relative flex items-center max-w-[220px]">
+                <span className="absolute left-3 text-[#646A73] select-none">$</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={100000}
+                  step="any"
+                  inputMode="decimal"
+                  aria-label={t('每日上限（USD）')}
+                  value={dailyBudgetInput}
+                  onChange={(e) => onChangeDailyBudgetInput(e.target.value)}
+                  className="w-full h-[34px] pl-7 pr-12 bg-white border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] text-[#1F2329] tabular-nums"
+                />
+                <span className="absolute right-3 text-[11px] text-[#8F959E] select-none">USD</span>
+              </div>
+            </label>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-[#8F959E] mr-1">{t('快速选择')}</span>
+              {DAILY_BUDGET_PRESETS.map((amount) => {
+                const active = Number.isFinite(parsedPreset) && parsedPreset === amount
+                return (
+                  <button
+                    key={amount}
+                    type="button"
+                    onClick={() => onChangeDailyBudgetInput(String(amount))}
+                    className={`h-6 px-2 rounded-md text-[11px] tabular-nums border transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#EBF2FF] border-[#93B8FF] text-[#245BDB] font-medium'
+                        : 'bg-white border-[#DEE0E3] text-[#4E5969] hover:border-[#B8C4D4] hover:text-[#1F2329]'
+                    }`}
+                  >
+                    ${amount}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        ) : (
+          <div className="p-3 rounded-lg bg-[#F5F6F7] text-[#646A73] leading-relaxed">
+            {t('当前不限制每日自动派发总预算（各标签单独设置的预算仍生效）。')}
+          </div>
+        )}
+      </section>
+    )
+  }
+
   if (section === 'notification') {
     return (
       <section className="space-y-4">
