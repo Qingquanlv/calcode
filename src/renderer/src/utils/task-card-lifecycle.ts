@@ -57,18 +57,39 @@ export interface TaskCardLinkTarget {
   ganttNeedsNavigation: boolean
 }
 
+const TASK_CARD_META: Record<
+  TaskCardLifecycleState,
+  Omit<TaskCardPresentation, 'state' | 'label'> & { label: () => string }
+> = {
+  running: { label: () => t('执行中'), dotColor: '#2563EB', pulse: true, isTerminal: false, tone: 'active' },
+  stopping: { label: () => t('停止中'), dotColor: '#D97706', pulse: true, isTerminal: false, tone: 'warning' },
+  questioning: { label: () => t('反问中'), dotColor: '#EA580C', pulse: false, isTerminal: false, tone: 'warning' },
+  review: { label: () => t('待验收'), dotColor: '#16A34A', pulse: false, isTerminal: false, tone: 'review' },
+  error: { label: () => t('报错'), dotColor: '#DC2626', pulse: false, isTerminal: false, tone: 'error' },
+  completed: { label: () => t('已完成'), dotColor: '#16A34A', pulse: false, isTerminal: true, tone: 'terminal' },
+  cancelled: { label: () => t('已取消'), dotColor: '#8F959E', pulse: false, isTerminal: true, tone: 'terminal' },
+  unlinked: { label: () => t('未关联'), dotColor: '#94A3B8', pulse: false, isTerminal: false, tone: 'neutral' }
+}
+
+const LIVE_STATUS_PRIORITY: Record<SessionStatus, number> = {
+  error: 7,
+  questioning: 6,
+  answering: 5,
+  answered: 4,
+  unlinked: 3,
+  completed: 2,
+  cancelled: 1
+}
+
 export function isTerminalTaskCardState(state: TaskCardLifecycleState): boolean {
   return state === 'completed' || state === 'cancelled'
 }
 
-/**
- * Finds the matching automation record for a Gantt row by checking its planned blocks.
- */
 export function findRowAutomation(
   row: Pick<GanttRow, 'plannedBlocks'>,
   automationsByEventId?: ReadonlyMap<string, TaskCardAutomationLike>
 ): TaskCardAutomationLike | null {
-  if (!automationsByEventId || row.plannedBlocks.length === 0) return null
+  if (!automationsByEventId) return null
   for (const block of row.plannedBlocks) {
     const match = automationsByEventId.get(block.eventId)
     if (match) return match
@@ -79,159 +100,88 @@ export function findRowAutomation(
 /**
  * Resolves the unified execution task card lifecycle state from the live Gantt row,
  * optional calendar automation state, and optional triage queue item.
- *
- * Precedence:
- * 1. Terminal states (`cancelled` / `dropped` -> `'cancelled'`, `completed` / `completion` / `closedAt` -> `'completed'`)
- * 2. Transitional `'stopping'` (kept open until stop confirmation moves it to `'cancelled'`)
- * 3. Active attention states: `'error'` > `'questioning'` > `'running'` > `'review'`
- * 4. Queued automation -> `'running'`, fallback -> `'unlinked'`
  */
 export function resolveTaskCardLifecycleState(
   row: Pick<GanttRow, 'status' | 'completion' | 'plannedBlocks'>,
   automation?: TaskCardAutomationLike | null,
   triageItem?: Pick<TriageQueueItem, 'category'> | null
 ): TaskCardLifecycleState {
-  if (
-    row.status === 'cancelled' ||
-    automation?.runState === 'cancelled' ||
-    automation?.runState === 'dropped'
-  ) {
+  const runState = automation?.runState
+  const autoStatus = automation?.status
+
+  if (row.status === 'cancelled' || runState === 'cancelled' || runState === 'dropped') {
     return 'cancelled'
   }
   if (row.status === 'completed' || Boolean(row.completion) || isSubtaskClosed(automation)) {
     return 'completed'
   }
-  if (automation?.runState === 'stopping') {
-    return 'stopping'
-  }
+  if (runState === 'stopping') return 'stopping'
   if (
     row.status === 'error' ||
-    automation?.runState === 'failed' ||
-    automation?.runState === 'blocked' ||
-    automation?.status === 'failed' ||
-    automation?.status === 'interrupted'
+    runState === 'failed' ||
+    runState === 'blocked' ||
+    autoStatus === 'failed' ||
+    autoStatus === 'interrupted'
   ) {
     return 'error'
   }
   if (
     row.status === 'answering' ||
-    automation?.runState === 'running' ||
-    automation?.status === 'preparing' ||
-    automation?.status === 'running'
+    runState === 'running' ||
+    autoStatus === 'preparing' ||
+    autoStatus === 'running'
   ) {
     return 'running'
   }
   if (
     (triageItem?.category === 'ready_review' || triageItem?.category === 'answered') &&
-    automation?.runState !== 'waiting_human'
+    runState !== 'waiting_human'
   ) {
     return 'review'
   }
-  if (row.status === 'questioning' || automation?.runState === 'waiting_human') {
-    return 'questioning'
-  }
-  if (
-    row.status === 'answered' ||
-    automation?.runState === 'ready' ||
-    automation?.runState === 'in_review'
-  ) {
-    return 'review'
-  }
-  if (automation?.status === 'queued' || automation?.runState === 'queued') {
-    return 'running'
-  }
+  if (row.status === 'questioning' || runState === 'waiting_human') return 'questioning'
+  if (row.status === 'answered' || runState === 'ready' || runState === 'in_review') return 'review'
+  if (autoStatus === 'queued' || runState === 'queued') return 'running'
   return 'unlinked'
 }
 
-/**
- * Returns visual presentation metadata for a task card tab in the right panel.
- */
 export function getTaskCardPresentation(state: TaskCardLifecycleState): TaskCardPresentation {
-  switch (state) {
-    case 'running':
-      return {
-        state,
-        label: t('执行中'),
-        dotColor: '#2563EB',
-        pulse: true,
-        isTerminal: false,
-        tone: 'active'
-      }
-    case 'stopping':
-      return {
-        state,
-        label: t('停止中'),
-        dotColor: '#D97706',
-        pulse: true,
-        isTerminal: false,
-        tone: 'warning'
-      }
-    case 'questioning':
-      return {
-        state,
-        label: t('反问中'),
-        dotColor: '#EA580C',
-        pulse: false,
-        isTerminal: false,
-        tone: 'warning'
-      }
-    case 'review':
-      return {
-        state,
-        label: t('待验收'),
-        dotColor: '#16A34A',
-        pulse: false,
-        isTerminal: false,
-        tone: 'review'
-      }
-    case 'error':
-      return {
-        state,
-        label: t('报错'),
-        dotColor: '#DC2626',
-        pulse: false,
-        isTerminal: false,
-        tone: 'error'
-      }
-    case 'completed':
-      return {
-        state,
-        label: t('已完成'),
-        dotColor: '#16A34A',
-        pulse: false,
-        isTerminal: true,
-        tone: 'terminal'
-      }
-    case 'cancelled':
-      return {
-        state,
-        label: t('已取消'),
-        dotColor: '#8F959E',
-        pulse: false,
-        isTerminal: true,
-        tone: 'terminal'
-      }
-    case 'unlinked':
-    default:
-      return {
-        state: 'unlinked',
-        label: t('未关联'),
-        dotColor: '#94A3B8',
-        pulse: false,
-        isTerminal: false,
-        tone: 'neutral'
-      }
+  const meta = TASK_CARD_META[state] ?? TASK_CARD_META.unlinked
+  return {
+    state: state in TASK_CARD_META ? state : 'unlinked',
+    label: meta.label(),
+    dotColor: meta.dotColor,
+    pulse: meta.pulse,
+    isTerminal: meta.isTerminal,
+    tone: meta.tone
   }
+}
+
+/**
+ * Picks the nearest surviving open task tab (preferring the next tab to the right,
+ * then left, then `'main'`) when `closedActiveId` is removed from `prevTabs`.
+ */
+export function pickFallbackActiveTab(
+  prevTabs: readonly string[],
+  survivingTabs: readonly string[],
+  closedActiveId: string
+): string {
+  const idx = prevTabs.indexOf(closedActiveId)
+  if (idx >= 0) {
+    const surviving = new Set(survivingTabs)
+    for (let i = idx + 1; i < prevTabs.length; i++) {
+      if (surviving.has(prevTabs[i])) return prevTabs[i]
+    }
+    for (let i = idx - 1; i >= 0; i--) {
+      if (surviving.has(prevTabs[i])) return prevTabs[i]
+    }
+  }
+  return survivingTabs[0] ?? 'main'
 }
 
 /**
  * Reconciles open execution task cards against the latest board/automation state:
- * - Non-terminal cards (`running`, `stopping`, `questioning`, `review`, `error`, `unlinked`) stay open.
- * - Terminal cards (`completed`, `cancelled`) are auto-closed unless explicitly opened while already closed
- *   for post-hoc history inspection (`inspectedClosedTabIds`).
- * - If a previously inspected closed card is reopened (becomes non-terminal), it is removed from
- *   `inspectedClosedTabIds` so completing it again will auto-close it.
- * - If the active card auto-closes, focus falls back to the nearest surviving open card or `'main'`.
+ * terminal cards auto-close unless explicitly opened for post-hoc history inspection.
  */
 export function reconcileOpenTaskCards(
   input: ReconcileOpenTaskCardsInput
@@ -246,11 +196,9 @@ export function reconcileOpenTaskCards(
   } = input
 
   const openSet = new Set(openTaskTabIds)
-  const nextInspected = new Set<string>()
-  for (const id of inspectedClosedTabIds) {
-    if (openSet.has(id)) nextInspected.add(id)
-  }
-
+  const nextInspected = new Set(
+    Array.from(inspectedClosedTabIds).filter((id) => openSet.has(id))
+  )
   const nextOpenTaskTabIds: string[] = []
   const closedRowIds: string[] = []
 
@@ -260,17 +208,15 @@ export function reconcileOpenTaskCards(
       nextOpenTaskTabIds.push(id)
       continue
     }
-    const automation = findRowAutomation(row, automationsByEventId)
-    const triage = triageByRowId?.get(id) ?? null
-    const state = resolveTaskCardLifecycleState(row, automation, triage)
-
+    const state = resolveTaskCardLifecycleState(
+      row,
+      findRowAutomation(row, automationsByEventId),
+      triageByRowId?.get(id) ?? null
+    )
     if (!isTerminalTaskCardState(state)) {
       nextInspected.delete(id)
       nextOpenTaskTabIds.push(id)
-      continue
-    }
-
-    if (inspectedClosedTabIds.has(id)) {
+    } else if (inspectedClosedTabIds.has(id)) {
       nextOpenTaskTabIds.push(id)
     } else {
       closedRowIds.push(id)
@@ -278,71 +224,42 @@ export function reconcileOpenTaskCards(
     }
   }
 
-  let nextActiveTaskTabId = activeTaskTabId
-  if (closedRowIds.length > 0 && activeTaskTabId !== 'main' && closedRowIds.includes(activeTaskTabId)) {
-    const closedIndex = openTaskTabIds.indexOf(activeTaskTabId)
-    const survivingSet = new Set(nextOpenTaskTabIds)
-    let fallback: string | null = null
-    if (closedIndex >= 0) {
-      for (let i = closedIndex + 1; i < openTaskTabIds.length; i++) {
-        if (survivingSet.has(openTaskTabIds[i])) {
-          fallback = openTaskTabIds[i]
-          break
-        }
-      }
-      if (!fallback) {
-        for (let i = closedIndex - 1; i >= 0; i--) {
-          if (survivingSet.has(openTaskTabIds[i])) {
-            fallback = openTaskTabIds[i]
-            break
-          }
-        }
-      }
-    }
-    nextActiveTaskTabId = fallback ?? nextOpenTaskTabIds[0] ?? 'main'
-  }
+  const nextActiveTaskTabId =
+    activeTaskTabId !== 'main' && closedRowIds.includes(activeTaskTabId)
+      ? pickFallbackActiveTab(openTaskTabIds, nextOpenTaskTabIds, activeTaskTabId)
+      : activeTaskTabId
 
   const inspectedChanged =
     nextInspected.size !== inspectedClosedTabIds.size ||
     Array.from(nextInspected).some((id) => !inspectedClosedTabIds.has(id))
-  const changed =
-    closedRowIds.length > 0 ||
-    nextActiveTaskTabId !== activeTaskTabId ||
-    inspectedChanged
 
   return {
     nextOpenTaskTabIds,
     nextActiveTaskTabId,
     closedRowIds,
     nextInspectedClosedTabIds: nextInspected,
-    changed
+    changed:
+      closedRowIds.length > 0 ||
+      nextActiveTaskTabId !== activeTaskTabId ||
+      inspectedChanged
   }
 }
 
-/**
- * Finds open execution task tabs that should be immediately closed when a calendar automation
- * enters a terminal state (`completed` / `cancelled` / `dropped` / `closedAt != null`).
- */
 export function findOpenTaskTabIdsClosedByAutomation(
   openTaskTabs: readonly Pick<GanttRow, 'rowId' | 'plannedBlocks'>[],
   automation: TaskCardAutomationLike,
   inspectedClosedTabIds: ReadonlySet<string>
 ): string[] {
   if (!isSubtaskClosed(automation)) return []
-  const closed: string[] = []
-  for (const row of openTaskTabs) {
-    if (inspectedClosedTabIds.has(row.rowId)) continue
-    if (row.plannedBlocks.some((block) => block.eventId === automation.eventId)) {
-      closed.push(row.rowId)
-    }
-  }
-  return closed
+  return openTaskTabs
+    .filter(
+      (row) =>
+        !inspectedClosedTabIds.has(row.rowId) &&
+        row.plannedBlocks.some((block) => block.eventId === automation.eventId)
+    )
+    .map((row) => row.rowId)
 }
 
-/**
- * Resolves the target calendar event and Gantt timeline timestamp to highlight and scroll to
- * when the user clicks an execution task card.
- */
 export function resolveTaskCardLinkTarget(
   row: Pick<GanttRow, 'rowId' | 'plannedBlocks' | 'startedAt' | 'endedAt' | 'turns'>,
   calendarRange?: { startAt: number; endAt: number } | null,
@@ -355,56 +272,38 @@ export function resolveTaskCardLinkTarget(
     row.plannedBlocks[0] ??
     null
 
-  const calendarEventId = calendarBlock?.eventId ?? null
-  const calendarStartAt = calendarBlock?.startAt ?? null
-  const calendarNeedsNavigation = Boolean(
-    calendarBlock &&
-      calendarRange &&
-      !overlapsRange(calendarBlock, calendarRange.startAt, calendarRange.endAt)
-  )
-
-  const candidates: number[] = []
   const lastTurn = row.turns[row.turns.length - 1]
-  if (lastTurn) {
-    if (lastTurn.assistantReplyAt !== null) candidates.push(lastTurn.assistantReplyAt)
-    candidates.push(lastTurn.userSentAt)
-  }
-  for (const block of row.plannedBlocks) {
-    candidates.push(block.startAt)
-  }
-  if (row.startedAt !== null) candidates.push(row.startedAt)
-  if (row.endedAt !== null) candidates.push(row.endedAt)
+  const validCandidates = [
+    lastTurn?.assistantReplyAt,
+    lastTurn?.userSentAt,
+    ...row.plannedBlocks.map((b) => b.startAt),
+    row.startedAt,
+    row.endedAt
+  ].filter((ts): ts is number => typeof ts === 'number' && Number.isFinite(ts) && ts > 0)
 
-  const validCandidates = candidates.filter((ts) => Number.isFinite(ts) && ts > 0)
-  const inWindowCandidate = ganttWindow
-    ? validCandidates.find((ts) => ts >= ganttWindow.rangeStart && ts < ganttWindow.rangeEnd)
-    : undefined
-
-  const ganttFocusTimeMs = inWindowCandidate ?? validCandidates[0] ?? null
-  const ganttNeedsNavigation = Boolean(
-    ganttFocusTimeMs !== null &&
-      ganttWindow &&
-      (ganttFocusTimeMs < ganttWindow.rangeStart || ganttFocusTimeMs >= ganttWindow.rangeEnd)
-  )
+  const ganttFocusTimeMs =
+    (ganttWindow
+      ? validCandidates.find((ts) => ts >= ganttWindow.rangeStart && ts < ganttWindow.rangeEnd)
+      : undefined) ??
+    validCandidates[0] ??
+    null
 
   return {
     rowId: row.rowId,
-    calendarEventId,
-    calendarStartAt,
-    calendarNeedsNavigation,
+    calendarEventId: calendarBlock?.eventId ?? null,
+    calendarStartAt: calendarBlock?.startAt ?? null,
+    calendarNeedsNavigation: Boolean(
+      calendarBlock &&
+        calendarRange &&
+        !overlapsRange(calendarBlock, calendarRange.startAt, calendarRange.endAt)
+    ),
     ganttFocusTimeMs,
-    ganttNeedsNavigation
+    ganttNeedsNavigation: Boolean(
+      ganttFocusTimeMs !== null &&
+        ganttWindow &&
+        (ganttFocusTimeMs < ganttWindow.rangeStart || ganttFocusTimeMs >= ganttWindow.rangeEnd)
+    )
   }
-}
-
-const LIVE_STATUS_PRIORITY: Record<SessionStatus, number> = {
-  error: 7,
-  questioning: 6,
-  answering: 5,
-  answered: 4,
-  unlinked: 3,
-  completed: 2,
-  cancelled: 1
 }
 
 /**
@@ -417,32 +316,22 @@ export function resolveTriageEntryKey(
   return item.eventId || item.automation?.eventId || item.taskKey || item.rowId || item.itemId
 }
 
-/**
- * Finds a matching triage queue item for a calendar eventId and/or Gantt rowId.
- */
 export function findMatchingTriageItem(
   items: readonly TriageQueueItem[],
   target: { eventId?: string | null; rowId?: string | null }
 ): TriageQueueItem | null {
-  const eventId = target.eventId || null
-  const rowId = target.rowId || null
-  if (!eventId && !rowId) return null
-  if (eventId) {
+  if (target.eventId) {
     const byEvent = items.find(
-      (item) => item.eventId === eventId || item.automation?.eventId === eventId
+      (item) => item.eventId === target.eventId || item.automation?.eventId === target.eventId
     )
     if (byEvent) return byEvent
   }
-  if (rowId) {
-    const byRow = items.find((item) => item.rowId === rowId)
-    if (byRow) return byRow
-  }
-  return null
+  return target.rowId ? items.find((item) => item.rowId === target.rowId) ?? null : null
 }
 
 /**
- * Builds an eventId -> live SessionStatus map from board rows (and optional triage classifications)
- * so Calendar cards stay in real-time status lockstep with Gantt rows, triage cards, and task cards.
+ * Builds an eventId -> live SessionStatus map from board rows and triage classifications
+ * so Calendar cards stay in lockstep with Gantt rows, triage cards, and task cards.
  */
 export function resolveLiveRowStatusByEventId(
   rows: readonly Pick<GanttRow, 'rowId' | 'plannedBlocks' | 'status' | 'completion'>[],
@@ -450,7 +339,6 @@ export function resolveLiveRowStatusByEventId(
 ): Map<string, SessionStatus> {
   const map = new Map<string, SessionStatus>()
   for (const row of rows) {
-    const triageCategory = triageByRowId?.get(row.rowId)?.category
     let effectiveStatus: SessionStatus =
       row.status === 'cancelled'
         ? 'cancelled'
@@ -463,13 +351,10 @@ export function resolveLiveRowStatusByEventId(
       effectiveStatus !== 'error' &&
       effectiveStatus !== 'answering'
     ) {
-      if (triageCategory === 'ready_review' || triageCategory === 'answered') {
-        effectiveStatus = 'answered'
-      } else if (triageCategory === 'questioning') {
-        effectiveStatus = 'questioning'
-      } else if (triageCategory === 'error') {
-        effectiveStatus = 'error'
-      }
+      const cat = triageByRowId?.get(row.rowId)?.category
+      if (cat === 'ready_review' || cat === 'answered') effectiveStatus = 'answered'
+      else if (cat === 'questioning') effectiveStatus = 'questioning'
+      else if (cat === 'error') effectiveStatus = 'error'
     }
     for (const block of row.plannedBlocks) {
       const prev = map.get(block.eventId)

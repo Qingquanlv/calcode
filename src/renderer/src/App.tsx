@@ -2,6 +2,7 @@ import { useChiefOfStaffNudges } from './hooks/useChiefOfStaff'
 import { QuotaBar } from './components/QuotaBar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ALL_REVIEWS, AttentionChips, useWorkbench } from './components/Workbench'
+import type { WorkTask } from '../../shared/workbench'
 import calcodeIcon from './assets/calcode.svg'
 import { AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../shared/i18n'
@@ -294,8 +295,8 @@ export function App() {
   } | null>(null)
   const focusNonceRef = useRef(0)
   const openTaskRowCacheRef = useRef<Map<string, GanttRow>>(new Map())
-  const automationsByEventIdRef = useRef<ReadonlyMap<string, import('../../shared/workbench').WorkTask>>(new Map())
-  const triageByRowIdRef = useRef<ReadonlyMap<string, import('../../shared/types').TriageQueueItem>>(new Map())
+  const automationsByEventIdRef = useRef<ReadonlyMap<string, WorkTask>>(new Map())
+  const triageByRowIdRef = useRef<ReadonlyMap<string, TriageQueueItem>>(new Map())
   const boardRevision = useBoardStore((s) => s.boardRevision)
   const invalidateBoard = useBoardStore((s) => s.invalidateBoard)
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -605,20 +606,44 @@ export function App() {
     [attachedChatEvents]
   )
 
+  const findRowForEvent = useCallback(
+    (eventId: string | null | undefined) =>
+      eventId
+        ? visibleRows.current.find((r) => r.plannedBlocks.some((b) => b.eventId === eventId)) ?? null
+        : null,
+    []
+  )
+
+  const focusCalendarEvent = useCallback(
+    (eventId: string | null, startAt: number, options?: { clearSelection?: boolean }) => {
+      if (
+        !options?.clearSelection &&
+        (startAt < calendarRange.startAt || startAt >= calendarRange.endAt)
+      ) {
+        const nextPeriod: CalendarPeriod =
+          typeof calendarPeriod === 'string' ? calendarPeriod : 'day'
+        navigateCalendar(startAt, nextPeriod, undefined, { persist: false })
+        hasPendingCalendarRange.current = false
+      }
+      focusNonceRef.current += 1
+      setCalendarFocusTarget({
+        eventId,
+        startAt,
+        nonce: focusNonceRef.current,
+        ...(options?.clearSelection ? { clearSelection: true } : {})
+      })
+    },
+    [calendarPeriod, calendarRange.endAt, calendarRange.startAt, navigateCalendar, setCalendarFocusTarget]
+  )
+
   const syncTriageSelectionForTarget = useCallback(
     (target: { eventId?: string | null; rowId?: string | null }) => {
       if (triageItemsRef.current.length === 0) return
-      let rowId = target.rowId ?? null
-      let eventId = target.eventId ?? null
-      if (!rowId && eventId) {
-        rowId =
-          visibleRows.current.find((r) => r.plannedBlocks.some((b) => b.eventId === eventId))
-            ?.rowId ?? null
-      }
-      if (!eventId && rowId) {
-        eventId =
-          visibleRows.current.find((r) => r.rowId === rowId)?.plannedBlocks[0]?.eventId ?? null
-      }
+      const rowId = target.rowId ?? findRowForEvent(target.eventId)?.rowId ?? null
+      const eventId =
+        target.eventId ??
+        visibleRows.current.find((r) => r.rowId === rowId)?.plannedBlocks[0]?.eventId ??
+        null
       const matched = findMatchingTriageItem(triageItemsRef.current, { eventId, rowId })
       if (!matched) {
         workbench.setTriageExpanded(false)
@@ -631,6 +656,7 @@ export function App() {
       workbench.setTriageExpanded(true)
     },
     [
+      findRowForEvent,
       workbench.setEntryId,
       workbench.setTriageExpanded,
       workbench.setTriageTagId,
@@ -640,33 +666,23 @@ export function App() {
 
   const handleAttachRowToChat = useCallback(
     (row: GanttRow, options?: { openMainChat?: boolean; toggle?: boolean }) => {
-      const wasAttached = attachedRowIdSet.has(row.rowId)
-      const isRemoving = Boolean(options?.toggle && wasAttached)
+      const isRemoving = Boolean(options?.toggle && attachedRowIdSet.has(row.rowId))
       const { capped } = storeAttachRow(row, options)
       if (!isRemoving) {
         const primaryBlock = row.plannedBlocks[0] ?? null
         setFocusedMainLink({ rowId: row.rowId, eventId: primaryBlock?.eventId ?? null })
         syncTriageSelectionForTarget({ rowId: row.rowId, eventId: primaryBlock?.eventId ?? null })
-        if (primaryBlock) {
-          focusNonceRef.current += 1
-          setCalendarFocusTarget({
-            eventId: primaryBlock.eventId,
-            startAt: primaryBlock.startAt,
-            nonce: focusNonceRef.current
-          })
-        }
+        if (primaryBlock) focusCalendarEvent(primaryBlock.eventId, primaryBlock.startAt)
       }
       if (capped) {
         showToast(t('最多同时引入 {0} 项任务或日程', MAX_CHAT_ATTACHMENTS), 'info')
         return
       }
-      if (options?.openMainChat) {
-        workbench.open('main')
-      }
+      if (options?.openMainChat) workbench.open('main')
     },
     [
       attachedRowIdSet,
-      setCalendarFocusTarget,
+      focusCalendarEvent,
       showToast,
       storeAttachRow,
       syncTriageSelectionForTarget,
@@ -676,13 +692,10 @@ export function App() {
 
   const handleAttachEventToChat = useCallback(
     (ev: CalendarEventItem, options?: { openMainChat?: boolean; toggle?: boolean }) => {
-      const wasAttached = attachedEventIdSet.has(ev.eventId)
-      const isRemoving = Boolean(options?.toggle && wasAttached)
+      const isRemoving = Boolean(options?.toggle && attachedEventIdSet.has(ev.eventId))
       const { capped } = storeAttachEvent(ev, options)
       if (!isRemoving) {
-        const matchedRow =
-          visibleRows.current.find((r) => r.plannedBlocks.some((b) => b.eventId === ev.eventId)) ??
-          null
+        const matchedRow = findRowForEvent(ev.eventId)
         setFocusedMainLink({ rowId: matchedRow?.rowId ?? null, eventId: ev.eventId })
         syncTriageSelectionForTarget({ eventId: ev.eventId, rowId: matchedRow?.rowId ?? null })
         if (matchedRow) {
@@ -698,12 +711,11 @@ export function App() {
         showToast(t('最多同时引入 {0} 项任务或日程', MAX_CHAT_ATTACHMENTS), 'info')
         return
       }
-      if (options?.openMainChat) {
-        workbench.open('main')
-      }
+      if (options?.openMainChat) workbench.open('main')
     },
     [
       attachedEventIdSet,
+      findRowForEvent,
       showToast,
       storeAttachEvent,
       syncTriageSelectionForTarget,
@@ -738,15 +750,10 @@ export function App() {
   const filteredRowsRef = useRef(filteredRows)
   filteredRowsRef.current = filteredRows
 
-  const handleCloseTaskTab = useCallback((rowId: string) => {
-    closeTaskTab(rowId)
-  }, [closeTaskTab])
-
   const focusRowInLeftViews = useCallback(
     (row: GanttRow) => {
       const linkTarget = resolveTaskCardLinkTarget(row, calendarRange, timeWindow)
 
-      // Keep Gantt synchronized: reveal hidden rows, navigate date window if needed, and scroll/highlight
       if (attentionOnly && !triageByRowIdRef.current.has(row.rowId)) {
         setAttentionOnly(false)
       }
@@ -764,31 +771,17 @@ export function App() {
         nonce: focusNonceRef.current
       })
 
-      // Keep Calendar synchronized: navigate to event date if needed, highlight/select and scroll
       if (linkTarget.calendarEventId && linkTarget.calendarStartAt !== null) {
-        if (linkTarget.calendarNeedsNavigation) {
-          const nextPeriod: CalendarPeriod =
-            typeof calendarPeriod === 'string' ? calendarPeriod : 'day'
-          navigateCalendar(linkTarget.calendarStartAt, nextPeriod, undefined, { persist: false })
-          hasPendingCalendarRange.current = false
-        }
-        focusNonceRef.current += 1
-        setCalendarFocusTarget({
-          eventId: linkTarget.calendarEventId,
-          startAt: linkTarget.calendarStartAt,
-          nonce: focusNonceRef.current
-        })
+        focusCalendarEvent(linkTarget.calendarEventId, linkTarget.calendarStartAt)
       }
     },
     [
       attentionOnly,
-      calendarPeriod,
       calendarRange,
       customRange,
-      navigateCalendar,
+      focusCalendarEvent,
       revealRowInFilters,
       setAnchorDate,
-      setCalendarFocusTarget,
       setPeriod,
       timeWindow
     ]
@@ -797,10 +790,7 @@ export function App() {
   const handleFocusTriageItem = useCallback(
     (item: TriageQueueItem) => {
       const matchedRow =
-        visibleRows.current.find((r) => r.rowId === item.rowId) ??
-        (item.eventId
-          ? visibleRows.current.find((r) => r.plannedBlocks.some((b) => b.eventId === item.eventId))
-          : undefined)
+        visibleRows.current.find((r) => r.rowId === item.rowId) ?? findRowForEvent(item.eventId)
       const linkedEventId =
         item.eventId ??
         item.automation?.eventId ??
@@ -812,25 +802,11 @@ export function App() {
       })
       if (matchedRow) {
         focusRowInLeftViews(matchedRow)
-        return
-      }
-      if (linkedEventId) {
-        const startAt = item.startAt ?? item.waitingSinceAt ?? Date.now()
-        if (startAt < calendarRange.startAt || startAt >= calendarRange.endAt) {
-          const nextPeriod: CalendarPeriod =
-            typeof calendarPeriod === 'string' ? calendarPeriod : 'day'
-          navigateCalendar(startAt, nextPeriod, undefined, { persist: false })
-          hasPendingCalendarRange.current = false
-        }
-        focusNonceRef.current += 1
-        setCalendarFocusTarget({
-          eventId: linkedEventId,
-          startAt,
-          nonce: focusNonceRef.current
-        })
+      } else if (linkedEventId) {
+        focusCalendarEvent(linkedEventId, item.startAt ?? item.waitingSinceAt ?? Date.now())
       }
     },
-    [calendarPeriod, calendarRange.endAt, calendarRange.startAt, focusRowInLeftViews, navigateCalendar, setCalendarFocusTarget]
+    [findRowForEvent, focusCalendarEvent, focusRowInLeftViews]
   )
 
   const handleFocusAttachedRow = useCallback(
@@ -846,37 +822,16 @@ export function App() {
 
   const handleFocusAttachedEvent = useCallback(
     (ev: AttachedCalendarEventRef) => {
-      const matchedRow =
-        visibleRows.current.find((r) => r.plannedBlocks.some((b) => b.eventId === ev.eventId)) ??
-        null
+      const matchedRow = findRowForEvent(ev.eventId)
       setFocusedMainLink({ rowId: matchedRow?.rowId ?? null, eventId: ev.eventId })
       syncTriageSelectionForTarget({ eventId: ev.eventId, rowId: matchedRow?.rowId ?? null })
       if (matchedRow) {
         focusRowInLeftViews(matchedRow)
-        return
+      } else {
+        focusCalendarEvent(ev.eventId, ev.startAt)
       }
-      if (ev.startAt < calendarRange.startAt || ev.startAt >= calendarRange.endAt) {
-        const nextPeriod: CalendarPeriod =
-          typeof calendarPeriod === 'string' ? calendarPeriod : 'day'
-        navigateCalendar(ev.startAt, nextPeriod, undefined, { persist: false })
-        hasPendingCalendarRange.current = false
-      }
-      focusNonceRef.current += 1
-      setCalendarFocusTarget({
-        eventId: ev.eventId,
-        startAt: ev.startAt,
-        nonce: focusNonceRef.current
-      })
     },
-    [
-      calendarPeriod,
-      calendarRange.endAt,
-      calendarRange.startAt,
-      focusRowInLeftViews,
-      navigateCalendar,
-      setCalendarFocusTarget,
-      syncTriageSelectionForTarget
-    ]
+    [findRowForEvent, focusCalendarEvent, focusRowInLeftViews, syncTriageSelectionForTarget]
   )
 
   const effectiveFocusedAttachmentRowId =
@@ -896,28 +851,21 @@ export function App() {
         if (activeTriage) {
           handleFocusTriageItem(activeTriage)
         } else {
-          focusNonceRef.current += 1
-          setCalendarFocusTarget({
-            eventId: null,
-            startAt: calendarAnchor,
-            nonce: focusNonceRef.current,
-            clearSelection: true
-          })
+          focusCalendarEvent(null, calendarAnchor, { clearSelection: true })
         }
         return
       }
       const row =
         openTaskTabsRef.current.find((r) => r.rowId === tabId) ??
         visibleRows.current.find((r) => r.rowId === tabId)
-      if (!row) return
-      focusRowInLeftViews(row)
+      if (row) focusRowInLeftViews(row)
     },
     [
       calendarAnchor,
+      focusCalendarEvent,
       focusRowInLeftViews,
       handleFocusTriageItem,
       setActiveTaskTabId,
-      setCalendarFocusTarget,
       workbench.selected?.item,
       workbench.triageExpanded
     ]
@@ -1574,7 +1522,7 @@ export function App() {
             openTaskTabs={openTaskTabs}
             activeTabId={effectiveActiveTaskTabId}
             onSelectTab={handleSelectTaskTab}
-            onCloseTaskTab={handleCloseTaskTab}
+            onCloseTaskTab={closeTaskTab}
             windowStart={activeSection === 'calendar' ? calendarRange.startAt : timeWindow.rangeStart}
             windowEnd={activeSection === 'calendar' ? calendarRange.endAt : timeWindow.rangeEnd}
             nowMs={nowMs}

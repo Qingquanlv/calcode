@@ -657,6 +657,13 @@ export const TaskChatComposer = memo(function TaskChatComposer({
             const isFocused =
               row.rowId === focusedAttachmentRowId ||
               row.plannedBlocks.some((b) => focusedRowEventIds.has(b.eventId))
+            const label = (
+              <>
+                <AtSign className="w-3 h-3 text-[#245BDB] shrink-0" />
+                <span className="truncate">{row.taskTitle}</span>
+                {rowHint(row)}
+              </>
+            )
             return (
               <span
                 key={`attached-${row.rowId}`}
@@ -680,16 +687,10 @@ export const TaskChatComposer = memo(function TaskChatComposer({
                     onClick={() => onFocusAttachedRow(row)}
                     className="inline-flex items-center gap-1 min-w-0 flex-1 text-left cursor-pointer hover:text-[#245BDB]"
                   >
-                    <AtSign className="w-3 h-3 text-[#245BDB] shrink-0" />
-                    <span className="truncate">{row.taskTitle}</span>
-                    {rowHint(row)}
+                    {label}
                   </button>
                 ) : (
-                  <>
-                    <AtSign className="w-3 h-3 text-[#245BDB] shrink-0" />
-                    <span className="truncate">{row.taskTitle}</span>
-                    {rowHint(row)}
-                  </>
+                  label
                 )}
                 <button
                   type="button"
@@ -706,6 +707,17 @@ export const TaskChatComposer = memo(function TaskChatComposer({
           {attachedEvents.map((ev) => {
             const isFocused = focusedRowEventIds.has(ev.eventId)
             const baseTitle = `${ev.projectName ? `[${ev.projectName}] ` : ''}${ev.title} · ${ev.allDay ? t('全天') : `${formatDateTimeShort(ev.startAt)}–${formatDateTimeShort(ev.endAt)}`}`
+            const label = (
+              <>
+                <Calendar
+                  className={`w-3 h-3 shrink-0 ${isFocused ? 'text-[#245BDB]' : 'text-[#15803D]'}`}
+                />
+                <span className="truncate">{ev.title}</span>
+                <span className="text-[10.5px] text-[#646A73] tabular-nums shrink-0">
+                  {ev.allDay ? t('全天') : formatDateTimeShort(ev.startAt)}
+                </span>
+              </>
+            )
             return (
               <span
                 key={`attached-ev-${ev.eventId}`}
@@ -729,22 +741,10 @@ export const TaskChatComposer = memo(function TaskChatComposer({
                     onClick={() => onFocusAttachedEvent(ev)}
                     className="inline-flex items-center gap-1 min-w-0 flex-1 text-left cursor-pointer hover:text-[#245BDB]"
                   >
-                    <Calendar
-                      className={`w-3 h-3 shrink-0 ${isFocused ? 'text-[#245BDB]' : 'text-[#15803D]'}`}
-                    />
-                    <span className="truncate">{ev.title}</span>
-                    <span className="text-[10.5px] text-[#646A73] tabular-nums shrink-0">
-                      {ev.allDay ? t('全天') : formatDateTimeShort(ev.startAt)}
-                    </span>
+                    {label}
                   </button>
                 ) : (
-                  <>
-                    <Calendar className="w-3 h-3 text-[#15803D] shrink-0" />
-                    <span className="truncate">{ev.title}</span>
-                    <span className="text-[10.5px] text-[#646A73] tabular-nums shrink-0">
-                      {ev.allDay ? t('全天') : formatDateTimeShort(ev.startAt)}
-                    </span>
-                  </>
+                  label
                 )}
                 <button
                   type="button"

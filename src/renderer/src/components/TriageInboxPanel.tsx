@@ -31,6 +31,7 @@ import {
   type HandoffOptionCardItem
 } from '../../../shared/triage-handoff-options'
 import { STATUS_META, TOOL_META } from '../utils/ui-tokens'
+import { resolveTriageEntryKey } from '../utils/task-card-lifecycle'
 import {
   formatTriageWaitShort,
   TriageDockHeader,
@@ -343,8 +344,7 @@ export function TriageInboxPanel({
 
   const selectQueueItem = useCallback(
     (item: TriageQueueItem) => {
-      lastAppliedFocusKeyRef.current =
-        item.eventId || item.automation?.eventId || item.taskKey || item.rowId || item.itemId
+      lastAppliedFocusKeyRef.current = resolveTriageEntryKey(item)
       setSelectedId(item.itemId)
       setCustomText('')
       onSelectItem?.(item)

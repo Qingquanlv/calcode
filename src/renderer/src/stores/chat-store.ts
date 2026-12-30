@@ -5,7 +5,10 @@ import type {
   GanttRow
 } from '../../../shared/types'
 import { loadTaskViewState, saveTaskViewState } from '../utils/task-filters'
-import type { ReconcileOpenTaskCardsResult } from '../utils/task-card-lifecycle'
+import {
+  pickFallbackActiveTab,
+  type ReconcileOpenTaskCardsResult
+} from '../utils/task-card-lifecycle'
 
 export const MAX_CHAT_ATTACHMENTS = 6
 
@@ -139,29 +142,11 @@ export const useChatStore = createBoundStore<ChatUiState>((set, get) => ({
     const prev = get().openTaskTabIds
     const nextTabs = prev.filter((id) => !removeSet.has(id))
     if (nextTabs.length === prev.length) return
-    let nextActive = get().activeTaskTabId
-    if (nextActive !== 'main' && removeSet.has(nextActive)) {
-      const idx = prev.indexOf(nextActive)
-      const surviving = new Set(nextTabs)
-      let fallback: string | null = null
-      if (idx >= 0) {
-        for (let i = idx + 1; i < prev.length; i++) {
-          if (surviving.has(prev[i])) {
-            fallback = prev[i]
-            break
-          }
-        }
-        if (!fallback) {
-          for (let i = idx - 1; i >= 0; i--) {
-            if (surviving.has(prev[i])) {
-              fallback = prev[i]
-              break
-            }
-          }
-        }
-      }
-      nextActive = fallback ?? nextTabs[0] ?? 'main'
-    }
+    const active = get().activeTaskTabId
+    const nextActive =
+      active !== 'main' && removeSet.has(active)
+        ? pickFallbackActiveTab(prev, nextTabs, active)
+        : active
     const nextInspected = get().inspectedClosedTabIds.filter((id) => !removeSet.has(id))
     set({
       openTaskTabIds: nextTabs,

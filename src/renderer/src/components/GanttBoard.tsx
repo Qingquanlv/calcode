@@ -694,6 +694,12 @@ export const GanttBoard = memo(function GanttBoard({
     visibleOrderedRows
   ])
 
+  const effectiveSelectedRowId =
+    selectedRowId ??
+    (workbench?.panel === 'main' && workbench.triageExpanded
+      ? workbench.selected?.item?.rowId ?? null
+      : null)
+
   return (
     <main ref={boardRef} className="@container flex-1 min-h-0 flex flex-col bg-canvas">
       {/* Timeline Navigation & Legend Control Strip */}
@@ -942,7 +948,7 @@ export const GanttBoard = memo(function GanttBoard({
               width={leftWidth}
               isCollapsed={isLeftCollapsed}
               collapsedProjects={collapsedProjects}
-              selectedRowId={selectedRowId}
+              selectedRowId={effectiveSelectedRowId}
               locatedRows={locatedRows}
               hoveredRowId={hoveredRowId}
               onHoverRow={setHoveredRowId}
@@ -985,7 +991,7 @@ export const GanttBoard = memo(function GanttBoard({
               rangeEnd={rangeEnd}
               nowMs={liveNowMs}
               collapsedProjects={collapsedProjects}
-              selectedRowId={selectedRowId}
+              selectedRowId={effectiveSelectedRowId}
               locatedRows={locatedRows}
               hoveredRowId={hoveredRowId}
               onHoverRow={setHoveredRowId}
