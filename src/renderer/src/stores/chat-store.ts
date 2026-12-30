@@ -5,6 +5,10 @@ import type {
   GanttRow
 } from '../../../shared/types'
 import { loadTaskViewState, saveTaskViewState } from '../utils/task-filters'
+import {
+  pickFallbackActiveTab,
+  type ReconcileOpenTaskCardsResult
+} from '../utils/task-card-lifecycle'
 
 export const MAX_CHAT_ATTACHMENTS = 6
 
@@ -18,12 +22,20 @@ export interface ChatUiState {
   isAssistantOpen: boolean
   openTaskTabIds: string[]
   activeTaskTabId: string
+  /** Task tabs explicitly opened while already terminal for history inspection (session-only). */
+  inspectedClosedTabIds: string[]
   attachedChatRows: GanttRow[]
   attachedChatEvents: AttachedCalendarEventRef[]
   chatDraftInjection: ChatDraftInjection | null
   setAssistantOpen: (open: boolean | ((prev: boolean) => boolean)) => void
-  openTaskTab: (rowId: string, storage?: Storage | null) => void
+  openTaskTab: (
+    rowId: string,
+    storage?: Storage | null,
+    options?: { allowClosedInspection?: boolean }
+  ) => void
   closeTaskTab: (rowId: string, storage?: Storage | null) => void
+  closeTaskTabs: (rowIds: readonly string[], storage?: Storage | null) => void
+  reconcileTaskTabs: (result: ReconcileOpenTaskCardsResult, storage?: Storage | null) => void
   setActiveTaskTabId: (tabId: string, storage?: Storage | null) => void
   setOpenTaskTabIds: (
     next: string[] | ((prev: string[]) => string[]),
@@ -87,6 +99,7 @@ function createInitialChatState(storage?: Storage | null) {
     isAssistantOpen: true,
     openTaskTabIds: persisted.openTaskTabIds,
     activeTaskTabId: persisted.activeTaskTabId,
+    inspectedClosedTabIds: [] as string[],
     attachedChatRows: [] as GanttRow[],
     attachedChatEvents: [] as AttachedCalendarEventRef[],
     chatDraftInjection: null as ChatDraftInjection | null
@@ -101,31 +114,64 @@ export const useChatStore = createBoundStore<ChatUiState>((set, get) => ({
       isAssistantOpen: typeof open === 'function' ? open(state.isAssistantOpen) : open
     })),
 
-  openTaskTab: (rowId, storage) => {
+  openTaskTab: (rowId, storage, options) => {
     const prev = get().openTaskTabIds
     const nextTabs = prev.includes(rowId) ? prev : [...prev, rowId]
+    const prevInspected = get().inspectedClosedTabIds
+    const nextInspected = options?.allowClosedInspection
+      ? prevInspected.includes(rowId)
+        ? prevInspected
+        : [...prevInspected, rowId]
+      : prevInspected.filter((id) => id !== rowId)
     set({
       openTaskTabIds: nextTabs,
       activeTaskTabId: rowId,
+      inspectedClosedTabIds: nextInspected,
       isAssistantOpen: true
     })
     persistChatTabs(nextTabs, rowId, storage)
   },
 
   closeTaskTab: (rowId, storage) => {
+    get().closeTaskTabs([rowId], storage)
+  },
+
+  closeTaskTabs: (rowIds, storage) => {
+    if (rowIds.length === 0) return
+    const removeSet = new Set(rowIds)
     const prev = get().openTaskTabIds
-    const idx = prev.indexOf(rowId)
-    if (idx === -1) return
-    const nextTabs = prev.filter((id) => id !== rowId)
-    let nextActive = get().activeTaskTabId
-    if (nextActive === rowId) {
-      nextActive = nextTabs[idx] ?? nextTabs[idx - 1] ?? 'main'
-    }
+    const nextTabs = prev.filter((id) => !removeSet.has(id))
+    if (nextTabs.length === prev.length) return
+    const active = get().activeTaskTabId
+    const nextActive =
+      active !== 'main' && removeSet.has(active)
+        ? pickFallbackActiveTab(prev, nextTabs, active)
+        : active
+    const nextInspected = get().inspectedClosedTabIds.filter((id) => !removeSet.has(id))
     set({
       openTaskTabIds: nextTabs,
-      activeTaskTabId: nextActive
+      activeTaskTabId: nextActive,
+      inspectedClosedTabIds: nextInspected
     })
     persistChatTabs(nextTabs, nextActive, storage)
+  },
+
+  reconcileTaskTabs: (result, storage) => {
+    if (!result.changed) return
+    const prev = get()
+    const nextInspected = Array.from(result.nextInspectedClosedTabIds)
+    const tabsChanged =
+      result.nextOpenTaskTabIds.length !== prev.openTaskTabIds.length ||
+      result.nextOpenTaskTabIds.some((id, i) => prev.openTaskTabIds[i] !== id)
+    const activeChanged = result.nextActiveTaskTabId !== prev.activeTaskTabId
+    set({
+      openTaskTabIds: result.nextOpenTaskTabIds,
+      activeTaskTabId: result.nextActiveTaskTabId,
+      inspectedClosedTabIds: nextInspected
+    })
+    if (tabsChanged || activeChanged) {
+      persistChatTabs(result.nextOpenTaskTabIds, result.nextActiveTaskTabId, storage)
+    }
   },
 
   setActiveTaskTabId: (activeTaskTabId, storage) => {
@@ -135,7 +181,9 @@ export const useChatStore = createBoundStore<ChatUiState>((set, get) => ({
 
   setOpenTaskTabIds: (next, storage) => {
     const nextTabs = typeof next === 'function' ? next(get().openTaskTabIds) : next
-    set({ openTaskTabIds: nextTabs })
+    const valid = new Set(nextTabs)
+    const nextInspected = get().inspectedClosedTabIds.filter((id) => valid.has(id))
+    set({ openTaskTabIds: nextTabs, inspectedClosedTabIds: nextInspected })
     persistChatTabs(nextTabs, get().activeTaskTabId, storage)
   },
 

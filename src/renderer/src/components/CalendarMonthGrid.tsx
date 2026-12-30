@@ -22,6 +22,8 @@ export interface CalendarMonthGridProps {
   filteredEvents: CalendarEventItem[]
   selectedEventIdSet: ReadonlySet<string>
   attachedEventIds?: ReadonlySet<string>
+  linkedEventIds?: ReadonlySet<string>
+  locatedEventId?: string | null
   renderCompactEventLabel: (event: CalendarEventItem, selected: boolean, accentColor: string) => ReactNode
   eventHandlers: (event: CalendarEventItem) => {
     'data-calendar-event': string
@@ -64,6 +66,8 @@ export function CalendarMonthGrid({
   filteredEvents,
   selectedEventIdSet,
   attachedEventIds,
+  linkedEventIds,
+  locatedEventId,
   renderCompactEventLabel,
   eventHandlers,
   onMeasureWeeks,
@@ -180,11 +184,15 @@ export function CalendarMonthGrid({
                     const accentColor = pill ? pill.text : ev.calendarColor || '#3370FF'
                     const isSelected = selectedEventIdSet.has(ev.eventId)
                     const isAttached = Boolean(attachedEventIds?.has(ev.eventId))
+                    const isLinked = Boolean(linkedEventIds?.has(ev.eventId))
+                    const isLocated = locatedEventId === ev.eventId
                     return (
                       <button
                         key={`${ev.eventId}-${dayStart}`}
                         type="button"
                         {...eventHandlers(ev)}
+                        data-task-linked={isLinked ? 'true' : undefined}
+                        data-calendar-located={isLocated ? 'true' : undefined}
                         title={ev.projectName ? `[${ev.projectName}] ${ev.title}` : ev.title}
                         aria-pressed={isSelected}
                         onMouseDown={(e) => e.stopPropagation()}
@@ -217,9 +225,11 @@ export function CalendarMonthGrid({
                         className={`@container/event w-full px-1.5 py-0.5 rounded text-left text-[11px] border-l-2 truncate cursor-pointer flex items-center gap-1 transition-colors ${
                           isSelected
                             ? 'text-white ring-2 ring-[#3370FF]/40 shadow-xs'
-                            : isAttached
-                              ? 'ring-1 ring-[#15803D]/50 hover:brightness-95'
-                              : 'hover:brightness-95'
+                            : isLinked
+                              ? 'ring-2 ring-[#245BDB]/75 shadow-xs hover:brightness-95'
+                              : isAttached
+                                ? 'ring-1 ring-[#15803D]/50 hover:brightness-95'
+                                : 'hover:brightness-95'
                         }`}
                       >
                         {renderCompactEventLabel(ev, isSelected, accentColor)}

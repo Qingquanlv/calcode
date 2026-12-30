@@ -11,7 +11,11 @@ import type {
 } from '../../../shared/types'
 import type { ThreadQueueState } from '../utils/chat-queue'
 import { buildDraftKey } from '../utils/composer-scope'
-import { STATUS_META } from '../utils/ui-tokens'
+import {
+  findRowAutomation,
+  getTaskCardPresentation,
+  resolveTaskCardLifecycleState
+} from '../utils/task-card-lifecycle'
 import { clampPanelWidth, createInitialPanelState, reducePanel } from '../utils/workbench-panel'
 import { SessionDetailDrawer } from './SessionDetailDrawer'
 import { TaskChatPanel } from './TaskChatPanel'
@@ -39,6 +43,10 @@ export interface TaskRightPanelProps {
   onRemoveAttachedEvent: (eventId: string) => void
   onClearChatAttachments: () => void
   onRestoreChatAttachments?: (rows: GanttRow[], events: AttachedCalendarEventRef[]) => void
+  focusedAttachmentRowId?: string | null
+  focusedAttachmentEventId?: string | null
+  onFocusAttachedRow?: (row: GanttRow) => void
+  onFocusAttachedEvent?: (ev: AttachedCalendarEventRef) => void
   openTaskTabs: GanttRow[]
   activeTabId: string
   onSelectTab: (tabId: string) => void
@@ -47,6 +55,7 @@ export interface TaskRightPanelProps {
   windowEnd: number
   nowMs: number
   onSelectRowById: (rowId: string) => void
+  onSelectTriageItem?: (item: TriageQueueItem) => void
   onOpenCalendarDate?: (startAt: number, eventId: string) => void
   onRefreshTriage: () => void
   onBoardChanged: () => void
@@ -83,6 +92,10 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   onRemoveAttachedEvent,
   onClearChatAttachments,
   onRestoreChatAttachments,
+  focusedAttachmentRowId,
+  focusedAttachmentEventId,
+  onFocusAttachedRow,
+  onFocusAttachedEvent,
   openTaskTabs,
   activeTabId,
   onSelectTab,
@@ -91,6 +104,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   windowEnd,
   nowMs,
   onSelectRowById,
+  onSelectTriageItem,
   onOpenCalendarDate,
   onRefreshTriage,
   onBoardChanged,
@@ -113,11 +127,15 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   },[visible,main,triageOpen,selectedDecision,triageItems])
   const viewed = lastViewed.current
   const decisionRef = viewed ? { itemId:viewed.itemId, eventId:viewed.eventId, lastMessageTs:viewed.lastMessageTs } : undefined
-  const triageDock = useTriageDockBinding(workbench)
+  const triageDock = useTriageDockBinding(workbench, onSelectTriageItem)
   const openedTags = useMemo(() => {
     if (!workbench) return []
     return workbench.snapshot.tags.filter((tag) => workbench.opened.includes(`tag:${tag.id}`))
   }, [workbench])
+  const automationsByEventId = useMemo(
+    () => new Map((workbench?.snapshot.tasks ?? []).map((task) => [task.eventId, task])),
+    [workbench?.snapshot.tasks]
+  )
   const handleSummarizeProgress = useCallback(() => {
     if (!workbench || !onDeepDive) return
     const list = workbench.agenda.attention
@@ -342,7 +360,10 @@ export const TaskRightPanel = memo(function TaskRightPanel({
         <button
           type="button"
           aria-pressed={main}
-          onClick={() => workbench ? workbench.open('main') : onSelectTab('main')}
+          onClick={() => {
+            if (workbench) workbench.open('main')
+            onSelectTab('main')
+          }}
           className={`h-[34px] px-2.5 rounded-t-lg text-xs inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer border border-b-0 ${
             main
               ? 'bg-white text-[#1F2329] font-semibold border-[#E2E4E8] -mb-px pb-px'
@@ -403,18 +424,28 @@ export const TaskRightPanel = memo(function TaskRightPanel({
         <div className="min-w-max flex items-end gap-1 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
           {openTaskTabs.map((tabRow) => {
             const isActive = activeTabId === tabRow.rowId
-            const statusMeta = STATUS_META[tabRow.status]
+            const lifecycleState = resolveTaskCardLifecycleState(
+              tabRow,
+              findRowAutomation(tabRow, automationsByEventId),
+              workbench?.byRow.get(tabRow.rowId) ?? null
+            )
+            const presentation = getTaskCardPresentation(lifecycleState)
             return (
               <div
                 key={tabRow.rowId}
                 ref={isActive ? activeTaskTabRef : undefined}
                 data-task-tab={tabRow.rowId}
+                data-task-card-state={presentation.state}
                 onContextMenu={(e) => handleTabContextMenu(e, tabRow.taskTitle)}
-                title={`[${tabRow.projectName || t('未关联项目')}] ${tabRow.taskTitle}`}
+                title={`[${tabRow.projectName || t('未关联项目')}] ${tabRow.taskTitle} · ${presentation.label}`}
                 className={`group h-[34px] max-w-[min(168px,100%)] pl-2.5 pr-1.5 rounded-t-lg text-xs inline-flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer border border-b-0 ${
                   isActive
-                    ? 'bg-white text-[#1F2329] font-semibold border-[#E2E4E8] -mb-px pb-px'
-                    : 'bg-transparent text-[#646A73] hover:text-[#1F2329] hover:bg-[#EAECEF] border-transparent'
+                    ? presentation.tone === 'error'
+                      ? 'bg-[#FFF5F5] text-[#B42318] font-semibold border-[#FECACA] -mb-px pb-px'
+                      : 'bg-white text-[#1F2329] font-semibold border-[#E2E4E8] -mb-px pb-px'
+                    : presentation.tone === 'error'
+                      ? 'bg-[#FEF2F2]/70 text-[#B42318] hover:bg-[#FEE2E2] border-[#FECACA]/70'
+                      : 'bg-transparent text-[#646A73] hover:text-[#1F2329] hover:bg-[#EAECEF] border-transparent'
                 }`}
               >
                 <button
@@ -424,17 +455,25 @@ export const TaskRightPanel = memo(function TaskRightPanel({
                   onClick={() => onSelectTab(tabRow.rowId)}
                 >
                   <span
-                    style={{ backgroundColor: statusMeta.dot }}
-                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: presentation.dotColor }}
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${presentation.pulse ? 'animate-pulse' : ''}`}
                   />
-                  <span className="truncate flex-1">{tabRow.taskTitle}</span>
+                  <span
+                    className={`truncate flex-1 ${
+                      presentation.isTerminal ? 'line-through opacity-75' : ''
+                    }`}
+                  >
+                    {tabRow.taskTitle}
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onCloseTaskTab(tabRow.rowId)}
                   aria-label={t('关闭 {0}', tabRow.taskTitle)}
                   className={`p-0.5 rounded hover:bg-[#E2E4E8] text-[#8F959E] hover:text-[#1F2329] transition-opacity cursor-pointer shrink-0 ${
-                    isActive ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
+                    isActive || presentation.isTerminal
+                      ? 'opacity-100'
+                      : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'
                   }`}
                 >
                   <X className="w-3 h-3" />
@@ -492,6 +531,10 @@ export const TaskRightPanel = memo(function TaskRightPanel({
             onUnbind={onUnbind}
             onOpenSettings={onOpenSettings}
             onSummaryUpdated={onSummaryUpdated}
+            onOpenCalendarDate={onOpenCalendarDate}
+            onBoardChanged={onBoardChanged}
+            onCalendarMutated={onCalendarMutated}
+            onRefreshTriage={onRefreshTriage}
             onToast={onToast}
           />
         ))}
@@ -541,6 +584,10 @@ export const TaskRightPanel = memo(function TaskRightPanel({
           onRemoveAttachedEvent={onRemoveAttachedEvent}
           onClearChatAttachments={onClearChatAttachments}
           onRestoreChatAttachments={onRestoreChatAttachments}
+          focusedAttachmentRowId={focusedAttachmentRowId}
+          focusedAttachmentEventId={focusedAttachmentEventId}
+          onFocusAttachedRow={onFocusAttachedRow}
+          onFocusAttachedEvent={onFocusAttachedEvent}
           onRefreshTriage={onRefreshTriage}
           onOpenNativeByRowId={handleOpenNativeByRowId}
           onBoardChanged={onBoardChanged}

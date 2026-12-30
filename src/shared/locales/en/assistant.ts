@@ -37,6 +37,7 @@ export default {
   '当前状态': 'Current status',
   '计划时长': 'Planned time',
   '打开任务详情': 'Open task details',
+  '点击定位到左侧视图与待决策': 'Click to locate in Calendar, Gantt, and Triage',
   '日报和周报包含该时段内所有已关联任务，不受看板筛选影响。': 'Daily and weekly reviews cover all linked tasks in the period, regardless of board filters.',
   '报告来源': 'Report sources',
   '该会话不在当前筛选结果中': 'This session is outside the current board filters or dates',

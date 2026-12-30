@@ -1,5 +1,5 @@
 import { t } from '../../../shared/i18n'
-import type { CalendarEventAutomation, CalendarEventItem } from '../../../shared/types'
+import type { CalendarEventAutomation, CalendarEventItem, SessionStatus } from '../../../shared/types'
 
 export type CalendarTaskStatusBucket = 'not_started' | 'in_progress' | 'completed'
 
@@ -27,7 +27,8 @@ export const ALL_CALENDAR_STATUS_BUCKETS: readonly CalendarTaskStatusBucket[] = 
 export function resolveCalendarTaskStatus(
   eventId: string,
   automation: CalendarEventAutomation | null | undefined,
-  completedManualEventIds?: ReadonlySet<string>
+  completedManualEventIds?: ReadonlySet<string>,
+  liveRowStatus?: SessionStatus | null
 ): ResolvedCalendarTaskStatus {
   const runState = automation?.runState ?? null
   const status = automation?.status ?? null
@@ -41,15 +42,23 @@ export function resolveCalendarTaskStatus(
   if (completedManualEventIds?.has(eventId)) {
     return { bucket: 'completed', detail: 'completed' }
   }
+  if (liveRowStatus === 'completed') {
+    return { bucket: 'completed', detail: 'completed' }
+  }
+  if (liveRowStatus === 'cancelled') {
+    return { bucket: 'completed', detail: 'closed_cancelled' }
+  }
 
-  if (runState === 'failed' || runState === 'blocked' || status === 'failed') {
+  if (runState === 'failed' || runState === 'blocked' || status === 'failed' || liveRowStatus === 'error') {
     return { bucket: 'in_progress', detail: 'failed' }
   }
   if (
     runState === 'waiting_human' ||
     runState === 'ready' ||
     runState === 'in_review' ||
-    status === 'interrupted'
+    status === 'interrupted' ||
+    liveRowStatus === 'questioning' ||
+    liveRowStatus === 'answered'
   ) {
     return { bucket: 'in_progress', detail: 'needs_attention' }
   }
@@ -58,7 +67,8 @@ export function resolveCalendarTaskStatus(
     status === 'running' ||
     status === 'created' ||
     runState === 'running' ||
-    runState === 'stopping'
+    runState === 'stopping' ||
+    liveRowStatus === 'answering'
   ) {
     return { bucket: 'in_progress', detail: 'running' }
   }
@@ -91,7 +101,8 @@ export function toggleCalendarStatusBucket(
 export function countCalendarEventsByStatus(
   events: readonly CalendarEventItem[],
   automationsMap: Record<string, CalendarEventAutomation>,
-  completedManualEventIds?: ReadonlySet<string>
+  completedManualEventIds?: ReadonlySet<string>,
+  liveStatusByEventId?: ReadonlyMap<string, SessionStatus>
 ): Record<CalendarTaskStatusBucket, number> {
   const counts: Record<CalendarTaskStatusBucket, number> = {
     not_started: 0,
@@ -102,7 +113,8 @@ export function countCalendarEventsByStatus(
     const { bucket } = resolveCalendarTaskStatus(
       ev.eventId,
       automationsMap[ev.eventId],
-      completedManualEventIds
+      completedManualEventIds,
+      liveStatusByEventId?.get(ev.eventId)
     )
     counts[bucket] += 1
   }
@@ -113,7 +125,8 @@ export function filterCalendarEventsByStatus(
   events: readonly CalendarEventItem[],
   automationsMap: Record<string, CalendarEventAutomation>,
   completedManualEventIds: ReadonlySet<string> | undefined,
-  activeBuckets: ReadonlySet<CalendarTaskStatusBucket>
+  activeBuckets: ReadonlySet<CalendarTaskStatusBucket>,
+  liveStatusByEventId?: ReadonlyMap<string, SessionStatus>
 ): CalendarEventItem[] {
   if (activeBuckets.size >= ALL_CALENDAR_STATUS_BUCKETS.length) {
     return events as CalendarEventItem[]
@@ -122,7 +135,8 @@ export function filterCalendarEventsByStatus(
     const { bucket } = resolveCalendarTaskStatus(
       ev.eventId,
       automationsMap[ev.eventId],
-      completedManualEventIds
+      completedManualEventIds,
+      liveStatusByEventId?.get(ev.eventId)
     )
     return activeBuckets.has(bucket)
   })
@@ -141,10 +155,26 @@ export function calendarStatusBucketLabel(bucket: CalendarTaskStatusBucket): str
 
 export function calendarTaskStatusLabel(
   resolved: ResolvedCalendarTaskStatus,
-  automation?: CalendarEventAutomation | null
+  automation?: CalendarEventAutomation | null,
+  liveRowStatus?: SessionStatus | null
 ): string {
   if (resolved.detail === 'closed_cancelled') {
     return automation?.runState === 'dropped' ? t('已放弃') : t('已取消')
+  }
+  if (resolved.detail === 'failed') {
+    return t('报错')
+  }
+  if (resolved.detail === 'needs_attention') {
+    if (liveRowStatus === 'questioning' || automation?.runState === 'waiting_human') {
+      return t('反问中')
+    }
+    if (automation?.status === 'interrupted') {
+      return t('启动中断')
+    }
+    return t('待验收')
+  }
+  if (resolved.detail === 'running' && automation?.runState === 'stopping') {
+    return t('停止中')
   }
   return calendarStatusBucketLabel(resolved.bucket)
 }

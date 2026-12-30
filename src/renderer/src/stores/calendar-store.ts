@@ -12,6 +12,7 @@ export interface CalendarFocusTarget {
   eventId: string | null
   startAt: number
   nonce: number
+  clearSelection?: boolean
 }
 
 export interface CalendarUiState {

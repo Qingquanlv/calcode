@@ -91,6 +91,10 @@ export interface TaskChatPanelProps {
   onRemoveAttachedEvent?: (eventId: string) => void
   onClearChatAttachments?: () => void
   onRestoreChatAttachments?: (rows: GanttRow[], events: AttachedCalendarEventRef[]) => void
+  focusedAttachmentRowId?: string | null
+  focusedAttachmentEventId?: string | null
+  onFocusAttachedRow?: (row: GanttRow) => void
+  onFocusAttachedEvent?: (ev: AttachedCalendarEventRef) => void
   onRefreshTriage?: () => void
   onOpenNativeByRowId?: (rowId: string, options?: { preserveClipboard?: boolean }) => void
   onBoardChanged?: () => void
@@ -137,6 +141,10 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   onRemoveAttachedEvent,
   onClearChatAttachments,
   onRestoreChatAttachments,
+  focusedAttachmentRowId,
+  focusedAttachmentEventId,
+  onFocusAttachedRow,
+  onFocusAttachedEvent,
   onRefreshTriage,
   onOpenNativeByRowId,
   onBoardChanged,
@@ -1119,6 +1127,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           onOpenNativeByRowId={onOpenNativeByRowId}
           onDeepDiveInMainChat={handleDeepDiveInMainChat}
           onBoardChanged={onBoardChanged}
+          onCalendarMutated={onCalendarMutated}
           onToast={onToast}
         />
       )}
@@ -1181,6 +1190,10 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           onRemoveAttachedRow={onRemoveAttachedRow}
           onRemoveAttachedEvent={onRemoveAttachedEvent}
           onClearChatAttachments={onClearChatAttachments}
+          focusedAttachmentRowId={focusedAttachmentRowId}
+          focusedAttachmentEventId={focusedAttachmentEventId}
+          onFocusAttachedRow={onFocusAttachedRow}
+          onFocusAttachedEvent={onFocusAttachedEvent}
           getPreviousUserMessage={getPreviousUserMessage}
           onError={setError}
         />

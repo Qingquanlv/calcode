@@ -31,6 +31,7 @@ import {
   type HandoffOptionCardItem
 } from '../../../shared/triage-handoff-options'
 import { STATUS_META, TOOL_META } from '../utils/ui-tokens'
+import { resolveTriageEntryKey } from '../utils/task-card-lifecycle'
 import {
   formatTriageWaitShort,
   TriageDockHeader,
@@ -49,6 +50,7 @@ export interface TriageInboxPanelProps {
   onOpenNativeByRowId: (rowId: string, options?: { preserveClipboard?: boolean }) => void
   onDeepDiveInMainChat?: (prefillText: string) => void
   onBoardChanged: () => void
+  onCalendarMutated?: () => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
 
@@ -137,6 +139,7 @@ export function TriageInboxPanel({
   onOpenNativeByRowId,
   onDeepDiveInMainChat,
   onBoardChanged,
+  onCalendarMutated,
   onToast
 }: TriageInboxPanelProps) {
   const {
@@ -225,13 +228,18 @@ export function TriageInboxPanel({
       (item) =>
         item.itemId === focusItemKey ||
         item.eventId === focusItemKey ||
+        item.automation?.eventId === focusItemKey ||
+        item.taskKey === focusItemKey ||
         item.rowId === focusItemKey
     )
     if (match) {
       lastAppliedFocusKeyRef.current = focusItemKey
       setSelectedId(match.itemId)
+      if (blockersOnly && match.status === 'answered' && !match.lastReplyError) {
+        setBlockersOnly(false)
+      }
     }
-  }, [focusItemKey, allAvailableItems])
+  }, [focusItemKey, allAvailableItems, blockersOnly])
 
   const blockerCount = useMemo(
     () =>
@@ -336,6 +344,7 @@ export function TriageInboxPanel({
 
   const selectQueueItem = useCallback(
     (item: TriageQueueItem) => {
+      lastAppliedFocusKeyRef.current = resolveTriageEntryKey(item)
       setSelectedId(item.itemId)
       setCustomText('')
       onSelectItem?.(item)
@@ -522,6 +531,7 @@ export function TriageInboxPanel({
       advanceToNext(item)
       onResolved?.(item, markCompleted ? 'complete' : 'dismiss', { ok: true })
       if (markCompleted) {
+        onCalendarMutated?.()
         onBoardChanged()
         onToast(t('已验收完成：{0}', item.taskTitle), 'success')
       } else {
@@ -577,6 +587,7 @@ export function TriageInboxPanel({
       }
       advanceToNext(item)
       onRefresh()
+      onCalendarMutated?.()
       onBoardChanged()
     } catch (err) {
       onToast(err instanceof Error ? err.message : t('关闭任务失败'), 'error')
@@ -618,6 +629,7 @@ export function TriageInboxPanel({
       onToast(t('已将报错发送给子智能体继续修复'), 'success')
       advanceToNext(item)
       onRefresh()
+      onCalendarMutated?.()
       onBoardChanged()
     } catch (err) {
       onToast(err instanceof Error ? err.message : t('发送失败'), 'error')
@@ -697,6 +709,7 @@ export function TriageInboxPanel({
       onToast(t('已触发启动：{0}', item.taskTitle), 'success')
       advanceToNext(item)
       onRefresh()
+      onCalendarMutated?.()
       onBoardChanged()
     } catch (err) {
       onToast(err instanceof Error ? err.message : t('启动任务失败'), 'error')
@@ -728,6 +741,7 @@ export function TriageInboxPanel({
       onToast(t('已取消任务：{0}', item.taskTitle), 'info')
       advanceToNext(item)
       onRefresh()
+      onCalendarMutated?.()
       onBoardChanged()
     } catch (err) {
       onToast(err instanceof Error ? err.message : t('取消任务失败'), 'error')
@@ -909,6 +923,17 @@ export function TriageInboxPanel({
     ? `#${activeItem.tagName}`
     : activeItem?.projectName || null
 
+  const handleToggleCollapsed = () => {
+    const nextCollapsed = !collapsed
+    setCollapsed(nextCollapsed)
+    if (!nextCollapsed) {
+      const target = activeItem ?? visibleItems[0] ?? allAvailableItems[0] ?? null
+      if (target) {
+        selectQueueItem(target)
+      }
+    }
+  }
+
   return (
     <div
       data-triage-dock=""
@@ -918,7 +943,7 @@ export function TriageInboxPanel({
       <div className="rounded-xl border border-[#DCE2EC] bg-white shadow-[0_2px_10px_rgba(15,23,42,0.05)] overflow-hidden">
         <TriageDockHeader
           collapsed={collapsed}
-          onToggleCollapsed={() => setCollapsed((v) => !v)}
+          onToggleCollapsed={handleToggleCollapsed}
           headerItem={headerItem}
           activeItem={activeItem}
           activeIndex={activeIndex}
@@ -991,9 +1016,23 @@ export function TriageInboxPanel({
                 )}
 
                 {/* Clean Context Header: omit duplicated title & ETR when already highlighted in top queue strip */}
-                <div className="space-y-1">
+                <div
+                  className="space-y-1"
+                  onClick={(e) => {
+                    if (queueStripShown) return
+                    const target = e.target as HTMLElement | null
+                    if (target?.closest('button, a')) return
+                    selectQueueItem(activeItem)
+                  }}
+                >
                   {!queueStripShown && (
-                    <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      data-triage-card-header={activeItem.itemId}
+                      onClick={() => selectQueueItem(activeItem)}
+                      title={`${activeItem.taskTitle} · ${t('点击定位到左侧视图与待决策')}`}
+                      className="w-full flex items-center justify-between gap-2 -mx-1.5 px-1.5 py-1 rounded-lg hover:bg-[#EDF3FF] transition-colors cursor-pointer text-left group"
+                    >
                       <div className="flex items-center gap-1.5 min-w-0">
                         {activeCategoryMeta && (
                           <span
@@ -1003,7 +1042,7 @@ export function TriageInboxPanel({
                         )}
                         <span
                           data-triage-card-title=""
-                          className="text-[13px] font-semibold text-[#1F2329] leading-snug truncate"
+                          className="text-[13px] font-semibold text-[#1F2329] group-hover:text-[#245BDB] leading-snug truncate"
                         >
                           {activeItem.taskTitle}
                         </span>
@@ -1017,7 +1056,7 @@ export function TriageInboxPanel({
                           <span>{activeEtr}</span>
                         </span>
                       )}
-                    </div>
+                    </button>
                   )}
 
                   <div className="flex items-center justify-between gap-2 text-[11px] text-[#646A73]">
