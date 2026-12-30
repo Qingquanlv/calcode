@@ -96,6 +96,25 @@ type WebSpeechCtor = new () => WebSpeechRecognitionLike
 type SubscriptionKey = keyof typeof IPC_EVENTS
 type EventListener = (...args: unknown[]) => void
 
+function androidVoiceError(reason?: string): string {
+  switch (reason) {
+    case 'retry-system':
+      return t('没听清。再点一次麦克风，用系统默认设置重试。')
+    case 'no-match':
+      return t('未检测到语音输入，请靠近麦克风重试')
+    case 'permission':
+      return t('请在系统设置中允许 CalCode 使用麦克风。')
+    case 'audio':
+      return t('无法打开麦克风录音，请检查音频输入设备')
+    case 'busy':
+      return t('语音识别正在使用中，请稍后重试。')
+    case 'unavailable':
+      return t('系统语音识别不可用，请检查语音服务或使用输入法听写。')
+    default:
+      return t('语音识别异常中断，请重试')
+  }
+}
+
 function getRuntimeWindow() {
   return typeof window === 'undefined' ? undefined : window
 }
@@ -567,7 +586,11 @@ export class RemoteClientController {
     window.__calcodeDispatchNativeEvent = (channel: string, payloadJson: string) => {
       try {
         const parsed: unknown = payloadJson ? JSON.parse(payloadJson) : []
-        this.hub.emit(channel, Array.isArray(parsed) ? parsed : [parsed])
+        const args = Array.isArray(parsed) ? parsed : [parsed]
+        if (channel === IPC_EVENTS.onVoiceInputEvent && args[0]?.type === 'error') {
+          args[0] = { type: 'error', error: androidVoiceError(args[0].error) }
+        }
+        this.hub.emit(channel, args)
       } catch {
         // Ignore malformed native event
       }

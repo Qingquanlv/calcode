@@ -37,6 +37,34 @@ import type { ThreadQueueState } from '../../utils/chat-queue'
 import { SessionDetailDrawer } from '../SessionDetailDrawer'
 import { TaskChatPanel } from '../TaskChatPanel'
 
+const THREAD_PAGE_SIZE = 5
+
+function useThreadPage<T>(items: T[], label: string) {
+  const [page, setPage] = useState(1)
+  const pages = Math.max(1, Math.ceil(items.length / THREAD_PAGE_SIZE))
+  const current = Math.min(page, pages)
+  // A live refresh or reading the last unread thread can remove the current page.
+  useEffect(() => {
+    if (page > pages) setPage(pages)
+  }, [page, pages])
+
+  return {
+    items: items.slice((current - 1) * THREAD_PAGE_SIZE, current * THREAD_PAGE_SIZE),
+    reset: () => setPage(1),
+    controls: pages > 1 && (
+      <nav className="thread-pager" aria-label={label}>
+        <button type="button" disabled={current === 1} onClick={() => setPage(current - 1)}>
+          {t('上一页')}
+        </button>
+        <span aria-live="polite">{current} / {pages}</span>
+        <button type="button" disabled={current === pages} onClick={() => setPage(current + 1)}>
+          {t('下一页')}
+        </button>
+      </nav>
+    )
+  }
+}
+
 export interface MobileChatViewProps {
   toolbar?: ReactNode
   mainChat: boolean
@@ -165,7 +193,6 @@ export function MobileChatView({
     }
   }, [baseline, storageKey, seen])
   const [searchQuery, setSearchQuery] = useState('')
-  const [showAllActiveTags, setShowAllActiveTags] = useState(false)
   const [showClosedTags, setShowClosedTags] = useState(false)
   const [triageDockCollapsed, setTriageDockCollapsed] = useState(true)
   const [titleExpanded, setTitleExpanded] = useState(false)
@@ -304,15 +331,20 @@ export function MobileChatView({
                     ? t('待验收')
                     : rollup === 'ready_to_close'
                       ? t('待整单收口')
-                      : t('{0} 项', tagRows.length)
-        return { tag, tagRows, rollup, statusText }
+                      : tag.goal ? t('{0} 项', tagRows.length) : null
+        const activity = tagRows.reduce(
+          (latest, row) => Math.max(latest, row.lastMessageTs ?? row.startedAt ?? 0),
+          Math.max(tag.updatedAt, tag.createdAt, tag.closedAt ?? 0)
+        )
+        return { tag, tagRows, rollup, statusText, activity }
       })
+      .sort((a, b) => b.activity - a.activity || (rollupOrder[a.rollup] ?? 5) - (rollupOrder[b.rollup] ?? 5))
     if (!entries.length) return null
-    const active = entries
-      .filter((e) => e.rollup !== 'closed')
-      .sort((a, b) => (rollupOrder[a.rollup] ?? 5) - (rollupOrder[b.rollup] ?? 5))
-    const closed = entries.filter((e) => e.rollup === 'closed')
-    return { q, total: entries.length, active, closed }
+    // Search across both groups, with a single five-result limit.
+    return {
+      primary: q ? entries : entries.filter((e) => e.rollup !== 'closed'),
+      closed: q ? [] : entries.filter((e) => e.rollup === 'closed')
+    }
   }, [tags, rows, searchQuery, onSelectTagId])
 
   const selectedRow = useMemo(
@@ -339,6 +371,14 @@ export function MobileChatView({
       (a, b) => (b.lastMessageTs ?? b.startedAt ?? 0) - (a.lastMessageTs ?? a.startedAt ?? 0)
     )
   }, [rows, searchQuery])
+
+  const unread = (r: GanttRow) => (r.lastMessageTs ?? 0) > (seen[r.rowId] ?? baseline)
+  const unreadCount = rows.filter((r) => r.sessionId && r.tool && unread(r)).length
+  const visible = onlyUnread ? sessionRows.filter(unread) : sessionRows
+  const tagPage = useThreadPage(tagGroups?.primary ?? [], t('标签主会话'))
+  const closedLabel = t('已收口标签 ({0})', tagGroups?.closed.length ?? 0)
+  const closedPage = useThreadPage(tagGroups?.closed ?? [], closedLabel)
+  const taskPage = useThreadPage(visible, t('任务会话'))
 
   // If a specific task sub-session is active, render full-screen mobile sub-session drawer
   if (selectedRow) {
@@ -424,9 +464,6 @@ export function MobileChatView({
     )
   }
 
-  const unread = (r: GanttRow) => (r.lastMessageTs ?? 0) > (seen[r.rowId] ?? baseline)
-  const unreadCount = rows.filter((r) => r.sessionId && r.tool && unread(r)).length
-  const visible = onlyUnread ? sessionRows.filter(unread) : sessionRows
   if (activeTag)
     return (
       <>
@@ -436,7 +473,7 @@ export function MobileChatView({
               <ArrowLeft size={20} />
             </button>
             <div className="conversation-title">
-              <strong className="text-base truncate">{activeTag.name}</strong>
+              <strong className="block text-base font-medium break-words">{activeTag.name}</strong>
               <span className="conversation-meta">{t('标签主会话')}</span>
             </div>
             <button
@@ -633,36 +670,38 @@ export function MobileChatView({
     return (
       <>
         {renderHeader(
-          <div className="conversation-heading">
+          <div className="conversation-heading main-chat-heading">
             <button className="square" onClick={() => onMainChat(false)} aria-label={t('返回')}>
               <ArrowLeft size={20} />
             </button>
             <div className="conversation-title">
-              <strong className="text-base">{t('主会话')}</strong>
+              <strong className="text-base font-semibold">{t('主会话')}</strong>
               <span className="conversation-meta">{t('主会话助手')}</span>
             </div>
-            {onQuickCreate && !isReadOnly && (
-              <button
-                type="button"
-                className="square"
-                onClick={onQuickCreate}
-                aria-label={t('新建任务')}
-                title={t('新建任务')}
-              >
-                <Plus size={19} />
-              </button>
-            )}
-            {onOpenMemoryGovernance && (
-              <button
-                type="button"
-                className="square"
-                onClick={onOpenMemoryGovernance}
-                aria-label={t('记忆治理')}
-                title={t('记忆治理')}
-              >
-                <Brain size={19} />
-              </button>
-            )}
+            <div className="flex justify-end">
+              {onQuickCreate && !isReadOnly && (
+                <button
+                  type="button"
+                  className="square"
+                  onClick={onQuickCreate}
+                  aria-label={t('新建任务')}
+                  title={t('新建任务')}
+                >
+                  <Plus size={19} />
+                </button>
+              )}
+              {onOpenMemoryGovernance && (
+                <button
+                  type="button"
+                  className="square"
+                  onClick={onOpenMemoryGovernance}
+                  aria-label={t('记忆治理')}
+                  title={t('记忆治理')}
+                >
+                  <Brain size={19} />
+                </button>
+              )}
+            </div>
           </div>
         )}
         <div
@@ -721,14 +760,17 @@ export function MobileChatView({
   return (
     <>
       {!toolbar && renderHeader()}
-      <div className="mw mobile-chat-surface flex-1 min-h-0 mobile-scroll-y pb-4">
+      <div className="mw mobile-chat-surface mobile-thread-list flex-1 min-h-0 mobile-scroll-y pb-4">
         {toolbar}
         <div className="subbar subbar-chat">
           <button
             type="button"
             className="scope-pill"
             aria-pressed={onlyUnread}
-            onClick={() => setOnlyUnread(!onlyUnread)}
+            onClick={() => {
+              setOnlyUnread(!onlyUnread)
+              taskPage.reset()
+            }}
           >
             <span>
               {onlyUnread ? t('仅看未读') : t('全部会话')} · {t('{0} 未读', unreadCount)}
@@ -742,7 +784,12 @@ export function MobileChatView({
             <input
               type="search"
               value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
+              onChange={(e) => {
+                setSearchQuery(e.target.value)
+                tagPage.reset()
+                closedPage.reset()
+                taskPage.reset()
+              }}
               aria-label={t('搜索任务会话、项目或智能体...')}
               placeholder={t('搜索会话或项目')}
             />
@@ -761,8 +808,8 @@ export function MobileChatView({
             <button
               type="button"
               onClick={onOpenMemoryGovernance}
-              className="w-full mt-2 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-medium cursor-pointer"
-              style={{ backgroundColor: 'var(--m-warn-container)', color: 'var(--m-warn)' }}
+              className="w-full min-h-11 justify-between text-mobile-meta"
+              style={{ color: 'var(--m-warn)' }}
             >
               <span className="inline-flex items-center gap-1.5">
                 <Brain size={15} />
@@ -772,11 +819,8 @@ export function MobileChatView({
             </button>
           )}
           {tagGroups && onSelectTagId && (() => {
-            const { q, total, active: activeTags, closed: closedTags } = tagGroups
-            const activeExpanded = showAllActiveTags || Boolean(q)
-            const visibleActiveTags = activeExpanded ? activeTags : activeTags.slice(0, 5)
-            const hiddenActiveCount = Math.max(0, activeTags.length - visibleActiveTags.length)
-            const renderTagButton = ({ tag, tagRows, rollup, statusText }: (typeof activeTags)[number]) => (
+            const { primary, closed } = tagGroups
+            const renderTagButton = ({ tag, tagRows, rollup, statusText }: (typeof primary)[number]) => (
               <button
                 key={tag.id}
                 type="button"
@@ -791,52 +835,39 @@ export function MobileChatView({
                   <Tag size={20} />
                 </span>
                 <span className="lines">
-                  <span className="ts">{statusText}</span>
+                  {statusText && <span className="ts">{statusText}</span>}
                   <b>{tag.name}</b>
                   <small>{tag.goal || t('{0} 项', tagRows.length)}</small>
                 </span>
               </button>
             )
             return (
-              <div className="mt-3 space-y-1.5" data-mobile-tag-list="">
+              <div data-mobile-tag-list="">
                 <div className="heading">
                   <h2>
                     {t('标签主会话')}
-                    <small>{activeTags.length || total}</small>
+                    <small>{primary.length || closed.length}</small>
                   </h2>
                 </div>
-                {visibleActiveTags.map(renderTagButton)}
-                {!q && activeTags.length > 5 && (
-                  <button
-                    type="button"
-                    data-mobile-more-tags-toggle=""
-                    aria-expanded={activeExpanded}
-                    className="closed-tags-toggle"
-                    onClick={() => setShowAllActiveTags((prev) => !prev)}
-                  >
-                    <span>
-                      {activeExpanded ? t('收起更多标签') : t('展开其余 {0} 个标签', hiddenActiveCount)}
-                    </span>
-                    {activeExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                  </button>
-                )}
-                {closedTags.length > 0 && (
+                {tagPage.items.map(renderTagButton)}
+                {tagPage.controls}
+                {closed.length > 0 && (
                   <div className="closed-tags-group">
-                    {q ? (
-                      <div className="sub px-1 pt-1">{t('已收口标签 ({0})', closedTags.length)}</div>
-                    ) : (
-                      <button
-                        type="button"
-                        data-mobile-closed-tags-toggle=""
-                        aria-expanded={showClosedTags}
-                        className="closed-tags-toggle"
-                        onClick={() => setShowClosedTags((prev) => !prev)}
-                      >
-                        <span>{t('已收口标签 ({0})', closedTags.length)}</span>
-                        {showClosedTags ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                      </button>
-                    )}
-                    {(showClosedTags || Boolean(q)) && closedTags.map(renderTagButton)}
+                    <button
+                      type="button"
+                      data-mobile-closed-tags-toggle=""
+                      aria-expanded={showClosedTags}
+                      className="closed-tags-toggle"
+                      onClick={() => {
+                        setShowClosedTags((prev) => !prev)
+                        closedPage.reset()
+                      }}
+                    >
+                      <span>{closedLabel}</span>
+                      {showClosedTags ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                    </button>
+                    {showClosedTags && closedPage.items.map(renderTagButton)}
+                    {showClosedTags && closedPage.controls}
                   </div>
                 )}
               </div>
@@ -860,7 +891,7 @@ export function MobileChatView({
           {visible.length === 0 && (
             <p className="empty">{onlyUnread ? t('暂无未读会话') : t('暂无关联的子会话')}</p>
           )}
-          {visible.map((row) => {
+          {taskPage.items.map((row) => {
             const last = row.turns[row.turns.length - 1]
             const preview =
               last?.waitingPrompt || last?.assistantPreview || last?.userPreview || row.summary?.progress
@@ -898,6 +929,7 @@ export function MobileChatView({
               </button>
             )
           })}
+          {taskPage.controls}
         </section>
       </div>
     </>

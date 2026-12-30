@@ -131,7 +131,8 @@ export function MobileTaskDetailSheet({
   const [followup, setFollowup] = useState('')
   const [savingSchedule, setSavingSchedule] = useState(false)
   const [busyAction, setBusyAction] = useState<string | null>(null)
-  const [delivery, setDelivery] = useState<SubtaskDeliverySnapshot | null>(null)
+  // Undefined reserves space while the worktree lookup is in flight. Null means no delivery.
+  const [delivery, setDelivery] = useState<SubtaskDeliverySnapshot | null>()
 
   useEffect(() => {
     if (!target) return
@@ -154,7 +155,7 @@ export function MobileTaskDetailSheet({
   ])
 
   useEffect(() => {
-    setDelivery(null)
+    setDelivery(undefined)
     if (!eventId) return
     let cancelled = false
     void window.api
@@ -162,7 +163,9 @@ export function MobileTaskDetailSheet({
       .then((snap) => {
         if (!cancelled) setDelivery(snap)
       })
-      .catch(() => undefined)
+      .catch(() => {
+        if (!cancelled) setDelivery(null)
+      })
     return () => {
       cancelled = true
     }
@@ -225,6 +228,7 @@ export function MobileTaskDetailSheet({
           ? clock(event.endAt)
           : toLocalInput(event.endAt).replace('T', ' ')))
   const hasSession = !!(row?.tool && row.sessionId)
+  const loadingDelivery = Boolean(eventId && hasSession && delivery === undefined)
   const appendNotes = !hasSession && !automation?.createdSessionId
   const canAttach = row && automation && singlePlannedBlock(row)?.eventId === automation.eventId &&
     !isSubtaskClosed(automation) && automation.runState !== 'stopping' && !(appendNotes && event?.isReadOnly)
@@ -501,29 +505,22 @@ export function MobileTaskDetailSheet({
             text={notesText}
           />
         )}
-        {/* P1 Git Worktree / PR / CI Delivery Card */}
-        {(delivery?.worktree || delivery?.pr || automation?.prUrl) && (
-          <div
-            className="p-3 rounded-2xl space-y-1.5 text-mobile-meta"
-            style={{
-              backgroundColor: 'var(--m-surface-elevated)',
-              border: '1px solid var(--m-border)'
-            }}
-          >
+        {(loadingDelivery || delivery?.worktree || delivery?.pr || automation?.prUrl) && (
+          <div className="detail-delivery" aria-busy={loadingDelivery}>
             {delivery?.worktree && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-mono truncate">
-                  <GitBranch className="w-3.5 h-3.5 shrink-0" />
-                  {delivery.worktree.branch || 'worktree'}
-                </span>
-                <span style={{ color: 'var(--m-text-secondary)' }}>
-                  {t('改动 {0} · 领先 {1}', delivery.worktree.dirtyFiles, delivery.worktree.aheadCount)}
-                </span>
+              <div className="flex gap-1.5">
+                <GitBranch className="size-3.5 mt-0.5 shrink-0" />
+                <div className="min-w-0">
+                  <div className="font-mono">{delivery.worktree.branch || 'worktree'}</div>
+                  <span className="tabular-nums text-[var(--m-text-secondary)]">
+                    {t('改动 {0} · 领先 {1}', delivery.worktree.dirtyFiles, delivery.worktree.aheadCount)}
+                  </span>
+                </div>
               </div>
             )}
             {(delivery?.pr || automation?.prUrl) && (
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-x-2">
+                <span className="inline-flex min-w-0 items-center gap-1.5">
                   <GitPullRequest className="w-3.5 h-3.5 shrink-0" />
                   <span>
                     #{delivery?.pr?.number ?? automation?.prNumber}{' '}
@@ -535,7 +532,7 @@ export function MobileTaskDetailSheet({
                     href={(delivery?.pr?.url || automation?.prUrl)!}
                     target="_blank"
                     rel="noreferrer"
-                    className="inline-flex items-center gap-1 font-medium"
+                    className="inline-flex min-h-10 items-center gap-1 text-mobile-meta"
                     style={{ color: 'var(--m-primary)' }}
                   >
                     <span>{t('查看 PR')}</span>

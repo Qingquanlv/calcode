@@ -30,7 +30,8 @@ class CalCodeBridge(
     private val context: Context,
     private val webView: WebView,
     private val onThemeChanged: (Boolean) -> Unit,
-    private val requestAudioPermission: ((Boolean) -> Unit) -> Unit = { it(true) }
+    private val requestAudioPermission: ((Boolean) -> Unit) -> Unit,
+    private val showSpeechDialog: (Intent, (String?) -> Unit) -> Unit
 ) {
     private var secureStorageEncrypted = false
 
@@ -57,6 +58,7 @@ class CalCodeBridge(
 
     private var speechRecognizer: SpeechRecognizer? = null
     private var speechRequest = 0
+    private var retryWithSystemSpeech = false
 
     @JavascriptInterface
     fun setDarkTheme(dark: Boolean) {
@@ -117,7 +119,7 @@ class CalCodeBridge(
             val args = if (argsJson.isBlank()) JSONArray() else JSONArray(argsJson)
             val result: Any? = when (channel) {
                 "voice:start" -> {
-                    val locale = args.optString(0, Locale.getDefault().toLanguageTag())
+                    val locale = if (args.isNull(0)) Locale.getDefault().toLanguageTag() else args.getString(0)
                     startSpeech(locale)
                 }
                 "voice:stop" -> {
@@ -137,36 +139,85 @@ class CalCodeBridge(
         }
     }
 
+    private fun voiceEvent(type: String, text: String? = null, error: String? = null) {
+        val event = JSONObject().put("type", type).put("text", text).put("error", error)
+        emitEvent("voice:event", JSONArray().put(event))
+    }
+
+    private fun speechIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+    }
+
     private fun startSpeech(locale: String): JSONObject {
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            return JSONObject().put("ok", false).put("error", "Android SpeechRecognizer unavailable")
-        }
         webView.post {
             val request = ++speechRequest
+            speechRecognizer?.destroy()
+            speechRecognizer = null
+            val retry = retryWithSystemSpeech
+            retryWithSystemSpeech = false
+            // Only start another capture on an explicit tap. Some Android builds expose
+            // a speech activity without an inline service, or only support the system locale.
+            val inline = SpeechRecognizer.isRecognitionAvailable(context)
+            if (retry || !inline) {
+                val intent = speechIntent()
+                if (intent.resolveActivity(context.packageManager) != null) {
+                    try {
+                        showSpeechDialog(intent) { text ->
+                            if (request != speechRequest) return@showSpeechDialog
+                            when {
+                                text == null -> voiceEvent("stopped")
+                                text.isBlank() -> voiceEvent("error", error = "no-match")
+                                else -> voiceEvent("final", text)
+                            }
+                        }
+                        return@post
+                    } catch (_: RuntimeException) {
+                        // The selected voice activity can be disabled after resolution.
+                    }
+                }
+                if (!inline) {
+                    voiceEvent("error", error = "unavailable")
+                    return@post
+                }
+            }
             requestAudioPermission { granted ->
                 if (request != speechRequest) return@requestAudioPermission
                 if (!granted) {
-                    emitEvent(
-                        "voice:event",
-                        JSONArray().put(
-                            JSONObject()
-                                .put("type", "error")
-                                .put("error", "未授予麦克风权限，请在系统设置中允许 CalCode 使用麦克风。")
-                        )
-                    )
+                    voiceEvent("error", error = "permission")
                     return@requestAudioPermission
                 }
-                launchSpeechRecognizer(locale)
+                try {
+                    launchSpeechRecognizer(if (retry) null else locale)
+                } catch (_: RuntimeException) {
+                    speechRecognizer?.destroy()
+                    speechRecognizer = null
+                    voiceEvent("error", error = "unavailable")
+                }
             }
         }
         return JSONObject().put("ok", true)
     }
 
-    private fun launchSpeechRecognizer(locale: String) {
-        speechRecognizer?.destroy()
+    private fun launchSpeechRecognizer(locale: String?) {
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
-        recognizer.setRecognitionListener(object : RecognitionListener {
+        speechRecognizer = recognizer
+        val listener = object : RecognitionListener {
+            private var lastPartial = ""
+            private val timeout = Runnable { onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }
+
+            // Some providers never acknowledge startup or never deliver a terminal callback.
+            // Only time out those waits, not an ongoing utterance.
+            fun waitForProvider() {
+                webView.removeCallbacks(timeout)
+                webView.postDelayed(timeout, 10_000L)
+            }
+
+            private fun transcript(results: Bundle?) =
+                results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    ?.firstOrNull { it.isNotBlank() }.orEmpty()
+
             private fun finish(): Boolean {
+                webView.removeCallbacks(timeout)
                 if (speechRecognizer !== recognizer) return false
                 speechRecognizer = null
                 recognizer.destroy()
@@ -175,42 +226,58 @@ class CalCodeBridge(
 
             override fun onReadyForSpeech(params: Bundle?) {
                 if (speechRecognizer !== recognizer) return
-                emitEvent("voice:event", JSONArray().put(JSONObject().put("type", "ready")))
+                webView.removeCallbacks(timeout)
+                voiceEvent("ready")
             }
-            override fun onBeginningOfSpeech() {}
+            override fun onBeginningOfSpeech() {
+                webView.removeCallbacks(timeout)
+            }
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
+            // The microphone has stopped, but the transcript is still pending. Sending
+            // "stopped" here would release the composer's draft before onResults arrives.
             override fun onEndOfSpeech() {
-                if (speechRecognizer !== recognizer) return
-                emitEvent("voice:event", JSONArray().put(JSONObject().put("type", "stopped")))
+                if (speechRecognizer === recognizer) waitForProvider()
             }
             override fun onError(error: Int) {
                 if (!finish()) return
-                emitEvent(
-                    "voice:event",
-                    JSONArray().put(JSONObject().put("type", "error").put("error", "Speech error ($error)"))
-                )
+                val reason = when (error) {
+                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                        if (lastPartial.isNotBlank()) {
+                            voiceEvent("final", lastPartial)
+                            return
+                        }
+                        retryWithSystemSpeech = locale != null && error == SpeechRecognizer.ERROR_NO_MATCH
+                        if (retryWithSystemSpeech) "retry-system" else "no-match"
+                    }
+                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "permission"
+                    SpeechRecognizer.ERROR_AUDIO -> "audio"
+                    SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "busy"
+                    else -> "unavailable"
+                }
+                voiceEvent("error", error = reason)
             }
             override fun onResults(results: Bundle?) {
-                if (!finish()) return
-                val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
-                emitEvent("voice:event", JSONArray().put(JSONObject().put("type", "final").put("text", text)))
+                val text = transcript(results)
+                if (text.isBlank()) return onError(SpeechRecognizer.ERROR_NO_MATCH)
+                if (finish()) voiceEvent("final", text)
             }
             override fun onPartialResults(partialResults: Bundle?) {
                 if (speechRecognizer !== recognizer) return
-                val text = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                val text = transcript(partialResults)
                 if (text.isNotBlank()) {
-                    emitEvent("voice:event", JSONArray().put(JSONObject().put("type", "partial").put("text", text)))
+                    lastPartial = text
+                    voiceEvent("partial", text)
                 }
             }
             override fun onEvent(eventType: Int, params: Bundle?) {}
-        })
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
+        }
+        recognizer.setRecognitionListener(listener)
+        val intent = speechIntent().apply {
+            if (locale != null) putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
         }
-        speechRecognizer = recognizer
+        listener.waitForProvider()
         recognizer.startListening(intent)
     }
 

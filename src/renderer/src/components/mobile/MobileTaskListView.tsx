@@ -59,7 +59,7 @@ interface MobileTaskListViewProps {
   onSchedule?: (row: GanttRow) => void
   onSelectRow: (row: GanttRow, eventId?: string) => void
   onOpenSession: (rowId: string) => void
-  renderAdvanced: (rows: GanttRow[], ganttGroupBy?: 'tag' | 'project') => ReactNode
+  renderAdvanced: (rows: GanttRow[], ganttGroupBy?: 'tag' | 'project', initialScale?: '15min') => ReactNode
 }
 
 export function TaskViewButtons({ view, onView }: Pick<MobileTaskListViewProps, 'view' | 'onView'>) {
@@ -114,7 +114,7 @@ export function MobileTaskListView({
     onConsumeUnscheduled?.()
   }, [openUnscheduledKey, onConsumeUnscheduled])
   const [search, setSearch] = useState(false)
-  const [advanced, setAdvanced] = useState(false)
+  const [advanced, setAdvanced] = useState<false | 'default' | '15min'>(false)
   const [ganttGroupBy, setGanttGroupBy] = useState<'tag' | 'project'>('tag')
   const [folded, setFolded] = useState<Record<string, boolean>>({})
   const scroller = useRef<HTMLDivElement>(null)
@@ -508,6 +508,10 @@ export function MobileTaskListView({
                     </button>
                   ))}
                 </div>
+                <button type="button" className="link ml-auto min-w-11" data-mobile-gantt-shortcut="15min"
+                  onClick={() => setAdvanced('15min')}>
+                  {t('15分')}
+                </button>
               </div>
               <div className="tableline">
                 <strong className="sub">{t('任务名称')}</strong>
@@ -545,7 +549,7 @@ export function MobileTaskListView({
             </div>
           ))}
       </div>
-      {advanced && renderAdvanced(matching, ganttGroupBy)}
+      {advanced && renderAdvanced(matching, ganttGroupBy, advanced === '15min' ? '15min' : undefined)}
       <MobileBottomSheet
         isOpen={!!sheet}
         title={sheet === 'filter' ? t('更多筛选条件') : sheet === 'project' ? t('全部项目') : t('未排期')}
@@ -573,7 +577,7 @@ export function MobileTaskListView({
               <button
                 className="pick"
                 onClick={() => {
-                  setAdvanced(!advanced)
+                  setAdvanced(advanced ? false : 'default')
                   close()
                 }}
               >

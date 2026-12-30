@@ -1,29 +1,25 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
 import {
-  BarChart3,
-  Brain,
   Check,
   ChevronDown,
   ChevronRight,
   Clock3,
-  GitBranch,
-  Sparkles,
   TriangleAlert,
   ClipboardCheck,
   MessageSquareReply,
   MessageSquare,
   RotateCw,
-  Send
+  Send,
+  X
 } from 'lucide-react'
 import { canLaunchTask, clock, dayLabel, localDay } from './mobile-tasks'
 import { t } from '../../../../shared/i18n'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import { estimateHumanReviewRange } from '../../../../shared/workbench'
 import { mobilePreviewText } from './MobileTaskSummary'
-import { BriefingControls } from '../BriefingCard'
-import type { BriefingPeriod } from '../../hooks/useChiefOfStaff'
+import type { MobileDashboardSection } from './MobileDashboardView'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileQuotaStrip } from './MobileQuotaSection'
+import { MobileQuotaButton } from './MobileQuotaSection'
 import { MobileToday, type ProgressFilter } from './MobileToday'
 import type {
   CalendarEventAutomation,
@@ -35,6 +31,8 @@ import type {
 } from '../../../../shared/types'
 
 export interface MobileHomeViewProps {
+  hostId?: string
+  onOpenDashboard?: (section: MobileDashboardSection) => void
   toolbar?: ReactNode
   rows: GanttRow[]
   progressFilter: ProgressFilter | null
@@ -56,12 +54,6 @@ export interface MobileHomeViewProps {
   onStopTask: (eventId: string) => Promise<void>
   onAcceptTask: (row: GanttRow, eventId: string | null) => Promise<boolean>
   briefing?: DeterministicBriefing | null
-  briefingPeriod?: BriefingPeriod
-  onBriefingPeriodChange?: (period: BriefingPeriod) => void
-  memoryPendingCount?: number
-  onOpenMemoryGovernance?: () => void
-  onOpenMainChat?: () => void
-  onOpenDashboard?: () => void
   quotaSnapshot?: QuotaSnapshot | null
   quotaBusy?: boolean
   onRefreshQuota?: () => void
@@ -233,7 +225,7 @@ const appearance = {
 type DecisionCard = HomeActionCard & { bucket: Group }
 type Draft = { text: string; option?: { label: string; reply: string } }
 
-// Measure the rendered line so a short question fits without an extra control.
+// Only show the toggle if the preview actually runs past the visible lines.
 function DecisionPreview({ text }: { text: string }) {
   const line = useRef<HTMLSpanElement>(null)
   const [full, setFull] = useState(false)
@@ -241,7 +233,7 @@ function DecisionPreview({ text }: { text: string }) {
   useLayoutEffect(() => {
     const el = line.current
     if (!el || full) return
-    const measure = () => setClipped(el.scrollWidth > el.clientWidth)
+    const measure = () => setClipped(el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth)
     measure()
     const observer = new ResizeObserver(measure)
     observer.observe(el)
@@ -249,7 +241,7 @@ function DecisionPreview({ text }: { text: string }) {
   }, [text, full])
   return (
     <p className="decision-preview">
-      <span className={full ? undefined : 'truncate'} ref={line}>
+      <span className={full ? undefined : 'line-clamp-2'} ref={line}>
         {text}
       </span>
       {(clipped || full) && (
@@ -311,7 +303,7 @@ function Decision({
   const title = (
     <>
       <span className="symbol">
-        <Icon size={19} />
+        <Icon size={18} />
       </span>
       <span className="lines">
         <b>{card.title}</b>
@@ -408,7 +400,7 @@ function Decision({
       </div>
       {open && (
         <div className="inlinebody" role="group" aria-label={card.title}>
-          <div className="flex items-center justify-between gap-2 text-xs mb-1" style={{ color: 'var(--m-text-secondary)' }}>
+          <div className="decision-meta">
             <span className="inline-flex items-center gap-1 tabular-nums" title={rangeEstimate.basis}>
               <Clock3 size={12} />
               {rangeEstimate.minMinutes}–{rangeEstimate.maxMinutes}m · {rangeEstimate.basis}
@@ -416,11 +408,9 @@ function Decision({
             {!isReadOnly && (
               <button
                 type="button"
-                className="inline-flex items-center gap-1 text-xs font-medium cursor-pointer"
-                style={{ color: 'var(--m-primary)' }}
+                aria-expanded={sideOpen}
                 onClick={() => setSideOpen((prev) => !prev)}
               >
-                <GitBranch size={12} />
                 {t('发起侧聊')}
               </button>
             )}
@@ -428,13 +418,7 @@ function Decision({
           {text && <DecisionPreview key={text} text={text} />}
           {card.prBadge && <p className="sub">PR {card.prBadge}</p>}
           {sideOpen && (
-            <div
-              className="rounded-xl p-2.5 my-2 space-y-2 text-xs"
-              style={{
-                backgroundColor: 'var(--m-surface-elevated)',
-                border: '1px solid var(--m-border)'
-              }}
-            >
+            <div className="my-2 space-y-2 text-mobile-meta">
               <div className="font-medium" style={{ color: 'var(--m-primary)' }}>
                 {t('只读侧聊（仅追问上下文，不会自动提交审批）')}
               </div>
@@ -453,7 +437,7 @@ function Decision({
                   disabled={sideBusy}
                   onChange={(e) => setSideInput(e.target.value)}
                   placeholder={t('输入追问内容（只读讨论，不触发审批）')}
-                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg text-xs"
+                  className="flex-1 min-w-0 min-h-10 px-2.5 py-1.5 rounded-lg text-sm"
                   style={{
                     backgroundColor: 'var(--m-surface)',
                     border: '1px solid var(--m-border)',
@@ -464,7 +448,7 @@ function Decision({
                   type="button"
                   disabled={sideBusy || !sideInput.trim()}
                   onClick={() => void submitSideChat()}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium text-white cursor-pointer disabled:opacity-50"
+                  className="px-3 py-1.5 rounded-lg text-mobile-meta font-medium text-white cursor-pointer disabled:opacity-50"
                   style={{ backgroundColor: 'var(--m-solid)' }}
                 >
                   {sideBusy ? t('思考中…') : t('追问')}
@@ -539,7 +523,7 @@ function Decision({
                   <button
                     type="button"
                     aria-label={answer && !options.length ? t('编辑回复') : undefined}
-                    className={answer && options.length ? 'muted' : ''}
+                    className={!answer || options.length ? 'muted' : undefined}
                     disabled={blocked}
                     onClick={() => startEditing({ text: '' })}
                   >
@@ -553,6 +537,54 @@ function Decision({
         </div>
       )}
     </article>
+  )
+}
+
+function BriefingNotice({
+  hostId,
+  briefing,
+  onOpen
+}: {
+  hostId?: string
+  briefing: DeterministicBriefing
+  onOpen: () => void
+}) {
+  // A refresh or switching the report period must not bring back today's notice.
+  const storageKey = hostId && `calcode:mobile:briefing:dismissed:${hostId}`
+  const [dismissed, setDismissed] = useState(() => {
+    try {
+      return !!storageKey && localStorage.getItem(storageKey) === briefing.dayBucket
+    } catch {
+      return false
+    }
+  })
+  if (dismissed) return null
+  const dismiss = () => {
+    setDismissed(true)
+    try {
+      if (storageKey) localStorage.setItem(storageKey, briefing.dayBucket)
+    } catch {
+      // Still allow dismissal in WebViews with storage disabled.
+    }
+  }
+
+  return (
+    <aside className="sectionwrap briefing-notice" data-mobile-briefing-notice="">
+      <button type="button" className="briefing-link" data-mobile-open-briefing="" onClick={onOpen}>
+        {briefing.kind === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}
+        <span>{t('查看')}</span>
+        <ChevronRight size={14} />
+      </button>
+      <button
+        type="button"
+        className="briefing-dismiss"
+        data-mobile-briefing-dismiss=""
+        aria-label={t('关闭今日简报提醒')}
+        onClick={dismiss}
+      >
+        <X size={16} />
+      </button>
+    </aside>
   )
 }
 
@@ -593,142 +625,35 @@ export function MobileHomeView(props: MobileHomeViewProps) {
     <div className="mw mobile-home flex-1 min-h-0 mobile-scroll-y">
       {props.toolbar}
       <MobileToday {...props}>
-        {props.quotaSnapshot && props.onRefreshQuota && (
-          <MobileQuotaStrip
-            snapshot={props.quotaSnapshot}
-            nowMs={props.nowMs}
-            busy={Boolean(props.quotaBusy)}
-            onRefresh={props.onRefreshQuota}
-          />
-        )}
-        {props.briefing && (
-          <section className="sectionwrap" data-mobile-cos-briefing="">
-            <div
-              className="rounded-2xl p-3.5 space-y-2 text-xs"
-              style={{
-                backgroundColor: 'var(--m-surface-elevated)',
-                border: '1px solid var(--m-border)'
-              }}
-            >
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 font-semibold text-sm" style={{ color: 'var(--m-text-primary)' }}>
-                  <Sparkles size={15} style={{ color: 'var(--m-primary)' }} />
-                  {props.briefingPeriod === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}
-                </span>
-                {props.onOpenMemoryGovernance && (
-                  <button
-                    type="button"
-                    onClick={props.onOpenMemoryGovernance}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium cursor-pointer"
-                    style={{
-                      backgroundColor: (props.memoryPendingCount ?? 0) > 0 ? 'var(--m-warn-container)' : 'var(--m-surface-variant)',
-                      color: (props.memoryPendingCount ?? 0) > 0 ? 'var(--m-warn)' : 'var(--m-text-secondary)'
-                    }}
-                  >
-                    <Brain size={12} />
-                    <span>
-                      {t('记忆治理')}
-                      {(props.memoryPendingCount ?? 0) > 0 ? ` · ${props.memoryPendingCount}` : ''}
-                    </span>
-                  </button>
-                )}
-              </div>
-              {props.onBriefingPeriodChange && (
-                <BriefingControls briefing={props.briefing} period={props.briefingPeriod ?? 'morning'}
-                  onChange={props.onBriefingPeriodChange} />
-              )}
-              <p className="text-xs leading-relaxed" style={{ color: 'var(--m-text-secondary)' }}>
-                {props.briefing.headline}
-              </p>
-              <div className="text-[11px] tabular-nums" style={{ color: 'var(--m-text-muted)' }}>
-                {t(
-                  '待处理 {0} · 并发 {1} · 候选记忆 {2}',
-                  props.briefing.metrics.waitingCount,
-                  props.briefing.metrics.activeConcurrency,
-                  props.briefing.metrics.pendingMemories
-                )}
-              </div>
-              {props.briefing.topActions.length > 0 && (
-                <div className="space-y-1.5 pt-1">
-                  {props.briefing.topActions.slice(0, 3).map((act) => (
-                    <div
-                      key={act.targetKey}
-                      className="rounded-xl px-2.5 py-1.5 flex items-center justify-between gap-2"
-                      style={{ backgroundColor: 'var(--m-surface)' }}
-                    >
-                      <span className="truncate font-medium" style={{ color: 'var(--m-text-primary)' }}>
-                        {act.title}
-                      </span>
-                      <span className="shrink-0 text-[11px]" style={{ color: 'var(--m-primary)' }}>
-                        {act.reason}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-              {(props.onOpenMainChat || props.onOpenDashboard) && (
-                <div className="flex items-center gap-2 pt-1">
-                  {props.onOpenMainChat && (
-                    <button
-                      type="button"
-                      data-mobile-briefing-chat=""
-                      onClick={props.onOpenMainChat}
-                      className="flex-1 min-h-[34px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 text-xs font-semibold text-white cursor-pointer"
-                      style={{ backgroundColor: 'var(--m-solid)' }}
-                    >
-                      <Sparkles size={13} />
-                      <span>{t('进入主会话')}</span>
-                    </button>
-                  )}
-                  {props.onOpenDashboard && (
-                    <button
-                      type="button"
-                      data-mobile-open-dashboard=""
-                      onClick={props.onOpenDashboard}
-                      className="min-h-[34px] px-3 rounded-xl inline-flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
-                      style={{
-                        backgroundColor: 'var(--m-surface)',
-                        color: 'var(--m-text-primary)',
-                        border: '1px solid var(--m-border)'
-                      }}
-                    >
-                      <BarChart3 size={13} style={{ color: 'var(--m-primary)' }} />
-                      <span>
-                        {t('效能看板')}
-                        {(props.briefing.metrics.flowEfficiencyPct ?? 0) > 0
-                          ? ` · ${props.briefing.metrics.flowEfficiencyPct}%`
-                          : ''}
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          </section>
-        )}
-        {!props.briefing && props.onOpenDashboard && (
-          <section className="sectionwrap mt-2">
+        <div className="sectionwrap home-tools">
+          {props.quotaSnapshot && props.onRefreshQuota && (
+            <MobileQuotaButton
+              location="home"
+              snapshot={props.quotaSnapshot}
+              nowMs={props.nowMs}
+              busy={Boolean(props.quotaBusy)}
+              onRefresh={props.onRefreshQuota}
+            />
+          )}
+          {props.onOpenDashboard && (
             <button
               type="button"
+              className="more"
               data-mobile-open-dashboard=""
-              onClick={props.onOpenDashboard}
-              className="w-full rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-medium cursor-pointer"
-              style={{
-                backgroundColor: 'var(--m-surface-elevated)',
-                border: '1px solid var(--m-border)',
-                color: 'var(--m-text-primary)'
-              }}
+              onClick={() => props.onOpenDashboard?.('overview')}
             >
-              <span className="inline-flex items-center gap-2 min-w-0">
-                <BarChart3 size={15} style={{ color: 'var(--m-primary)' }} />
-                <span className="font-semibold">{t('效能看板')}</span>
-                <span className="truncate" style={{ color: 'var(--m-text-muted)' }}>
-                  {t('交付、流效率、Token 与花费')}
-                </span>
-              </span>
-              <ChevronRight size={15} style={{ color: 'var(--m-text-muted)' }} />
+              {t('效能看板')}
+              <ChevronRight size={14} />
             </button>
-          </section>
+          )}
+        </div>
+        {props.briefing && props.onOpenDashboard && (
+          <BriefingNotice
+            key={`${props.hostId}:${props.briefing.dayBucket}`}
+            hostId={props.hostId}
+            briefing={props.briefing}
+            onOpen={() => props.onOpenDashboard?.('briefing')}
+          />
         )}
         <section className="sectionwrap">
           <div className="heading">

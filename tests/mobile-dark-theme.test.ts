@@ -32,7 +32,10 @@ function luminance(hex: string) {
 function checkText(selector: string, surface = selector) {
   const fg = window.getComputedStyle(document.querySelector(selector)!).color
   const bg = window.getComputedStyle(document.querySelector(surface)!).backgroundColor
-  expect((luminance(fg) + 0.05) / (luminance(bg) + 0.05), selector).toBeGreaterThanOrEqual(4.5)
+  const foreground = luminance(fg)
+  const background = luminance(bg)
+  const ratio = (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05)
+  expect(ratio, selector).toBeGreaterThanOrEqual(4.5)
 }
 
 it.each(['main', 'task'])('keeps %s chat prose, headings and tables readable in dark mode', (kind) => {
@@ -51,6 +54,48 @@ it.each(['main', 'task'])('keeps %s chat prose, headings and tables readable in 
   checkText('p', '.chat-response')
   checkText('th')
   checkText('td')
+})
+
+it.each(['light', 'dark'])('inherits readable text through the task question wrapper in %s mode', (theme) => {
+  document.documentElement.dataset.theme = theme
+  try {
+    document.body.innerHTML = `
+      <div class="mobile-root" data-mobile-shell>
+        <div class="mobile-chat-surface"><div class="chat-viewport"><div class="chat-question">
+          <div>Question</div>
+          <div><div class="markdown-body"><div class="chat-markdown"><p>Message</p></div></div></div>
+        </div></div></div>
+      </div>`
+    const bubble = window.getComputedStyle(document.querySelector('.chat-question')!)
+    const text = window.getComputedStyle(document.querySelector('.chat-question p')!)
+    expect(text.color).toBe(bubble.color)
+    checkText('.chat-question p', '.chat-question')
+  } finally {
+    document.documentElement.dataset.theme = 'dark'
+  }
+})
+
+it.each(['light', 'dark'])('keeps the briefing prompt and high usage readable in %s mode', (theme) => {
+  document.documentElement.dataset.theme = theme
+  try {
+    document.body.innerHTML = `
+      <div class="mobile-root" data-mobile-shell>
+        <div class="mw mobile-home">
+          <div class="home-tools">
+            <button class="quota-entry"><span class="quota-preview" data-high>89%</span></button>
+          </div>
+          <aside class="sectionwrap briefing-notice">
+            <button class="briefing-link">Briefing <span>View</span></button>
+            <button class="briefing-dismiss">×</button>
+          </aside>
+        </div>
+      </div>`
+    checkText('.briefing-link span', '.briefing-notice')
+    checkText('.briefing-dismiss', '.briefing-notice')
+    checkText('.quota-preview', '.mobile-root')
+  } finally {
+    document.documentElement.dataset.theme = 'dark'
+  }
 })
 
 it('keeps sheet actions and the selected task view readable', () => {

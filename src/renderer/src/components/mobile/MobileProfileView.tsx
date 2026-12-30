@@ -36,7 +36,7 @@ import {
   type RemoteClientSnapshot
 } from '../../platform/remote-client'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileQuotaList } from './MobileQuotaSection'
+import { MobileQuotaButton } from './MobileQuotaSection'
 
 export interface MobileProfileViewProps {
   toolbar?: ReactNode
@@ -229,50 +229,33 @@ export function MobileProfileView({
           </div>
         )}
       </section>
-      {onOpenDashboard && (
+      {(onOpenDashboard || (quotaSnapshot && onRefreshQuota)) && (
         <>
           <div className="divider" />
           <section className="sectionwrap prefs">
-            <button
-              type="button"
-              className="pref"
-              data-tone="brand"
-              data-mobile-profile-dashboard=""
-              onClick={onOpenDashboard}
-            >
-              <BarChart3 size={18} />
-              {t('效能看板')}
-              <span>{t('交付、流效率、Token 与花费')}</span>
-              <ChevronRight size={15} />
-            </button>
-          </section>
-        </>
-      )}
-      {quotaSnapshot && onRefreshQuota && (
-        <>
-          <div className="divider" />
-          <section className="sectionwrap" data-mobile-profile-quota="">
-            <div className="heading">
-              <h2>
-                {t('使用量')}
-                <small>{t('所有智能体')}</small>
-              </h2>
+            {onOpenDashboard && (
               <button
                 type="button"
-                className="more"
-                disabled={quotaBusy}
-                onClick={onRefreshQuota}
+                className="pref"
+                data-tone="brand"
+                data-mobile-profile-dashboard=""
+                onClick={onOpenDashboard}
               >
-                <RefreshCw size={13} className={quotaBusy ? 'animate-spin' : undefined} />
-                {t('刷新配额')}
+                <BarChart3 size={18} />
+                {t('效能看板')}
+                <span>{t('交付、流效率、Token 与花费')}</span>
+                <ChevronRight size={15} />
               </button>
-            </div>
-            <MobileQuotaList
-              snapshot={quotaSnapshot}
-              nowMs={nowMs ?? Date.now()}
-              busy={Boolean(quotaBusy)}
-              onRefresh={onRefreshQuota}
-            />
+            )}
+            {quotaSnapshot && onRefreshQuota && (
+              <MobileQuotaButton
+                location="profile"
+                snapshot={quotaSnapshot}
+                nowMs={nowMs ?? Date.now()}
+                busy={Boolean(quotaBusy)}
+                onRefresh={onRefreshQuota}
+              />
+            )}
           </section>
         </>
       )}

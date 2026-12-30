@@ -36,16 +36,16 @@ const THEME_VARS: Record<QuotaVariant, CSSProperties> = {
   } as CSSProperties,
   mobile: {
     '--q-bg': 'transparent',
-    '--q-card': 'var(--m-surface)',
-    '--q-expanded': 'var(--m-surface-variant)',
+    '--q-card': 'transparent',
+    '--q-expanded': 'transparent',
     '--q-border': 'var(--m-border)',
-    '--q-card-border': 'var(--m-border)',
-    '--q-icon-bg': 'var(--m-surface-variant)',
+    '--q-card-border': 'transparent',
+    '--q-icon-bg': 'transparent',
     '--q-text': 'var(--m-text-primary)',
     '--q-secondary': 'var(--m-text-secondary)',
     '--q-muted': 'var(--m-text-muted)',
     '--q-warn': 'var(--m-warn, #D97706)',
-    '--q-warn-bg': 'var(--m-warn-container)',
+    '--q-warn-bg': 'transparent',
     '--q-danger': 'var(--m-danger, #DC2626)',
     '--q-ok': 'var(--m-success, #059669)',
     '--q-bar-track': 'var(--m-surface-variant, rgba(148,163,184,0.25))',
@@ -145,7 +145,7 @@ function QuotaItemDetails({ item, now, checkedAt }: { item: QuotaItem; now: numb
     <div className="space-y-2.5 text-xs" style={{ color: 'var(--q-secondary)' }}>
       {item.unavailableReason && !isLocalOnly && (
         <p
-          className="rounded-lg px-2.5 py-1.5 text-[11px]"
+          className="quota-warning rounded-lg px-2.5 py-1.5 text-[11px]"
           style={{ backgroundColor: 'var(--q-warn-bg)', color: 'var(--q-warn)' }}
         >
           {quotaReasonLabel(item.unavailableReason)}
@@ -155,7 +155,7 @@ function QuotaItemDetails({ item, now, checkedAt }: { item: QuotaItem; now: numb
       {hasGroups && (
         <div className="space-y-2">
           {item.groups!.map((group) => (
-            <div key={group.id} className="space-y-1.5 rounded-lg p-2.5" style={cardStyle}>
+            <div key={group.id} className="quota-block space-y-1.5 rounded-lg p-2.5" style={cardStyle}>
               <div className="font-medium" style={{ color: 'var(--q-text)' }}>{group.label}</div>
               {group.window5h && <DetailMeter label="5h" value={group.window5h} now={now} />}
               {group.windowWeek && <DetailMeter label={t('周')} value={group.windowWeek} now={now} />}
@@ -165,14 +165,14 @@ function QuotaItemDetails({ item, now, checkedAt }: { item: QuotaItem; now: numb
       )}
 
       {hasWindows && (
-        <div className="space-y-2 rounded-lg p-2.5" style={cardStyle}>
+        <div className="quota-block space-y-2 rounded-lg p-2.5" style={cardStyle}>
           {item.window5h && <DetailMeter label="5h" value={item.window5h} now={now} />}
           {item.windowWeek && <DetailMeter label={t('周')} value={item.windowWeek} now={now} />}
         </div>
       )}
 
       {hasBalance && item.prepaidBalance && (
-        <div className="space-y-1.5 rounded-lg p-2.5" style={cardStyle}>
+        <div className="quota-block space-y-1.5 rounded-lg p-2.5" style={cardStyle}>
           <div className="flex items-center justify-between">
             <span className="font-medium" style={{ color: 'var(--q-text)' }}>{t('账户余额')}</span>
             <span
@@ -207,7 +207,7 @@ function QuotaItemDetails({ item, now, checkedAt }: { item: QuotaItem; now: numb
       )}
 
       {local && (
-        <div className="space-y-1 rounded-lg p-2.5" style={cardStyle}>
+        <div className="quota-block space-y-1 rounded-lg p-2.5" style={cardStyle}>
           <div className="flex items-center justify-between">
             <span style={{ color: 'var(--q-muted)' }}>{t('本机近 5 小时用量')}</span>
             <span className="font-medium tabular-nums" style={{ color: 'var(--q-text)' }}>
@@ -252,6 +252,7 @@ export function QuotaOverviewList({
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const compact = new Intl.NumberFormat(getLocale(), { notation: 'compact', maximumFractionDigits: 1 })
   const theme = THEME_VARS[variant]
+  const mobile = variant === 'mobile'
 
   if (rows.length === 0) {
     return (
@@ -284,24 +285,31 @@ export function QuotaOverviewList({
               type="button"
               aria-expanded={expanded}
               onClick={() => setExpandedId((prev) => (prev === item.id ? null : item.id))}
-              className="flex w-full items-center justify-between gap-2.5 px-4 py-2.5 text-left transition-colors hover:bg-black/[0.03] touch-manipulation"
+              className={`flex w-full items-center justify-between py-2.5 text-left transition-colors hover:bg-black/[0.03] touch-manipulation ${
+                mobile ? 'min-h-12 flex-wrap gap-x-2 gap-y-1' : 'gap-2.5 px-4'
+              }`}
             >
-              <div className="flex min-w-0 items-center gap-2.5">
+              <div className={`flex min-w-0 items-center ${mobile ? 'gap-1.5' : 'gap-2.5'}`}>
                 <span
                   className="flex size-6 shrink-0 items-center justify-center rounded-full"
                   style={{ backgroundColor: 'var(--q-icon-bg)' }}
                 >
                   <ProviderBrandIcon presetId={preset ?? 'custom'} />
                 </span>
-                <span className="truncate text-[13px] font-medium" style={{ color: 'var(--q-text)' }}>
+                <span
+                  className={`text-[13px] font-medium ${mobile ? '[overflow-wrap:anywhere]' : 'truncate'}`}
+                  style={{ color: 'var(--q-text)' }}
+                >
                   {name}
                 </span>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2 text-xs tabular-nums">
+              <div className={`flex items-center text-xs tabular-nums ${
+                mobile ? 'ml-auto max-w-full flex-wrap justify-end gap-x-1.5 gap-y-1 [overflow-wrap:anywhere]' : 'shrink-0 gap-2'
+              }`}>
                 {summary ? (
                   <>
-                    {summary.resetAt != null && (
+                    {!mobile && summary.resetAt != null && (
                       <span className="text-[11px]" style={{ color: 'var(--q-muted)' }}>
                         {formatQuotaRemaining(summary.resetAt - now)}
                       </span>
@@ -311,9 +319,12 @@ export function QuotaOverviewList({
                         {summary.groupLabel}
                       </span>
                     )}
-                    <QuotaMiniBar pct={summary.pct} label={name} />
-                    <span className="w-10 text-right font-semibold" style={{ color: pctColor(summary.pct) }}>
-                      {formatQuotaPct(summary.pct)}
+                    {!mobile && <QuotaMiniBar pct={summary.pct} label={name} />}
+                    <span
+                      className={mobile ? 'font-medium' : 'w-10 text-right font-semibold'}
+                      style={{ color: pctColor(summary.pct) }}
+                    >
+                      {mobile ? t('已用 {0}%', Math.floor(summary.pct * 10) / 10) : formatQuotaPct(summary.pct)}
                     </span>
                   </>
                 ) : item.prepaidBalance ? (
@@ -354,10 +365,10 @@ export function QuotaOverviewList({
 
             {expanded && (
               <div
-                className="px-4 py-3"
+                className={mobile ? 'mobile-quota-details' : 'px-4 py-3'}
                 style={{
                   backgroundColor: 'var(--q-expanded)',
-                  borderTop: '1px solid var(--q-border)'
+                  borderTop: mobile ? undefined : '1px solid var(--q-border)'
                 }}
               >
                 <QuotaItemDetails item={item} now={now} checkedAt={checkedAt} />

@@ -49,7 +49,7 @@ import {
 import { closeTopMobileSheet, MobileBottomSheet } from './MobileBottomSheet'
 import { MobileCalendarView } from './MobileCalendarView'
 import { MobileChatView } from './MobileChatView'
-import { MobileDashboardView } from './MobileDashboardView'
+import { MobileDashboardView, type MobileDashboardSection } from './MobileDashboardView'
 import { MobileGanttView } from './MobileGanttView'
 import { findDashboardJumpRow } from '../../utils/dashboard-subtasks'
 import { useHomeAction } from './useHomeAction'
@@ -138,11 +138,11 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [focusKey, setFocusKey] = useState(0)
   const [mainChat, setMainChat] = useState(false)
   const [activeTagChatId, setActiveTagChatId] = useState<string | null>(null)
-  const [dashboardOpen, setDashboardOpen] = useState(false)
+  const [dashboard, setDashboard] = useState<MobileDashboardSection | null>(null)
   const [chatDraft, setChatDraft] = useState<{ text: string; nonce: number } | null>(null)
-  const mainChatReturnRef = useRef<{ tab: MobileNavTab; dashboard?: boolean } | null>(null)
+  const mainChatReturnRef = useRef<{ tab: MobileNavTab; dashboard?: MobileDashboardSection } | null>(null)
   const { briefing, period, setPeriod } = useBriefing(
-    snapshot.status === 'connected' && activeTab === 'home' ? snapshot.activeHost?.id ?? null : null
+    snapshot.status === 'connected' && (activeTab === 'home' || dashboard) ? snapshot.activeHost?.id ?? null : null
   )
   const [memoryMeta, setMemoryMeta] = useState<MemoryEntryMeta[]>([])
   const [memorySheetOpen, setMemorySheetOpen] = useState(false)
@@ -279,8 +279,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         setShowPairFlow(false)
         return true
       }
-      if (dashboardOpen) {
-        setDashboardOpen(false)
+      if (dashboard) {
+        setDashboard(null)
         return true
       }
       if (activeTab === 'chat' && (selectedSessionRowId || mainChat || activeTagChatId)) {
@@ -291,7 +291,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         setSelectedSessionRowId(null)
         if (ret) {
           if (ret.tab !== 'chat') setActiveTab(ret.tab)
-          if (ret.dashboard) setDashboardOpen(true)
+          if (ret.dashboard) setDashboard(ret.dashboard)
         }
         return true
       }
@@ -304,7 +304,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     return () => {
       delete window.__calcodeHandleAndroidBack
     }
-  }, [showPairFlow, snapshot.hosts.length, dashboardOpen, activeTab, selectedSessionRowId, mainChat, activeTagChatId])
+  }, [showPairFlow, snapshot.hosts.length, dashboard, activeTab, selectedSessionRowId, mainChat, activeTagChatId])
 
   const anchor = localDay(calendarJumpDateMs ?? nowMs)
   const today = localDay(nowMs)
@@ -333,7 +333,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setAttachedEvents([])
     setMainChat(false)
     setActiveTagChatId(null)
-    setDashboardOpen(false)
+    setDashboard(null)
     setChatDraft(null)
     mainChatReturnRef.current = null
     setUnscheduledSheetKey(0)
@@ -590,7 +590,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setUnscheduledSheetKey(0)
     setTasksSubView(view)
     setDetailKey(null)
-    setDashboardOpen(false)
+    setDashboard(null)
     setActiveTab('tasks')
   }
 
@@ -601,7 +601,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       statuses:
         target && !emptyFilters.statuses.includes(target.status) ? [...statuses] : emptyFilters.statuses
     })
-    setDashboardOpen(false)
+    setDashboard(null)
     setActiveTab('tasks')
     setDetailKey(null)
     setFocusId(rowId)
@@ -761,14 +761,14 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
   const openSessionForRow = (rowId: string) => {
     mainChatReturnRef.current = null
-    setDashboardOpen(false)
+    setDashboard(null)
     setMainChat(false)
     setSelectedSessionRowId(rowId)
     setActiveTab('chat')
   }
 
   const openCalendar = (ms: number) => {
-    setDashboardOpen(false)
+    setDashboard(null)
     setFilters(emptyFilters)
     setFocusId(null)
     setCalendarJumpDateMs(ms)
@@ -919,10 +919,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
   const openMainChat = (opts?: {
     draftText?: string
-    returnTo?: { tab: MobileNavTab; dashboard?: boolean } | null
+    returnTo?: { tab: MobileNavTab; dashboard?: MobileDashboardSection } | null
   }) => {
     mainChatReturnRef.current = opts?.returnTo ?? null
-    setDashboardOpen(false)
+    setDashboard(null)
     setSelectedSessionRowId(null)
     setActiveTagChatId(null)
     setMainChat(true)
@@ -947,18 +947,23 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     activeTab === 'chat' && (mainChat || Boolean(activeTagChatId) || rows.some((row) => row.rowId === selectedSessionRowId))
   return (
     <div className="mobile-root mobile-safe-top flex flex-col overflow-hidden" data-mobile-shell="">
-      {!dashboardOpen && activeTab !== 'chat' && !toolbar && renderHeader()}
+      {!dashboard && activeTab !== 'chat' && !toolbar && renderHeader()}
 
       {/* Main Content Area */}
       <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
-        {dashboardOpen ? (
+        {dashboard ? (
           <MobileDashboardView
             key={snapshot.activeHost?.id}
             renderHeader={renderHeader}
-            onBack={() => setDashboardOpen(false)}
-            onOpenMainChat={(draftText) =>
-              openMainChat({ draftText, returnTo: { tab: activeTab, dashboard: true } })
-            }
+            onBack={() => setDashboard(null)}
+            briefing={briefing}
+            briefingPeriod={period}
+            onBriefingPeriodChange={setPeriod}
+            briefingOpen={dashboard === 'briefing'}
+            onToggleBriefing={() => setDashboard(dashboard === 'briefing' ? 'overview' : 'briefing')}
+            memoryPendingCount={memoryPendingCount}
+            onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
+            onOpenMainChat={(draftText) => openMainChat({ draftText, returnTo: { tab: activeTab, dashboard } })}
             onSelectSubtask={(subtask) => {
               const matched = findDashboardJumpRow(rows, subtask)
               if (matched) {
@@ -1007,13 +1012,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             onRetryTask={handleRetryTask}
             onStopTask={handleStopTask}
             onAcceptTask={handleAcceptTask}
+            hostId={snapshot.activeHost?.id}
             briefing={briefing}
-            briefingPeriod={period}
-            onBriefingPeriodChange={setPeriod}
-            memoryPendingCount={memoryPendingCount}
-            onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
-            onOpenMainChat={() => openMainChat({ returnTo: { tab: 'home' } })}
-            onOpenDashboard={() => setDashboardOpen(true)}
+            onOpenDashboard={setDashboard}
             quotaSnapshot={quota.snapshot ?? null}
             quotaBusy={quota.busy}
             onRefreshQuota={() => void quota.refresh(true)}
@@ -1048,7 +1049,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             }}
             onSelectRow={(row, eventId) => setDetailKey({ rowId: row.rowId, eventId })}
             onOpenSession={openSessionForRow}
-            renderAdvanced={(visible, ganttGroupBy) => {
+            renderAdvanced={(visible, ganttGroupBy, initialScale) => {
               const ids = new Set(visible.flatMap((row) => row.plannedBlocks.map((b) => b.eventId)))
               return tasksSubView === 'calendar' ? (
                 <MobileCalendarView
@@ -1073,6 +1074,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
                   rows={visible}
                   tags={tags}
                   nowMs={nowMs}
+                  initialScale={initialScale}
                   initialGroupBy={ganttGroupBy}
                   isReadOnly={isReadOnly}
                   onSelectRow={(row) => setDetailKey({ rowId: row.rowId })}
@@ -1101,7 +1103,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
               setMainChat(false)
               if (ret) {
                 if (ret.tab !== 'chat') setActiveTab(ret.tab)
-                if (ret.dashboard) setDashboardOpen(true)
+                if (ret.dashboard) setDashboard(ret.dashboard)
               }
             }}
             tags={tags}
@@ -1172,7 +1174,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             quotaBusy={quota.busy}
             nowMs={nowMs}
             onRefreshQuota={() => void quota.refresh(true)}
-            onOpenDashboard={() => setDashboardOpen(true)}
+            onOpenDashboard={() => setDashboard('overview')}
             onOpenPairFlow={(prefill) => {
               setPairPrefill(prefill)
               setShowPairFlow(true)
@@ -1184,7 +1186,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         )}
       </main>
 
-      {!inConversation && !dashboardOpen && (
+      {!inConversation && !dashboard && (
         <nav
           data-mobile-nav=""
           aria-label={t('移动端主导航')}
@@ -1217,7 +1219,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
                 data-mobile-main-chat-cta=""
                 aria-label={t('进入主会话')}
                 onClick={() => openMainChat({ returnTo: { tab: activeTab } })}
-                className="relative w-[48px] h-[44px] rounded-[15px] text-white flex items-center justify-center cursor-pointer touch-manipulation shadow-sm"
+                className="relative size-11 rounded-xl text-white flex items-center justify-center cursor-pointer touch-manipulation"
                 style={{ backgroundColor: 'var(--m-solid)' }}
               >
                 <svg
@@ -1481,7 +1483,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       {toast && !homeAction.pending && (
         <div
           role={toast.type === 'error' ? 'alert' : 'status'}
-          className="fixed left-4 right-4 bottom-20 z-[100] mobile-toast bg-[#1F2329] text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2.5 text-sm"
+          className={`fixed left-4 right-4 z-[100] mobile-toast bg-[#1F2329] text-white px-4 py-3 rounded-xl shadow-sm flex items-center gap-2.5 text-sm ${
+            inConversation ? 'top-[calc(var(--m-safe-top,0px)+64px)]' : 'bottom-20'
+          }`}
         >
           {toast.type === 'success' ? (
             <CheckCircle2 className="w-4 h-4 text-[#34D399] shrink-0" />
@@ -1524,13 +1528,13 @@ function NavButton({
       data-mobile-nav-tab={id}
       aria-current={active ? 'page' : undefined}
       onClick={onClick}
-      className="min-h-[50px] py-1 rounded-2xl flex flex-col items-center justify-center gap-[3px] text-[12px] cursor-pointer touch-manipulation transition-colors"
+      className="min-h-12 py-1 flex flex-col items-center justify-center gap-0.5 text-[12px] cursor-pointer touch-manipulation transition-colors"
       style={{
         color: active ? 'var(--m-primary)' : 'var(--m-text-muted)',
-        fontWeight: active ? 650 : 400
+        fontWeight: active ? 500 : 400
       }}
     >
-      <Icon size={21} />
+      <Icon size={20} />
       <span className="leading-tight truncate max-w-full">{label}</span>
     </button>
   )

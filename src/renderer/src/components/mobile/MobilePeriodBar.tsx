@@ -3,6 +3,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, ChevronUp, SlidersHorizontal } 
 import { getLocale, t } from '../../../../shared/i18n'
 
 export type MobileTimeScale = 'day' | '3day' | 'week' | 'month'
+export type MobileGanttScale = MobileTimeScale | '15min'
 
 type MobilePeriodBarProps = {
   anchorMs: number
@@ -18,8 +19,8 @@ type MobilePeriodBarProps = {
     }
   | {
       kind: 'gantt'
-      view: MobileTimeScale
-      onViewChange: (view: MobileTimeScale) => void
+      view: MobileGanttScale
+      onViewChange: (view: MobileGanttScale) => void
       count: number
       children: ReactNode
     }
@@ -28,14 +29,18 @@ type MobilePeriodBarProps = {
 export function MobilePeriodBar(props: MobilePeriodBarProps) {
   const [panel, setPanel] = useState<'views' | 'settings' | null>(null)
   const id = useId()
-  const month = new Date(props.anchorMs).toLocaleDateString(getLocale(), { year: 'numeric', month: 'short' })
+  const period = new Date(props.anchorMs).toLocaleDateString(getLocale(), props.view === '15min'
+    ? { month: 'short', day: 'numeric' }
+    : { year: 'numeric', month: 'short' })
   const views = [
     { id: 'day', label: t('日'), title: t('日视图') },
     { id: '3day', label: t('3日'), title: t('3 日视图') },
     { id: 'week', label: t('周'), title: t('周视图') },
     { id: 'month', label: t('月'), title: t('月视图') }
   ] as const
-  const selected = views.find(option => option.id === props.view)
+  const selected = props.view === '15min'
+    ? { label: t('15分'), title: t('15分') }
+    : views.find(option => option.id === props.view)
   const toggle = (target: 'views' | 'settings') => setPanel(current => current === target ? null : target)
 
   return (
@@ -47,7 +52,7 @@ export function MobilePeriodBar(props: MobilePeriodBarProps) {
             <ChevronLeft size={19} />
           </button>
           <span className="relative text-base font-semibold truncate leading-10">
-            {month}
+            {period}
             {props.kind === 'calendar' && (
               <input type="date" aria-label={t('选择日期')} value={props.date}
                 onChange={e => props.onDateChange(e.target.value)}
@@ -59,13 +64,13 @@ export function MobilePeriodBar(props: MobilePeriodBarProps) {
             <ChevronRight size={19} />
           </button>
         </div>
-        <button type="button" onClick={props.onToday} className="shrink-0 min-h-11 min-w-10 px-1 text-sm font-semibold text-[var(--m-primary)]">
+        <button type="button" onClick={props.onToday} className="shrink-0 min-h-11 min-w-10 px-1 text-sm text-[var(--m-primary)]">
           {t('今天')}
         </button>
         <button type="button" aria-expanded={panel === 'views'} aria-controls={id}
           aria-label={selected?.title ?? t('日程视图')}
           onClick={() => toggle('views')} className="ml-auto shrink-0 min-h-11 flex items-center text-sm font-medium">
-          <span className="flex items-center gap-1 rounded-lg px-2 h-8 bg-[var(--m-surface-variant)]">
+          <span className="flex items-center gap-1 px-2">
             <span className="hidden min-[380px]:inline">{selected?.title ?? t('日程视图')}</span>
             <span className="min-[380px]:hidden">{selected?.label ?? t('日程')}</span>
             {panel === 'views' ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
@@ -75,7 +80,7 @@ export function MobilePeriodBar(props: MobilePeriodBarProps) {
           <button type="button" aria-expanded={panel === 'settings'} aria-controls={id + '-settings'}
             aria-label={`${t('甘特图设置')} · ${t('{0} 项', props.count)}`}
             onClick={() => toggle('settings')}
-            className="h-11 px-2 shrink-0 flex items-center gap-1 text-mobile-meta font-semibold text-[var(--m-text-secondary)] aria-expanded:text-[var(--m-primary)]">
+            className="h-11 min-w-10 px-2 shrink-0 flex items-center justify-center gap-1 text-mobile-meta text-[var(--m-text-secondary)] aria-expanded:text-[var(--m-primary)]">
             <SlidersHorizontal size={17} />
             <span className="hidden min-[380px]:inline tabular-nums">{props.count}</span>
           </button>
@@ -87,6 +92,12 @@ export function MobilePeriodBar(props: MobilePeriodBarProps) {
             <button type="button" data-mobile-calendar-mode="agenda" aria-pressed={props.view === 'agenda'}
               onClick={() => { props.onViewChange('agenda'); setPanel(null) }}>
               {t('日程')}
+            </button>
+          )}
+          {props.kind === 'gantt' && (
+            <button type="button" data-mobile-gantt-scale="15min" aria-pressed={props.view === '15min'}
+              onClick={() => { props.onViewChange('15min'); setPanel(null) }}>
+              {t('15分')}
             </button>
           )}
           {views.map(view => (
