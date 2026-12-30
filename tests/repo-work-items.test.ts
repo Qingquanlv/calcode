@@ -73,14 +73,14 @@ describe('repo work items & deterministic sourceRef calendar dedup', () => {
       trustMode: 'observe'
     })
     // Local project pointing to same GitHub repo (different casing) -> deduped
-    cache.upsertProjectByPath('/repos/demo-gh-dup', 'DemoGHDup')
+    const projADup = cache.upsertProjectByPath('/repos/demo-gh-dup', 'DemoGHDup')
     // Local project pointing to an unbound GitLab repo
     const projGl = cache.upsertProjectByPath('/repos/demo-gl', 'DemoGL')
 
     const remotes: Record<string, ProjectRemoteInfo | null> = {
-      '/repos/demo-gh': { provider: 'github', repo: 'org/demo', remoteUrl: 'https://github.com/org/demo.git' },
-      '/repos/demo-gh-dup': { provider: 'github', repo: 'ORG/DEMO', remoteUrl: 'https://github.com/ORG/DEMO.git' },
-      '/repos/demo-gl': {
+      [projA.rootPath]: { provider: 'github', repo: 'org/demo', remoteUrl: 'https://github.com/org/demo.git' },
+      [projADup.rootPath]: { provider: 'github', repo: 'ORG/DEMO', remoteUrl: 'https://github.com/ORG/DEMO.git' },
+      [projGl.rootPath]: {
         provider: 'gitlab',
         host: 'git.example.test:8443',
         repo: 'team/sub/app',

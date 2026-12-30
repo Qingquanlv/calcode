@@ -357,6 +357,28 @@ export type OpenAiToolChoice =
       }
     }
 
+/**
+ * Resolves the default `fetch` implementation for LLM requests.
+ * Inside a ready Electron main process, `electron.net.fetch` automatically honors
+ * OS system proxy settings (Windows WinINET / PAC / registry and macOS system proxy).
+ */
+export function resolveDefaultFetch(): typeof fetch | undefined {
+  if (process.versions?.electron && typeof require === 'function') {
+    try {
+      const electronMod = require('electron') as {
+        app?: { isReady?: () => boolean }
+        net?: { fetch?: typeof fetch }
+      }
+      if (electronMod?.app?.isReady?.() && typeof electronMod?.net?.fetch === 'function') {
+        return electronMod.net.fetch.bind(electronMod.net)
+      }
+    } catch {
+      // Fall back to Node global fetch outside Electron runtime
+    }
+  }
+  return globalThis.fetch
+}
+
 export async function callChatCompletion(params: {
   baseUrl: string
   model: string
@@ -372,7 +394,7 @@ export async function callChatCompletion(params: {
   fetchFn?: typeof fetch
   onTextDelta?: (delta: string) => void
 }): Promise<OpenAiChatCompletionResponse> {
-  const fetchFn = params.fetchFn ?? globalThis.fetch
+  const fetchFn = params.fetchFn ?? resolveDefaultFetch()
   if (typeof fetchFn !== 'function') {
     throw new Error(t('当前运行环境不支持 fetch 请求'))
   }

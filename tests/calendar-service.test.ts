@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { createCalendarEvent, deleteCalendarEvent, fetchCalendarEventsWindow, listCalendars, updateCalendarEvent } from '../src/main/services/calendar-service'
 import type { RawCalendarEvent } from '../src/shared/calendar-events'
 
-describe('calendar-service', () => {
+describe.skipIf(process.platform === 'win32')('calendar-service', () => {
   const tempDirs: string[] = []
 
   function createFakeHelper(scriptBody: string): string {

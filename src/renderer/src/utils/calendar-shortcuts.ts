@@ -1,5 +1,6 @@
 import { localMidnight } from '../../../shared/day-range'
 import { t } from '../../../shared/i18n'
+import { formatAltShortcut, formatPrimaryShortcut, isMacPlatform } from '../../../shared/platform'
 import type {
   CalendarAutomationSnapshot,
   CalendarEventItem,
@@ -252,23 +253,23 @@ export const CALENDAR_SHORTCUT_ITEMS: ReadonlyArray<{
   keys: string
   description: string
 }> = [
-  { get keys() { return t('⌘+点击 / ⇧+点击') }, get description() { return t('多选 / 区间连选多个日程') } },
-  { keys: '⌘A', get description() { return t('全选当前视图可见日程') } },
-  { get keys() { return t('⌥ + 拖拽') }, get description() { return t('拖拽复制日程（支持多选批量复制）') } },
+  { get keys() { return isMacPlatform() ? t('⌘+点击 / ⇧+点击') : t('Ctrl+点击 / Shift+点击') }, get description() { return t('多选 / 区间连选多个日程') } },
+  { get keys() { return formatPrimaryShortcut('A') }, get description() { return t('全选当前视图可见日程') } },
+  { get keys() { return isMacPlatform() ? t('⌥ + 拖拽') : t('Alt + 拖拽') }, get description() { return t('拖拽复制日程（支持多选批量复制）') } },
   { keys: '⌘Z / Ctrl+Z', get description() { return t('撤销上一步操作') } },
   { keys: '⇧⌘Z / Ctrl+Y', get description() { return t('重做操作') } },
   { keys: 'Tab / ↑ ↓', get description() { return t('选中下一个 / 上一个日程') } },
-  { keys: 'Enter / ⌘E', get description() { return t('编辑当前选中日程') } },
-  { keys: '⌥↑ / ⌥↓', get description() { return t('选中日程提前 / 延后 15 分钟') } },
-  { keys: '⌥⇧↑ / ⌥⇧↓', get description() { return t('缩短 / 延长选中日程 15 分钟') } },
-  { keys: '⌥← / ⌥→', get description() { return t('选中日程移到前一天 / 后一天') } },
-  { keys: '⌘N', get description() { return t('新建日程') } },
-  { keys: '⌘C / ⌘X / ⌘V / ⌘D', get description() { return t('复制 / 剪切 / 粘贴 / 创建副本（支持多选）') } },
+  { get keys() { return `Enter / ${formatPrimaryShortcut('E')}` }, get description() { return t('编辑当前选中日程') } },
+  { get keys() { return `${formatAltShortcut('↑')} / ${formatAltShortcut('↓')}` }, get description() { return t('选中日程提前 / 延后 15 分钟') } },
+  { get keys() { return `${formatAltShortcut('↑', { shift: true })} / ${formatAltShortcut('↓', { shift: true })}` }, get description() { return t('缩短 / 延长选中日程 15 分钟') } },
+  { get keys() { return `${formatAltShortcut('←')} / ${formatAltShortcut('→')}` }, get description() { return t('选中日程移到前一天 / 后一天') } },
+  { get keys() { return formatPrimaryShortcut('N') }, get description() { return t('新建日程') } },
+  { get keys() { return `${formatPrimaryShortcut('C')} / ${formatPrimaryShortcut('X')} / ${formatPrimaryShortcut('V')} / ${formatPrimaryShortcut('D')}` }, get description() { return t('复制 / 剪切 / 粘贴 / 创建副本（支持多选）') } },
   { keys: 'Delete / ⌫', get description() { return t('删除当前选中日程（支持多选）') } },
-  { keys: '⌘1 / ⌘2 / ⌘3', get description() { return t('切换 日 / 周 / 月 视图') } },
-  { keys: '⌘T', get description() { return t('回到今天') } },
-  { keys: '⌘← / ⌘→', get description() { return t('上一周期 / 下一周期') } },
-  { keys: '⌘F', get description() { return t('搜索日程或项目') } },
-  { keys: '⌘S / ⌘R', get description() { return t('同步到 Mac / 从 Mac 拉取') } },
+  { get keys() { return `${formatPrimaryShortcut('1')} / ${formatPrimaryShortcut('2')} / ${formatPrimaryShortcut('3')}` }, get description() { return t('切换 日 / 周 / 月 视图') } },
+  { get keys() { return formatPrimaryShortcut('T') }, get description() { return t('回到今天') } },
+  { get keys() { return `${formatPrimaryShortcut('←')} / ${formatPrimaryShortcut('→')}` }, get description() { return t('上一周期 / 下一周期') } },
+  { get keys() { return formatPrimaryShortcut('F') }, get description() { return t('搜索日程或项目') } },
+  { get keys() { return `${formatPrimaryShortcut('S')} / ${formatPrimaryShortcut('R')}` }, get description() { return isMacPlatform() ? t('同步到 Mac / 从 Mac 拉取') : t('保存 / 刷新本地日历') } },
   { keys: 'Esc', get description() { return t('取消选中 / 关闭菜单') } }
 ]

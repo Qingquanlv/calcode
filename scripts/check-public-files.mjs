@@ -32,7 +32,7 @@ for (const [name, position] of positions) {
 }
 
 const hits = readGit(['grep', '--cached', '--no-color', '-I', '-n', '-o', '-z', '-E', '-e', pattern])
-for (const hit of hits.split('\n')) {
+for (const hit of hits.split(/\r?\n/)) {
   if (!hit) continue
   const [file, line, match] = hit.split('\0')
   if (!positions.has(file) || !/^\d+$/.test(line) || !match) {

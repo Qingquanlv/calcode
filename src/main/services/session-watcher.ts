@@ -363,7 +363,12 @@ export class SessionWatcher {
         const watcher = this.watchFn(group.targetDir, (_eventType, filename) => {
           if (filename) {
             const name = String(filename)
-            if (name !== group.expectedDbName && name !== group.expectedWalName) {
+            const matched =
+              process.platform === 'win32'
+                ? name.toLowerCase() === group.expectedDbName.toLowerCase() ||
+                  name.toLowerCase() === group.expectedWalName.toLowerCase()
+                : name === group.expectedDbName || name === group.expectedWalName
+            if (!matched) {
               return
             }
           }

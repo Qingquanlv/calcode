@@ -10,6 +10,7 @@ import {
   Upload
 } from 'lucide-react'
 import { t } from '../../../shared/i18n'
+import { isMacPlatform } from '../../../shared/platform'
 import type { CalendarEventAutomation, CalendarEventItem } from '../../../shared/types'
 import type { CalendarRange, CalendarViewMode } from '../utils/calendar-range'
 import { CALENDAR_SHORTCUT_ITEMS } from '../utils/calendar-shortcuts'
@@ -212,7 +213,7 @@ export function CalendarToolbar({
           className="w-[168px] @max-[800px]:flex-1 min-w-0"
           inputRef={searchInputRef}
           label={t('搜索日程或项目')}
-          placeholder={t('搜索日程/项目... (⌘F)')}
+          placeholder={isMacPlatform() ? t('搜索日程/项目... (⌘F)') : t('搜索日程/项目... (Ctrl+F)')}
           value={searchQuery}
           onChange={onSearchQueryChange}
           onEscape={onSearchEscape}
@@ -235,7 +236,7 @@ export function CalendarToolbar({
           <div
             {...shortcuts.panel}
             role="region"
-            aria-label={t('日历快捷键（macOS 风格）')}
+            aria-label={isMacPlatform() ? t('日历快捷键（macOS 风格）') : t('日历快捷键')}
             tabIndex={-1}
             onToggle={event => {
               if (event.newState === 'open') event.currentTarget.focus({ preventScroll: true })
@@ -243,7 +244,7 @@ export function CalendarToolbar({
             className="fixed inset-auto m-0 w-[290px] max-h-[calc(100vh-160px)] overflow-y-auto bg-white border border-[#DEE0E3] rounded-xl shadow-xl p-3"
           >
             <div className="text-[12px] font-semibold text-[#1F2329] mb-2">
-              {t('日历快捷键（macOS 风格）')}
+              {isMacPlatform() ? t('日历快捷键（macOS 风格）') : t('日历快捷键')}
             </div>
             <div className="space-y-1.5">
               {CALENDAR_SHORTCUT_ITEMS.map((item) => (
@@ -287,8 +288,9 @@ export function CalendarToolbar({
           </button>
         </div>
 
-        {/* Directional Sync Split Button */}
-        <div className="inline-flex items-center">
+        {/* Directional Sync Split Button (macOS EventKit only; local calendar on Windows/Linux) */}
+        {isMacPlatform() ? (
+          <div className="inline-flex items-center">
           <button
             type="button"
             onClick={() => (pendingOpsCount ? onPushToMac() : onPullFromMac())}
@@ -383,6 +385,14 @@ export function CalendarToolbar({
             </button>
           </div>
         </div>
+        ) : (
+          <span
+            title={t('日程保存在本地 SQLite，不依赖外部日历服务')}
+            className="h-[30px] @max-[640px]:h-[28px] px-2.5 rounded-md border border-[#EBEDF0] bg-[#FAFBFD] text-[#646A73] text-xs font-medium inline-flex items-center select-none"
+          >
+            {t('本地日历')}
+          </span>
+        )}
       </div>
     </header>
   )

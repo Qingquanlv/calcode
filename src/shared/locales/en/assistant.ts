@@ -425,6 +425,7 @@ export default {
   '语音输入': 'Voice input',
   '停止语音输入': 'Stop voice input',
   '语音输入（macOS 原生识别）': 'Voice input (macOS native speech recognition)',
+  '语音输入（Windows 可使用系统听写 Win+H）': 'Voice input (use Windows Dictation Win+H)',
   '点击停止语音输入 (Esc)': 'Click to stop voice input (Esc)',
   '显示更早的 {0} 条消息': 'Show {0} earlier messages',
   '当前会话不支持直接续聊，请重新选择或检查绑定会话': 'This session cannot be continued directly. Please re-select or check the linked session.',
@@ -523,5 +524,21 @@ export default {
   '幕僚长今日简报': 'Chief of Staff Briefing',
   '关闭今日简报提醒': 'Dismiss today’s briefing reminder',
   '并发 {0}': 'Concurrency {0}',
-  '待处理 {0} · 并发 {1} · 候选记忆 {2}': 'Attention {0} · Concurrency {1} · Pending memories {2}'
+  '待处理 {0} · 并发 {1} · 候选记忆 {2}': 'Attention {0} · Concurrency {1} · Pending memories {2}',
+  '当前系统暂不支持原生语音输入，可使用 Windows 快捷键 Win+H 进行系统听写':
+    'Built-in voice input is not yet supported on Windows. Use Windows dictation (Win+H) instead.',
+  '当前系统暂不支持原生语音输入': 'Native voice input is not supported on this platform.',
+  '思考强度（Ctrl + Shift + T 切换）': 'Thinking effort (Ctrl + Shift + T to cycle)',
+  'Ctrl + Shift + T 切换': 'Ctrl + Shift + T Cycle',
+  '保存 (Ctrl+S)': 'Save (Ctrl+S)',
+  '保存当前记忆文件 (Ctrl+S)': 'Save current memory file (Ctrl+S)',
+  '关闭窗口时最小化到系统托盘': 'Minimize to system tray when closing the window',
+  '保持 CalCode 在后台运行，确保定时日程排期和回复通知正常工作。可在托盘图标右键菜单中彻底退出。':
+    'Keep CalCode running in the background so scheduled tasks and reply notifications stay active. Use the tray icon context menu to quit completely.',
+  '留空使用默认命令，或填写完整路径（支持 .exe / .cmd / .bat，如 C:\\...\\{0}.cmd）':
+    'Leave blank for default, or enter full path (.exe / .cmd / .bat, e.g. C:\\...\\{0}.cmd)',
+  'Windows 端需要官方 AGY Client 桌面端支持；若尚未发布或未启用 Sidecar 桥接，可先使用 AGY CLI 或其他已安装智能体。':
+    'Windows requires official AGY Client desktop support. If it is not yet released or Sidecar bridging is unavailable, use AGY CLI or another installed agent.',
+  'Windows 端需安装原生 dsh 可执行文件（或填写自定义 .exe / .cmd 路径）；若仅在 WSL 中使用，WSL 适配将在后续版本提供。':
+    'Windows requires a native dsh executable (or a custom .exe / .cmd path). If you only use dsh inside WSL, WSL support is planned for a future release.'
 } as const

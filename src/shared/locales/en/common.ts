@@ -685,5 +685,14 @@ export default {
   '已收口标签 ({0})': 'Closed tags ({0})',
   '交付、流效率、Token 与花费': 'Delivery, flow efficiency, tokens and cost',
   '当前范围暂无标签统计': 'No tag metrics in this range',
-  '当前范围暂无活跃智能体': 'No active agents in this range'
+  '当前范围暂无活跃智能体': 'No active agents in this range',
+  '当前系统不支持同步 macOS 日历，日程仅保存在本地': 'macOS Calendar sync is unavailable on this platform. Events are saved locally.',
+  '显示 CalCode': 'Show CalCode',
+  '开机自动启动': 'Launch at Login',
+  '回答结束时发送系统通知': 'Send system notifications when replies finish',
+  '本地日历与排期': 'Local calendar and scheduling',
+  '当前平台默认使用 CalCode 本地 SQLite 日历存储，所有日程排期、定时触发和智能体任务均可独立运行，无需依赖外部日历服务。':
+    'CalCode stores schedules locally in SQLite on this platform. All planning, timed triggers, and agent tasks run independently without external calendar services.',
+  'Apple EventKit 双向同步仅适用于 macOS。Windows 端 Outlook / ICS 日历同步已列入后续演进计划。':
+    'Two-way Apple EventKit sync is macOS-only. Outlook and ICS calendar sync for Windows is planned for a future release.'
 } as const

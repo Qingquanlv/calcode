@@ -4,7 +4,8 @@ import type { TaskChatImageAttachment } from '../../shared/types'
 import {
   MAX_CHAT_IMAGE_BYTES,
   MAX_CHAT_IMAGES_PER_MESSAGE,
-  parseMacOsClipboardFilePaths
+  parseMacOsClipboardFilePaths,
+  parseWindowsClipboardFileNameW
 } from '../services/chat-attachment-store'
 import type { IpcRegistrar } from './context'
 
@@ -141,6 +142,40 @@ export const registerChatIpc: IpcRegistrar = ({ deps, handle }) => {
           }
         } catch {
           // Ignore unavailable clipboard formats.
+        }
+      }
+    }
+    if (filePaths.length === 0 && process.platform === 'win32') {
+      const winFormat = 'electron application/osclipboard;format="FileNameW"'
+      for (const item of clipboardItems) {
+        if (!item.types.includes(winFormat)) continue
+        try {
+          const payload = await item.getType(winFormat)
+          if (!payload || typeof (payload as Blob).arrayBuffer !== 'function') continue
+          const buf = Buffer.from(await (payload as Blob).arrayBuffer())
+          for (const parsedPath of parseWindowsClipboardFileNameW(buf)) {
+            if (!seen.has(parsedPath)) {
+              seen.add(parsedPath)
+              filePaths.push(parsedPath)
+            }
+          }
+        } catch {
+          // Ignore unavailable Windows clipboard format.
+        }
+      }
+      if (filePaths.length === 0) {
+        try {
+          const legacyClipboard = clipboard as unknown as { readBuffer?: (fmt: string) => Buffer }
+          if (typeof legacyClipboard.readBuffer === 'function') {
+            for (const parsedPath of parseWindowsClipboardFileNameW(legacyClipboard.readBuffer('FileNameW'))) {
+              if (!seen.has(parsedPath)) {
+                seen.add(parsedPath)
+                filePaths.push(parsedPath)
+              }
+            }
+          }
+        } catch {
+          // Ignore unavailable Windows clipboard format.
         }
       }
     }

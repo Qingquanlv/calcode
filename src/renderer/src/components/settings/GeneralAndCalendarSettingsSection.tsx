@@ -1,5 +1,6 @@
 import { Calendar, Loader2, Wallet } from 'lucide-react'
 import { t } from '../../../../shared/i18n'
+import { isMacPlatform, isWindowsPlatform } from '../../../../shared/platform'
 import type { CalendarMeta } from '../../../../shared/types'
 
 const DAILY_BUDGET_PRESETS = [15, 50, 100, 200, 500] as const
@@ -8,6 +9,8 @@ interface GeneralAndCalendarSettingsSectionProps {
   section: 'budget' | 'notification' | 'calendar'
   notifyOnReplyComplete: boolean
   onChangeNotifyOnReplyComplete: (checked: boolean) => void
+  closeToTrayOnClose: boolean
+  onChangeCloseToTrayOnClose: (checked: boolean) => void
   dailyBudgetLimited: boolean
   dailyBudgetInput: string
   onChangeDailyBudgetLimited: (limited: boolean) => void
@@ -27,6 +30,8 @@ export function GeneralAndCalendarSettingsSection({
   section,
   notifyOnReplyComplete,
   onChangeNotifyOnReplyComplete,
+  closeToTrayOnClose,
+  onChangeCloseToTrayOnClose,
   dailyBudgetLimited,
   dailyBudgetInput,
   onChangeDailyBudgetLimited,
@@ -41,6 +46,8 @@ export function GeneralAndCalendarSettingsSection({
   onToggleCalendar,
   onRetryLoadCalendars
 }: GeneralAndCalendarSettingsSectionProps) {
+  const isMac = isMacPlatform()
+  const isWindows = isWindowsPlatform()
   if (section === 'budget') {
     const parsedPreset = Number(dailyBudgetInput.trim())
     return (
@@ -129,13 +136,46 @@ export function GeneralAndCalendarSettingsSection({
           />
           <div className="space-y-1">
             <span className="block font-medium text-[#1F2329]">
-              {t('回答结束时发送 macOS 系统通知')}
+              {isMac ? t('回答结束时发送 macOS 系统通知') : t('回答结束时发送系统通知')}
             </span>
             <span className="block text-xs leading-relaxed text-text-secondary">
               {t('智能体回复、反问、取消或报错时通知我。点击通知可返回 CalCode。')}
             </span>
           </div>
         </label>
+        {isWindows && (
+          <label className="flex items-start gap-2.5 cursor-pointer pt-2 border-t border-[#EBEDF0]">
+            <input
+              type="checkbox"
+              checked={closeToTrayOnClose}
+              onChange={(e) => onChangeCloseToTrayOnClose(e.target.checked)}
+              className="mt-0.5 rounded border-[#DEE0E3] text-[#245BDB] focus:ring-[#3370FF]"
+            />
+            <div className="space-y-1">
+              <span className="block font-medium text-[#1F2329]">
+                {t('关闭窗口时最小化到系统托盘')}
+              </span>
+              <span className="block text-xs leading-relaxed text-text-secondary">
+                {t('保持 CalCode 在后台运行，确保定时日程排期和回复通知正常工作。可在托盘图标右键菜单中彻底退出。')}
+              </span>
+            </div>
+          </label>
+        )}
+      </section>
+    )
+  }
+
+  if (!isMac) {
+    return (
+      <section className="space-y-4">
+        <div className="flex items-center gap-1.5 text-[13px] font-semibold text-[#1F2329]">
+          <Calendar className="w-4 h-4 text-[#245BDB]" />
+          <span>{t('本地日历与排期')}</span>
+        </div>
+        <div className="p-4 rounded-lg bg-[#F5F6F7] border border-[#EBEDF0] text-xs leading-relaxed text-[#4E5969] space-y-2">
+          <p>{t('当前平台默认使用 CalCode 本地 SQLite 日历存储，所有日程排期、定时触发和智能体任务均可独立运行，无需依赖外部日历服务。')}</p>
+          <p className="text-[#8F959E]">{t('Apple EventKit 双向同步仅适用于 macOS。Windows 端 Outlook / ICS 日历同步已列入后续演进计划。')}</p>
+        </div>
       </section>
     )
   }

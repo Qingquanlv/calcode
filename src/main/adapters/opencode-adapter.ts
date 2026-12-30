@@ -43,14 +43,38 @@ interface OpenCodePartRow {
   data: string
 }
 
-function resolveOpenCodeDbPath(dbPathOrDir?: string): string {
-  if (!dbPathOrDir) {
-    return join(homedir(), '.local', 'share', 'opencode', 'opencode.db')
+export function resolveOpenCodeDbPath(
+  dbPathOrDir?: string,
+  options?: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv; home?: string; pathExists?: (path: string) => boolean }
+): string {
+  if (dbPathOrDir) {
+    if (dbPathOrDir.endsWith('.db') || dbPathOrDir.endsWith('.sqlite')) {
+      return dbPathOrDir
+    }
+    return join(dbPathOrDir, 'opencode.db')
   }
-  if (dbPathOrDir.endsWith('.db') || dbPathOrDir.endsWith('.sqlite')) {
-    return dbPathOrDir
+
+  const platform = options?.platform ?? process.platform
+  const env = options?.env ?? process.env
+  const home = options?.home ?? homedir()
+  const pathExists = options?.pathExists ?? existsSync
+
+  const candidates: string[] = []
+  if (env.XDG_DATA_HOME?.trim()) {
+    candidates.push(join(env.XDG_DATA_HOME.trim(), 'opencode', 'opencode.db'))
   }
-  return join(dbPathOrDir, 'opencode.db')
+  candidates.push(join(home, '.local', 'share', 'opencode', 'opencode.db'))
+  if (platform === 'win32') {
+    const localAppData = env.LOCALAPPDATA?.trim() || join(home, 'AppData', 'Local')
+    const appData = env.APPDATA?.trim() || join(home, 'AppData', 'Roaming')
+    candidates.push(join(localAppData, 'opencode', 'opencode.db'))
+    candidates.push(join(appData, 'opencode', 'opencode.db'))
+  }
+
+  for (const candidate of candidates) {
+    if (pathExists(candidate)) return candidate
+  }
+  return candidates[0]
 }
 
 function sessionTables(db: DatabaseSync) {

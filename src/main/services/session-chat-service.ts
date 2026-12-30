@@ -18,7 +18,8 @@ import {
 } from './chat-attachment-store'
 import { agyChatError } from './cli-chat-transport'
 import {
-  EXTENDED_PATH,
+  buildCliEnv,
+  buildSpawnInvocation,
   isDesktopAppInstalled,
   resolveExecutable,
   sendSignalToChild
@@ -386,7 +387,7 @@ export class SessionChatService {
         args,
         stdinPayload,
         cwd: workingDir,
-        env: { ...process.env, ...extraEnv, PATH: EXTENDED_PATH },
+        env: buildCliEnv(extraEnv),
         sessionId: input.sessionId
       })
       this.wireDetachedHandle({
@@ -398,14 +399,13 @@ export class SessionChatService {
       return { ok: true }
     }
 
-    const child = spawn(executable, args, {
+    const invocation = buildSpawnInvocation(executable, args)
+    const child = spawn(invocation.command, invocation.args, {
       cwd: workingDir,
       detached: process.platform !== 'win32',
-      env: {
-        ...process.env,
-        ...extraEnv,
-        PATH: EXTENDED_PATH
-      },
+      windowsHide: true,
+      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+      env: buildCliEnv(extraEnv),
       stdio: ['pipe', 'pipe', 'pipe']
     })
 

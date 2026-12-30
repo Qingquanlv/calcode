@@ -269,6 +269,14 @@ describe('ChatAttachmentStore', () => {
       '/tmp/local file.gif'
     ])
 
+    const windowsFileUrls =
+      'file:///C:/Users/dev/my%20shot.png\r\nfile://localhost/D:/images/pic.jpg\r\nfile://fileserver/share/shot.png\r\n'
+    expect(parseMacOsClipboardFilePaths(windowsFileUrls)).toEqual([
+      'C:\\Users\\dev\\my shot.png',
+      'D:\\images\\pic.jpg',
+      '\\\\fileserver\\share\\shot.png'
+    ])
+
     expect(parseMacOsClipboardFilePaths('')).toEqual([])
     expect(parseMacOsClipboardFilePaths('   \0  ')).toEqual([])
   })

@@ -291,13 +291,27 @@ export function parseMacOsClipboardFilePaths(plistOrUrlText: string): string[] {
     const line = rawLine.trim()
     if (!/^file:\/\//i.test(line)) continue
     try {
-      pushUnique(fileURLToPath(line))
+      const isWindowsFileUrl =
+        /^file:\/\/(?:localhost)?\/[a-zA-Z]:/i.test(line) ||
+        (/^file:\/\/[^/]/i.test(line) && !/^file:\/\/localhost\//i.test(line))
+      pushUnique(fileURLToPath(line, { windows: isWindowsFileUrl }))
     } catch {
       // Ignore malformed file:// URLs.
     }
   }
 
   return results
+}
+
+/**
+ * Decodes Windows Explorer `FileNameW` clipboard buffers (null-terminated UTF-16LE file path).
+ */
+export function parseWindowsClipboardFileNameW(buf: Buffer): string[] {
+  if (!buf || buf.length < 2) return []
+  const decoded = buf.toString('utf16le')
+  const firstNull = decoded.indexOf('\0')
+  const rawPath = (firstNull >= 0 ? decoded.slice(0, firstNull) : decoded).trim()
+  return rawPath ? [rawPath] : []
 }
 
 function sanitizeDisplayName(name: string | undefined, ext: string): string {

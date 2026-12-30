@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { gitlabLoginCommand, normalizeGitlabHost, repositoryKey } from '../../shared/github'
 import type { GithubAuthStatus, GithubRepoSummary, GithubTriggerBinding } from '../../shared/types'
-import { EXTENDED_PATH, resolveExecutable } from './cli-runtime'
+import { buildSpawnInvocation, EXTENDED_PATH, resolveExecutable } from './cli-runtime'
 import { redactSecrets } from './secret-redaction'
 import {
   clipWorkItemBody, clipWorkItemPreview, hasOutboxMarker, mentionsAccount, parseIsoMs,
@@ -12,17 +12,33 @@ import {
 } from './github-trigger-source'
 
 const exec = promisify(execFile)
-const missing = () => t('未检测到 glab，请先安装 GitLab CLI（brew install glab）')
+const missing = () =>
+  process.platform === 'win32'
+    ? t('未检测到 glab，请先安装 GitLab CLI（winget install GLab.GLab）')
+    : t('未检测到 glab，请先安装 GitLab CLI（brew install glab）')
 const defaultExec: GhExecFn = (file, args) => {
   // Use the selected host's glab login, never a global environment token or a project's .git config.
   const env: NodeJS.ProcessEnv = {
     PATH: EXTENDED_PATH, GLAB_NO_PROMPT: '1', GLAB_CHECK_UPDATE: 'false', GLAB_SEND_TELEMETRY: 'false'
   }
-  for (const key of ['HOME', 'USER', 'XDG_CONFIG_HOME', 'GLAB_CONFIG_DIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
-    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy']) {
+  for (const key of [
+    'HOME', 'USER', 'XDG_CONFIG_HOME', 'GLAB_CONFIG_DIR', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
+    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
+    'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'HOMEDRIVE', 'HOMEPATH', 'SYSTEMROOT', 'COMSPEC',
+    'TEMP', 'TMP', 'PATHEXT', 'ProgramFiles', 'PROGRAMFILES'
+  ]) {
     if (process.env[key]) env[key] = process.env[key]
   }
-  return exec(file, args, { cwd: '/', env, timeout: 15_000, maxBuffer: 4 * 1024 * 1024 })
+  const invocation = buildSpawnInvocation(file, args)
+  const neutralCwd = process.platform === 'win32' ? (process.env.SystemRoot || 'C:\\') : '/'
+  return exec(invocation.command, invocation.args, {
+    cwd: neutralCwd,
+    env,
+    timeout: 15_000,
+    maxBuffer: 4 * 1024 * 1024,
+    windowsHide: true,
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments
+  })
 }
 
 async function verifiedGitlabHostname(bin: string, host: string, run: GhExecFn) {

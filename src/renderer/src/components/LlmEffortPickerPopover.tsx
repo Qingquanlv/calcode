@@ -1,4 +1,5 @@
 import { t } from '../../../shared/i18n'
+import { isMacPlatform } from '../../../shared/platform'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check } from 'lucide-react'
@@ -159,8 +160,8 @@ export const LlmEffortPickerPopover = memo(function LlmEffortPickerPopover({
         ref={triggerRef}
         aria-haspopup="listbox"
         aria-expanded={open}
-        aria-label={t('思考强度（⌘ + ⇧ + T 切换）')}
-        title={t('思考强度（⌘ + ⇧ + T 切换）')}
+        aria-label={isMacPlatform() ? t('思考强度（⌘ + ⇧ + T 切换）') : t('思考强度（Ctrl + Shift + T 切换）')}
+        title={isMacPlatform() ? t('思考强度（⌘ + ⇧ + T 切换）') : t('思考强度（Ctrl + Shift + T 切换）')}
         onClick={() => setOpen((prev) => !prev)}
         className={`h-7 px-2 rounded-lg text-[12px] font-medium inline-flex items-center transition-colors cursor-pointer whitespace-nowrap ${
           open
@@ -222,7 +223,7 @@ export const LlmEffortPickerPopover = memo(function LlmEffortPickerPopover({
 
             <div className="h-[30px] px-3 border-t border-[#EBEDF0] bg-[#FAFBFD] flex items-center justify-between gap-2 text-[10.5px] text-[#8F959E] select-none whitespace-nowrap">
               <span>{t('↑↓ 导航')}</span>
-              <span>{t('⌘ + ⇧ + T 切换')}</span>
+              <span>{isMacPlatform() ? t('⌘ + ⇧ + T 切换') : t('Ctrl + Shift + T 切换')}</span>
             </div>
           </div>,
           document.body

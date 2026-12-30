@@ -1,9 +1,10 @@
 import { t } from '../../shared/i18n'
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, realpathSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { normalizePathForCompare } from '../../shared/platform'
 import type {
   GitBranchListResult,
   ProjectRemoteInfo,
@@ -11,7 +12,7 @@ import type {
   SubtaskPrCiStatus,
   SubtaskPrState
 } from '../../shared/types'
-import { EXTENDED_PATH, resolveExecutable } from './cli-runtime'
+import { buildCliEnv, buildSpawnInvocation, resolveExecutable } from './cli-runtime'
 import type { GhExecFn } from './github-trigger-source'
 import { redactSecrets } from './secret-redaction'
 
@@ -22,17 +23,25 @@ function runGit(
   args: string[],
   timeoutMs = 15_000
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> {
-  return new Promise((resolve) => {
+  return new Promise((resolvePromise) => {
+    const gitConfigArgs =
+      process.platform === 'win32'
+        ? ['-c', 'core.quotepath=false', '-c', 'core.longpaths=true']
+        : ['-c', 'core.quotepath=false']
+    const gitBin = process.platform === 'win32' ? resolveExecutable('git') ?? 'git' : 'git'
+    const invocation = buildSpawnInvocation(gitBin, [...gitConfigArgs, '-C', cwd, ...args])
     execFile(
-      'git',
-      ['-C', cwd, ...args],
+      invocation.command,
+      invocation.args,
       {
         timeout: timeoutMs,
         maxBuffer: 2 * 1024 * 1024,
-        env: { ...process.env, PATH: EXTENDED_PATH }
+        windowsHide: true,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+        env: buildCliEnv({ GIT_TERMINAL_PROMPT: '0' })
       },
       (err, stdout, stderr) => {
-        resolve({
+        resolvePromise({
           ok: !err,
           stdout: (stdout ?? '').toString(),
           stderr: (stderr ?? '').toString()
@@ -206,6 +215,15 @@ export interface CreateWorktreeResult {
   branchName: string
 }
 
+function safeRealpath(targetPath: string): string {
+  const resolved = resolve(targetPath)
+  try {
+    return typeof realpathSync.native === 'function' ? realpathSync.native(resolved) : realpathSync(resolved)
+  } catch {
+    return resolved
+  }
+}
+
 async function verifyWorktree(repoPath: string, plan: CreateWorktreeResult): Promise<void> {
   const { worktreePath, branchName } = plan
   const commonDir = ['rev-parse', '--path-format=absolute', '--git-common-dir']
@@ -215,14 +233,19 @@ async function verifyWorktree(repoPath: string, plan: CreateWorktreeResult): Pro
     runGit(worktreePath, ['symbolic-ref', 'HEAD']),
     runGit(repoPath, ['worktree', 'list', '--porcelain', '-z'])
   ])
-  const path = realpathSync(worktreePath)
+  const path = normalizePathForCompare(safeRealpath(worktreePath))
   const branch = `refs/heads/${branchName}`
-  const matches = registered.stdout.split('\0\0').some((record) =>
-    record.startsWith(`worktree ${path}\0`) && record.split('\0').includes(`branch ${branch}`)
-  )
+  const matches = registered.stdout.split('\0\0').some((record) => {
+    const fields = record.split('\0')
+    const wtField = fields.find((f) => f.startsWith('worktree '))
+    if (!wtField) return false
+    const registeredPath = normalizePathForCompare(safeRealpath(wtField.slice('worktree '.length)))
+    return registeredPath === path && fields.includes(`branch ${branch}`)
+  })
   if (
     !repo.ok || !checkout.ok || !head.ok || !registered.ok || !matches ||
-    realpathSync(repo.stdout.trim()) !== realpathSync(checkout.stdout.trim()) ||
+    normalizePathForCompare(safeRealpath(repo.stdout.trim())) !==
+      normalizePathForCompare(safeRealpath(checkout.stdout.trim())) ||
     head.stdout.trim() !== branch
   ) {
     throw new Error(t('原 Worktree 的仓库、路径或分支不匹配，请先检查已有工作目录'))
@@ -232,12 +255,7 @@ async function verifyWorktree(repoPath: string, plan: CreateWorktreeResult): Pro
 const repoGitLocks = new Map<string, Promise<void>>()
 
 function repoLockKey(repoPath: string): string {
-  const resolved = resolve(repoPath)
-  try {
-    return realpathSync(resolved)
-  } catch {
-    return resolved
-  }
+  return normalizePathForCompare(safeRealpath(repoPath))
 }
 
 /**
@@ -296,7 +314,7 @@ export async function createGitWorktree(input: CreateWorktreeInput): Promise<Cre
     const branchName = `${legacy ? 'asg' : 'calcode'}/${branchLeaf}`
     const worktreePath = join(projectWorktreeDir, branchLeaf)
     if (previous && (
-      worktreePath !== previous.worktreePath ||
+      normalizePathForCompare(worktreePath) !== normalizePathForCompare(previous.worktreePath) ||
       branchName !== previous.branchName ||
       !/^[a-z0-9][a-z0-9._-]*$/.test(branchLeaf)
     )) {
@@ -329,8 +347,13 @@ export async function createGitWorktree(input: CreateWorktreeInput): Promise<Cre
         runGit(repoPath, ['branch', '--list', branchName]),
         runGit(repoPath, ['worktree', 'list', '--porcelain', '-z'])
       ])
-      const path = join(realpathSync(projectWorktreeDir), branchLeaf)
-      if (!refs.ok || refs.stdout.trim() || !trees.ok || trees.stdout.split('\0').includes(`worktree ${path}`)) {
+      const path = normalizePathForCompare(join(safeRealpath(projectWorktreeDir), branchLeaf))
+      const registeredHere = trees.stdout.split('\0').some(
+        (entry) =>
+          entry.startsWith('worktree ') &&
+          normalizePathForCompare(safeRealpath(entry.slice('worktree '.length))) === path
+      )
+      if (!refs.ok || refs.stdout.trim() || !trees.ok || registeredHere) {
         throw new Error(t('原 Worktree 的分支或路径仍在使用，请先检查 Git 工作树'))
       }
     }
@@ -406,9 +429,26 @@ export interface WorktreeSummary {
   behindCount: number
 }
 
-function isNodeModulesPath(relPath: string): boolean {
-  const clean = relPath.replace(/\/+$/, '')
+export function isNodeModulesPath(relPath: string): boolean {
+  const clean = relPath.replace(/\\/g, '/').replace(/\/+$/, '')
   return clean === 'node_modules' || clean.endsWith('/node_modules')
+}
+
+export function buildShellCommandInvocation(
+  command: string,
+  platform: NodeJS.Platform = process.platform,
+  comspec?: string
+): { file: string; args: string[] } {
+  if (platform === 'win32') {
+    return {
+      file: comspec || process.env.COMSPEC || 'cmd.exe',
+      args: ['/d', '/s', '/c', command]
+    }
+  }
+  return {
+    file: '/bin/sh',
+    args: ['-lc', command]
+  }
 }
 
 function isUntrackedNodeModulesSymlink(worktreePath: string, rawLine: string): boolean {
@@ -464,7 +504,7 @@ export async function getWorktreeSummary(
   const headSha = headRes.ok ? headRes.stdout.trim() || null : null
   const dirtyFiles = statusRes.ok
     ? statusRes.stdout
-        .split('\n')
+        .split(/\r?\n/)
         .filter((l) => l.trim().length > 0 && !isUntrackedNodeModulesSymlink(worktreePath, l))
         .length
     : 0
@@ -521,27 +561,39 @@ export async function removeGitWorktree(input: {
   }
   const resolvedRepo = resolve(repoPath)
   const resolvedWt = resolve(worktreePath)
-  if (resolvedRepo === resolvedWt) {
+  if (normalizePathForCompare(resolvedRepo) === normalizePathForCompare(resolvedWt)) {
     return { ok: false, branchDeleted: false, error: t('不能清理主仓库根目录') }
   }
   return withRepoGitLock(resolvedRepo, async () => {
     if (existsSync(resolvedWt)) {
       // Older branches whose `.gitignore` only lists `node_modules/` treat a `prepare_command` symlink
       // (`node_modules -> ...`) as untracked, causing non-force `git worktree remove` to reject an otherwise
-      // clean worktree. Safely unlink an untracked `node_modules` symlink before invoking git.
+      // clean worktree. Safely remove an untracked `node_modules` symlink/junction before invoking git.
       const nmPath = join(resolvedWt, 'node_modules')
       try {
         if (lstatSync(nmPath, { throwIfNoEntry: false })?.isSymbolicLink()) {
           const trackedRes = await runGit(resolvedWt, ['ls-files', '--error-unmatch', '--', 'node_modules'], 5_000)
           if (!trackedRes.ok) {
-            unlinkSync(nmPath)
+            try {
+              unlinkSync(nmPath)
+            } catch {
+              // On Windows, NTFS directory junctions require rmSync/rmdir rather than unlinkSync.
+              rmSync(nmPath, { recursive: true, force: true })
+            }
           }
         }
       } catch {
         // Ignore best-effort symlink cleanup errors
       }
       const args = ['worktree', 'remove', ...(force ? ['--force'] : []), '--', resolvedWt]
-      const rmRes = await runGit(resolvedRepo, args, 20_000)
+      let rmRes = await runGit(resolvedRepo, args, 20_000)
+      if (!rmRes.ok && process.platform === 'win32') {
+        // Windows Explorer / antivirus / recently exited agent processes can briefly lock files.
+        for (let attempt = 1; attempt <= 2 && !rmRes.ok; attempt += 1) {
+          await new Promise((r) => setTimeout(r, 250 * attempt))
+          rmRes = await runGit(resolvedRepo, args, 20_000)
+        }
+      }
       if (!rmRes.ok) {
         return { ok: false, branchDeleted: false, error: t('清理 Git Worktree 失败，请检查是否有未提交改动或文件占用') }
       }
@@ -646,14 +698,17 @@ async function runReadOnlyCliWithRetry(
 
 function defaultCliExec(file: string, args: string[], cwd?: string): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolvePromise, rejectPromise) => {
+    const invocation = buildSpawnInvocation(file, args)
     execFile(
-      file,
-      args,
+      invocation.command,
+      invocation.args,
       {
         cwd: cwd && existsSync(cwd) ? cwd : undefined,
         timeout: 20_000,
         maxBuffer: 2 * 1024 * 1024,
-        env: { ...process.env, PATH: EXTENDED_PATH, GH_PROMPT_DISABLED: '1', GLAB_NO_PROMPT: '1' }
+        windowsHide: true,
+        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+        env: buildCliEnv({ GH_PROMPT_DISABLED: '1', GLAB_NO_PROMPT: '1' })
       },
       (err, stdout, stderr) => {
         if (err) {
@@ -912,7 +967,17 @@ export async function createRemotePr(input: {
     const bin = input.execFn
       ? (input.glabCliPath ?? '').trim() || 'glab'
       : resolveExecutable((input.glabCliPath ?? '').trim() || 'glab')
-    if (!bin) return { ok: false, number: null, url: null, error: t('未检测到 glab，请先安装 GitLab CLI（brew install glab）') }
+    if (!bin) {
+      return {
+        ok: false,
+        number: null,
+        url: null,
+        error:
+          process.platform === 'win32'
+            ? t('未检测到 glab，请先安装 GitLab CLI（winget install GLab.GLab）')
+            : t('未检测到 glab，请先安装 GitLab CLI（brew install glab）')
+      }
+    }
     try {
       const glabArgs = [
         'mr',
@@ -932,19 +997,20 @@ export async function createRemotePr(input: {
       const res = input.execFn
         ? await input.execFn(bin, glabArgs)
         : await new Promise<{ stdout: string; stderr: string }>((resolvePromise, rejectPromise) => {
+            const invocation = buildSpawnInvocation(bin, glabArgs)
             execFile(
-              bin,
-              glabArgs,
+              invocation.command,
+              invocation.args,
               {
                 cwd: input.cwd && existsSync(input.cwd) ? input.cwd : undefined,
                 timeout: 20_000,
                 maxBuffer: 2 * 1024 * 1024,
-                env: {
-                  ...process.env,
-                  PATH: EXTENDED_PATH,
+                windowsHide: true,
+                windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+                env: buildCliEnv({
                   GLAB_NO_PROMPT: '1',
                   ...(hostClean ? { GITLAB_HOST: hostClean } : {})
-                }
+                })
               },
               (err, stdout, stderr) => {
                 if (err) return rejectPromise(err)
