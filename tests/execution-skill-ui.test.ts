@@ -21,22 +21,16 @@ const SAMPLE_SKILLS: ExecutionSkillSummary[] = [
     description: 'Project-specific repository release audit.',
     plugin: null,
     scope: 'project',
-    sources: ['project-skill'],
-    nativeTools: ['codex', 'antigravity', 'agy', 'claude-code', 'opencode', 'deepseek-harness'],
-    claudeCommand: null,
-    codexTrigger: '$repo-audit',
+    nativeTools: ['codex', 'antigravity', 'agy', 'opencode', 'deepseek-harness'],
     requiresSubagents: false
   },
   {
-    id: 'pstack:poteto-mode',
-    name: 'poteto-mode',
+    id: 'acme:orchestration',
+    name: 'orchestration',
     description: 'Multi-agent end-to-end delivery workflow.',
-    plugin: 'pstack',
+    plugin: 'acme',
     scope: 'user',
-    sources: ['claude-plugin'],
     nativeTools: ['claude-code'],
-    claudeCommand: '/pstack:poteto-mode',
-    codexTrigger: null,
     requiresSubagents: true
   },
   {
@@ -45,10 +39,7 @@ const SAMPLE_SKILLS: ExecutionSkillSummary[] = [
     description: 'Red-green-refactor test-driven development.',
     plugin: null,
     scope: 'user',
-    sources: ['agents-skill'],
     nativeTools: ['codex', 'antigravity', 'agy', 'opencode', 'deepseek-harness'],
-    claudeCommand: null,
-    codexTrigger: '$tdd',
     requiresSubagents: false
   },
   {
@@ -57,10 +48,7 @@ const SAMPLE_SKILLS: ExecutionSkillSummary[] = [
     description: 'Codex local skill.',
     plugin: null,
     scope: 'user',
-    sources: ['codex-skill'],
     nativeTools: ['codex'],
-    claudeCommand: null,
-    codexTrigger: '$codex-only',
     requiresSubagents: false
   },
   {
@@ -69,10 +57,7 @@ const SAMPLE_SKILLS: ExecutionSkillSummary[] = [
     description: 'Execute plans using parallel subagents.',
     plugin: 'superpowers',
     scope: 'user',
-    sources: ['gemini-plugin'],
     nativeTools: ['antigravity', 'agy'],
-    claudeCommand: null,
-    codexTrigger: null,
     requiresSubagents: true
   }
 ]
@@ -155,27 +140,27 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
       listbox.textContent!.indexOf('其他引擎技能（将降级读取 SKILL.md）')
     )
     expect(listbox.textContent!.indexOf('其他引擎技能（将降级读取 SKILL.md）')).toBeLessThan(
-      listbox.textContent!.indexOf('pstack:poteto-mode')
+      listbox.textContent!.indexOf('acme:orchestration')
     )
 
     // Filter by description keyword
     const searchInput = listbox.querySelector('input[type="text"]') as HTMLInputElement
     await act(async () => {
-      setInputValue(searchInput, 'poteto')
+      setInputValue(searchInput, 'orchestration')
     })
-    expect(listbox.textContent).toContain('pstack:poteto-mode')
+    expect(listbox.textContent).toContain('acme:orchestration')
     expect(listbox.textContent).not.toContain('codex-only')
 
     // Click matched option -> updates onChange and localStorage recents
     const option = Array.from(listbox.querySelectorAll('button[role="option"]')).find((btn) =>
-      btn.textContent?.includes('pstack:poteto-mode')
+      btn.textContent?.includes('acme:orchestration')
     ) as HTMLButtonElement
     await act(async () => {
       option.click()
     })
-    expect(onChange).toHaveBeenCalledWith('pstack:poteto-mode')
+    expect(onChange).toHaveBeenCalledWith('acme:orchestration')
     expect(JSON.parse(window.localStorage.getItem('calcode.recent-execution-skills.v1') || '[]')).toEqual([
-      'pstack:poteto-mode'
+      'acme:orchestration'
     ])
   })
 
@@ -187,7 +172,7 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
     await act(async () => {
       root.render(
         createElement(ExecutionSkillPicker, {
-          value: 'pstack:poteto-mode',
+          value: 'acme:orchestration',
           onChange: vi.fn(),
           skills: SAMPLE_SKILLS,
           agentTool: 'codex'
@@ -235,8 +220,19 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
       MobileTaskDetailSheet: ComponentType<Record<string, unknown>>
     }>('../src/renderer/src/components/mobile/MobileTaskDetailSheet')
 
+    const projectB: ProjectRecord = {
+      id: 'proj-2',
+      name: 'OtherRepo',
+      rootPath: '/tmp/other',
+      isGitRepo: true,
+      executionSkill: null,
+      createdAt: 1_700_000_000_000,
+      updatedAt: 1_700_000_000_000
+    }
     const createScheduledTask = vi.fn().mockResolvedValue({ eventId: 'ev-1' })
-    const listExecutionSkills = vi.fn().mockResolvedValue(SAMPLE_SKILLS)
+    const listExecutionSkills = vi.fn(async (pid: string | null) =>
+      pid === 'proj-2' ? SAMPLE_SKILLS.filter((s) => s.scope !== 'project') : SAMPLE_SKILLS
+    )
     ;(window as unknown as { api: unknown }).api = {
       listExecutionSkills,
       createScheduledTask,
@@ -248,7 +244,7 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
       root.render(
         createElement(MobileQuickCreateSheet, {
           isOpen: true,
-          projects: [SAMPLE_PROJECT],
+          projects: [SAMPLE_PROJECT, projectB],
           tags: [],
           agentOptions: [
             {
@@ -258,6 +254,14 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
               detected: true,
               models: ['gpt-6.3-astra'],
               defaultModel: 'gpt-6.3-astra'
+            },
+            {
+              tool: 'agy',
+              label: 'AGY CLI',
+              enabled: true,
+              detected: true,
+              models: [],
+              defaultModel: null
             }
           ],
           onClose: vi.fn(),
@@ -322,6 +326,43 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
       expect.objectContaining({ title: 'Run Codex Skill', executionSkill: 'codex-only' })
     )
 
+    // Case 3: cross-engine fallback notice on Mobile when picking Claude-only skill with Codex
+    await act(async () => {
+      setSelectValue(skillSelect, 'acme:orchestration')
+    })
+    expect(host.textContent).toContain('自动降级为读取其 SKILL.md 执行')
+
+    // Case 3b: headless AGY CLI + subagent-heavy skill shows inline amber warning on Mobile
+    const agentSelect = Array.from(host.querySelectorAll('select')).find((sel) =>
+      sel.textContent?.includes('AGY CLI')
+    ) as HTMLSelectElement
+    expect(agentSelect).toBeTruthy()
+    await act(async () => {
+      setSelectValue(agentSelect, 'agy')
+      setSelectValue(skillSelect, 'superpowers:subagent-driven-development')
+    })
+    expect(host.textContent).toContain('AGY CLI 无头模式可能无法展开子智能体')
+    await act(async () => {
+      setSelectValue(agentSelect, 'codex')
+    })
+
+    // Case 4: switching from Project A (with project-local skill 'repo-audit') to Project B resets stale executionSkill
+    await act(async () => {
+      setSelectValue(skillSelect, 'repo-audit')
+    })
+    await act(async () => {
+      setSelectValue(projectSelect, 'proj-2')
+    })
+    await act(async () => {
+      setInputValue(titleInput, 'Project B task')
+    })
+    await act(async () => {
+      submitBtn.click()
+    })
+    const projBPayload = createScheduledTask.mock.calls.at(-1)?.[0] as Record<string, unknown>
+    expect(projBPayload.title).toBe('Project B task')
+    expect('executionSkill' in projBPayload).toBe(false)
+
     // MobileTaskDetailSheet read-only display
     const ev: CalendarEventItem = {
       eventId: 'ev-99',
@@ -346,7 +387,7 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
       agentTool: 'claude-code',
       agentModel: null,
       agentEffort: null,
-      executionSkill: 'pstack:poteto-mode',
+      executionSkill: 'acme:orchestration',
       autoCreateSession: true,
       createWorktree: false,
       baseBranch: null,
@@ -373,6 +414,6 @@ describe('ExecutionSkillPicker & Mobile execution skill UI', () => {
         })
       )
     })
-    expect(host.textContent).toContain('执行技能：pstack:poteto-mode')
+    expect(host.textContent).toContain('执行技能：acme:orchestration')
   })
 })

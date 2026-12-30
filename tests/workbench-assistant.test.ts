@@ -35,10 +35,9 @@ describe('Task 7: Composer v2 scope banner, composite draft isolation & read-onl
 
   it('resolves Scope Banner metadata and flags approval isolation whenever a decision card is pending', () => {
     const withPending = resolveComposerScope({
-      threadId: 'tag:t1',
+      threadId: 'main',
       title: '品牌重命名',
-      hasPendingDecision: true,
-      sharedFileCount: 2
+      hasPendingDecision: true
     })
     expect(withPending.cautionApprovalIsolated).toBe(true)
     expect(withPending.targetLabel).toContain('品牌重命名')

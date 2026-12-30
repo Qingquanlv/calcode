@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { t } from '../../shared/i18n'
 import { BACKLOG_PREFIX, canReturnToBacklog, isScheduleTime, isSubtaskClosed } from '../../shared/calendar-events'
+import { resolveEffectiveExecutionSkill } from '../../shared/execution-skill'
 import type {
   AgentLauncherTool,
   AttachSubtaskFollowupResult,
@@ -198,12 +199,11 @@ export class WorkTaskService {
       input.preRunPrompt !== undefined
         ? (input.preRunPrompt?.trim() || null)
         : ((boundListener ? boundListener.preRunPrompt : project?.preRunPrompt) ?? null)
-    const executionSkill =
-      input.executionSkill !== undefined
-        ? (input.executionSkill?.trim() || null)
-        : ((boundListener
-            ? (boundListener.executionSkill ?? project?.executionSkill)
-            : project?.executionSkill) ?? null)
+    const executionSkill = resolveEffectiveExecutionSkill({
+      taskSkill: input.executionSkill,
+      bindingSkill: boundListener?.executionSkill,
+      projectSkill: project?.executionSkill
+    })
     const requiresWorktree =
       Boolean(projectId) && (deliveryMode === 'push' || deliveryMode === 'create_pr')
     const baseBranch = input.baseBranch?.trim() || null
@@ -227,8 +227,7 @@ export class WorkTaskService {
           })
       }
 
-      if (tag && (tag.closedAt != null || tag.orchestrationState === 'closed' ||
-          (tag.projectId && tag.projectId !== projectId))) throw new Error(t('项目或标签已失效'))
+      if (tag && tag.projectId && tag.projectId !== projectId) throw new Error(t('项目或标签已失效'))
 
       // Standalone tasks have no project, tag or agent for the calendar index to infer a task from.
       const standaloneKey = !projectName && !tag && !input.agentTool
@@ -268,7 +267,7 @@ export class WorkTaskService {
         preRunPrompt,
         executionSkill,
         deliveryMode
-      }, null)
+      })
 
       if (autoCreateSession) {
         automation =

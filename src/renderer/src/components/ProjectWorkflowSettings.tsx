@@ -15,7 +15,6 @@ import { providerName, repositoryKey, repositoryLabel, sameRepository } from '..
 import { t } from '../../../shared/i18n'
 import type {
   CreateProjectInput,
-  ExecutionSkillSummary,
   GithubAuthStatus,
   GithubAutomationExecutionItem,
   GithubTriggerBinding,
@@ -38,6 +37,7 @@ import {
 } from '../utils/project-workflow'
 import { BindingEditor } from './AutomationSettings'
 import { ExecutionSkillPicker } from './ExecutionSkillPicker'
+import { useExecutionSkills } from '../hooks/useExecutionSkills'
 import { WorkflowDetails } from './WorkflowDetails'
 import type { AutomationActions, AutomationToast } from './useAutomation'
 
@@ -381,8 +381,6 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
 
   const [manualPromptDraft, setManualPromptDraft] = useState('')
   const [manualSkillDraft, setManualSkillDraft] = useState<string | null>(null)
-  const [manualSkills, setManualSkills] = useState<ExecutionSkillSummary[]>([])
-  const [loadingManualSkills, setLoadingManualSkills] = useState(false)
 
   useEffect(() => {
     if (!openNewProjectRequest) return
@@ -492,37 +490,13 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
     selectedManualProject?.id
   ])
 
-  useEffect(() => {
-    if (!(view?.kind === 'flow' && view.flowId === 'manual' && view.editing && selectedManualProject)) {
-      return
-    }
-    const listSkills = window.api?.listExecutionSkills
-    if (!listSkills) {
-      setManualSkills([])
-      setLoadingManualSkills(false)
-      return
-    }
-    let active = true
-    setLoadingManualSkills(true)
-    void listSkills(selectedManualProject.id)
-      .then((items) => {
-        if (active) setManualSkills(items)
-      })
-      .catch(() => {
-        if (active) setManualSkills([])
-      })
-      .finally(() => {
-        if (active) setLoadingManualSkills(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [
-    view?.kind,
-    view?.kind === 'flow' ? view.flowId : null,
-    view?.kind === 'flow' ? view.editing : null,
-    selectedManualProject?.id
-  ])
+  const isEditingManualFlow = Boolean(
+    view?.kind === 'flow' && view.flowId === 'manual' && view.editing && selectedManualProject
+  )
+  const { skills: manualSkills, loading: loadingManualSkills } = useExecutionSkills(
+    selectedManualProject?.id ?? null,
+    isEditingManualFlow
+  )
 
   // The current project opens automatically. Respect explicit disclosure choices
   // separately from search results, which open on every new query.

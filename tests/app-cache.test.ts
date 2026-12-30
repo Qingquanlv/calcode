@@ -479,8 +479,6 @@ describe('AppCacheDb', () => {
         name: 'Legacy Feature',
         projectId: 'proj-1',
         projectName: 'Demo',
-        handoffMode: 'managed',
-        orchestrationState: 'idle',
         createdAt: 100,
         updatedAt: 200
       }

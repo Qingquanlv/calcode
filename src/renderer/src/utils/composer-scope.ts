@@ -38,7 +38,6 @@ export function resolveComposerScope(input: {
   threadId: string
   title: string
   hasPendingDecision: boolean
-  sharedFileCount?: number
 }): ComposerScopeMeta {
   const cleanTitle = input.title.trim() || t('全局主会话')
   const isTask = input.threadId.startsWith('task:')

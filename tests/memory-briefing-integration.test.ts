@@ -152,7 +152,7 @@ describe('Memory and briefings', () => {
     expect(states['tag:' + tag.id]).toBeUndefined()
     expect(buildReviewAgenda(workSnapshot(f.db), [], now, states).attention).toHaveLength(0)
     const briefing = await brief([])
-    expect(briefing.topActions.some(a => a.kind === 'plan')).toBe(false)
+    expect(briefing.topActions).toEqual([])
   })
 
   it.each(['error', 'missed', 'interrupted'] as const)('%s briefing cannot describe a failed or missed item as finished', async category => {

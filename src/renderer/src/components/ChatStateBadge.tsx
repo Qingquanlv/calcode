@@ -11,7 +11,6 @@ function label(state: TaskChatState): string {
     case 'tool': return t('调用工具')
     case 'streaming': return t('生成中')
     case 'question': return t('待答复')
-    case 'plan': return t('待确认')
     case 'answered': return t('已回复')
     case 'stopped': return t('已停止')
     case 'error': return t('已报错')
@@ -22,7 +21,7 @@ function tone(state: TaskChatState) {
   switch (state) {
     case 'idle': case 'stopped': return 'text-[#646A73]'
     case 'answered': return 'text-[#087A52]'
-    case 'question': case 'plan': return 'text-[#AE4B00] bg-[#FFF2DD]'
+    case 'question': return 'text-[#AE4B00] bg-[#FFF2DD]'
     case 'error': return 'text-[#C12828] bg-[#FFEEEE]'
     default: return 'text-[#245BDB] bg-[#EBF2FF]'
   }

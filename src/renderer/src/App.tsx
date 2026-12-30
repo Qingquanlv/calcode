@@ -588,7 +588,7 @@ export function App() {
   useEffect(() => {
     if (chatDraftInjection) workbench.open('main')
   }, [chatDraftInjection, workbench.open])
-  const isMainChatActive = workbench.panel === 'main' && isAssistantOpen && effectiveActiveTaskTabId === 'main'
+  const isMainChatActive = isAssistantOpen && effectiveActiveTaskTabId === 'main'
 
   // Keep attached row snapshots fresh whenever the board reloads, without dropping chips across date/page switches
   const resolvedAttachedChatRows = useMemo(() => {

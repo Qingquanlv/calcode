@@ -31,7 +31,7 @@ export const MEMORY_AND_SKILL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
     function: {
       name: 'list_execution_skills',
       description:
-        '查询本机与指定项目已安装的执行技能（如 pstack:poteto-mode、superpowers:*、tdd）。仅在用户明确提到要使用特定技能/Playbook 或询问可用技能时调用；用户未提技能名时，建单请省略 executionSkill 以继承项目默认。',
+        '查询本机与指定项目已安装的执行技能（如 superpowers:brainstorming、tdd）。仅在用户明确提到要使用特定技能/Playbook 或询问可用技能时调用；用户未提技能名时，建单请省略 executionSkill 以继承项目默认。',
       parameters: {
         type: 'object',
         properties: {

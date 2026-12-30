@@ -29,12 +29,12 @@ afterEach(() => {
 })
 
 describe('ExecutionSkillDiscoveryService', () => {
-  it('discovers skills across project, agents, codex, claude skills/commands/plugins, and gemini plugins with deduplication and priority sorting', () => {
+  it('discovers skills across project, agents, codex, claude skills/commands/plugins, and gemini plugins with deduplication and deterministic sorting', () => {
     const home = makeTempDir('calcode-skills-home-')
     const projectRoot = makeTempDir('calcode-skills-proj-')
     const otherProjectRoot = makeTempDir('calcode-skills-other-')
 
-    // Project skill overrides user skill of same ID
+    // Project .agents/skills overrides user skill, without falsely assigning a Claude slash command
     writeFile(
       join(projectRoot, '.agents', 'skills', 'tdd', 'SKILL.md'),
       `---\nname: tdd\ndescription: Project-specific strict TDD workflow.\n---\n# TDD\n`
@@ -43,6 +43,15 @@ describe('ExecutionSkillDiscoveryService', () => {
       join(home, '.agents', 'skills', 'tdd', 'SKILL.md'),
       `---\nname: tdd\ndescription: User-level TDD workflow.\n---\n`
     )
+    // Project engine-specific .claude/skills takes precedence over .agents/skills on equal-scope collision
+    writeFile(
+      join(projectRoot, '.claude', 'skills', 'dual-skill', 'SKILL.md'),
+      `---\nname: dual-skill\ndescription: Claude native project skill.\n---\n`
+    )
+    writeFile(
+      join(projectRoot, '.agents', 'skills', 'dual-skill', 'SKILL.md'),
+      `---\nname: dual-skill\ndescription: Generic agents copy.\n---\n`
+    )
     // Hidden system dir must be ignored
     writeFile(
       join(home, '.codex', 'skills', '.system', 'SKILL.md'),
@@ -50,18 +59,23 @@ describe('ExecutionSkillDiscoveryService', () => {
     )
     writeFile(
       join(home, '.codex', 'skills', 'browser-harness', 'SKILL.md'),
-      `---\nname: browser-harness\ndescription: >-\n  Multi-line description for\n  browser verification.\n---\n`
+      `---\nname: browser-harness\ndescription: >+\n  Multi-line description for\n  browser verification.\n---\n`
     )
     writeFile(
-      join(home, '.claude', 'commands', 'ship-check.md'),
-      `---\ndescription: Run pre-ship checks\n---\nBody text\n`
+      join(home, '.claude', 'commands', 'ship-check.MD'),
+      `---\ndescription: Run pre-ship checks\n  with indented continuation\n---\nBody text\n`
     )
 
-    // Claude plugins: pstack (user) + superpowers (user) + unrelated project plugin (must be excluded)
-    const pstackInstall = join(home, '.claude', 'plugins', 'cache', 'pstack', '1.0.0')
+    // Claude plugins: user plugin + local project plugin + unrelated project plugin (must be excluded)
+    const acmeInstall = join(home, '.claude', 'plugins', 'cache', 'acme', '1.0.0')
     writeFile(
-      join(pstackInstall, 'skills', 'poteto-mode', 'SKILL.md'),
-      `---\nname: poteto-mode\ndescription: Rigorous playbook orchestration with parallel subagents.\n---\n`
+      join(acmeInstall, 'skills', 'orchestration', 'SKILL.md'),
+      `---\nname: orchestration\ndescription: Rigorous playbook orchestration with parallel subagents.\n---\n`
+    )
+    const localPluginInstall = join(home, '.claude', 'plugins', 'cache', 'localpack', '1.0.0')
+    writeFile(
+      join(localPluginInstall, 'skills', 'release-gate', 'SKILL.md'),
+      `---\nname: release-gate\ndescription: Local scope project plugin.\n---\n`
     )
     const claudeSuperpowers = join(home, '.claude', 'plugins', 'cache', 'superpowers', '7.0.2')
     writeFile(
@@ -78,8 +92,16 @@ describe('ExecutionSkillDiscoveryService', () => {
       JSON.stringify({
         version: 2,
         plugins: {
-          'pstack@pickleboxer': [
-            { scope: 'user', installPath: pstackInstall, installedAt: '2026-12-01T00:00:00Z' }
+          'acme@example': [
+            { scope: 'user', installPath: acmeInstall, installedAt: '2026-12-01T00:00:00Z' }
+          ],
+          'localpack@example': [
+            {
+              scope: 'local',
+              projectPath: projectRoot,
+              installPath: localPluginInstall,
+              installedAt: '2026-12-02T00:00:00Z'
+            }
           ],
           'superpowers@official': [
             { scope: 'user', installPath: claudeSuperpowers, installedAt: '2026-12-01T00:00:00Z' }
@@ -105,28 +127,35 @@ describe('ExecutionSkillDiscoveryService', () => {
     const skills = discoverExecutionSkills({ homeDir: home, projectRootPath: projectRoot })
     const ids = skills.map((s) => s.id)
 
-    // Project skill first, then priority plugins (pstack before superpowers), then standalone user skills
-    expect(ids[0]).toBe('tdd')
-    expect(ids.indexOf('pstack:poteto-mode')).toBeLessThan(ids.indexOf('superpowers:systematic-debugging'))
+    // Project skills first (plugin before standalone), then user plugins alphabetically, then standalone user skills
+    expect(ids.slice(0, 3)).toEqual(['localpack:release-gate', 'dual-skill', 'tdd'])
+    expect(ids.indexOf('acme:orchestration')).toBeLessThan(ids.indexOf('superpowers:systematic-debugging'))
     expect(ids).not.toContain('.system')
     expect(ids).not.toContain('hidden')
     expect(ids).not.toContain('other:secret-skill')
 
+    // .agents/skills-only project skill must NOT set claudeCommand (so Claude falls back to SKILL.md read)
     const tdd = skills.find((s) => s.id === 'tdd')!
     expect(tdd.scope).toBe('project')
     expect(tdd.description).toBe('Project-specific strict TDD workflow.')
-    expect(tdd.sources).toEqual(['project-skill', 'agents-skill'])
     expect(tdd.codexTrigger).toBe('$tdd')
-    expect(tdd.claudeCommand).toBe('/tdd')
+    expect(tdd.claudeCommand).toBeNull()
+    expect(tdd.nativeTools).not.toContain('claude-code')
 
-    const pstack = skills.find((s) => s.id === 'pstack:poteto-mode')!
-    expect(pstack.plugin).toBe('pstack')
-    expect(pstack.claudeCommand).toBe('/pstack:poteto-mode')
-    expect(pstack.nativeTools).toEqual(['claude-code'])
-    expect(pstack.requiresSubagents).toBe(true)
+    // Equal-scope collision: .claude/skills scanned before .agents/skills
+    const dual = skills.find((s) => s.id === 'dual-skill')!
+    expect(dual.claudeCommand).toBe('/dual-skill')
+    expect(dual.codexTrigger).toBe('$dual-skill')
+    expect(dual.pathsByTool['claude-code']).toContain('.claude')
+    expect(dual.pathsByTool.codex).toContain('.agents')
+
+    const acme = skills.find((s) => s.id === 'acme:orchestration')!
+    expect(acme.plugin).toBe('acme')
+    expect(acme.claudeCommand).toBe('/acme:orchestration')
+    expect(acme.nativeTools).toEqual(['claude-code'])
+    expect(acme.requiresSubagents).toBe(true)
 
     const debug = skills.find((s) => s.id === 'superpowers:systematic-debugging')!
-    expect(debug.sources).toEqual(['claude-plugin', 'gemini-plugin'])
     expect(debug.nativeTools).toEqual(['claude-code', 'antigravity', 'agy'])
     expect(debug.pathsByTool['claude-code']).toContain('claude')
     expect(debug.pathsByTool.antigravity).toContain('.gemini')
@@ -138,16 +167,20 @@ describe('ExecutionSkillDiscoveryService', () => {
 
     const shipCheck = skills.find((s) => s.id === 'ship-check')!
     expect(shipCheck.claudeCommand).toBe('/ship-check')
+    expect(shipCheck.description).toBe('Run pre-ship checks with indented continuation')
     expect(shipCheck.nativeTools).toEqual(['claude-code'])
 
-    // Stripped IPC summary must contain zero host filesystem paths
-    const summary = stripExecutionSkillPaths(pstack)
+    // Stripped IPC summary must contain zero host filesystem paths and omit main-only trigger/source fields
+    const summary = stripExecutionSkillPaths(acme)
     expect('skillPath' in summary).toBe(false)
     expect('pathsByTool' in summary).toBe(false)
+    expect('claudeCommand' in summary).toBe(false)
+    expect('codexTrigger' in summary).toBe(false)
+    expect('sources' in summary).toBe(false)
     expect(JSON.stringify(summary)).not.toContain(home)
 
     // Lookup strips leading / or $ prefixes
-    expect(resolveExecutionSkillById('/pstack:poteto-mode', { homeDir: home })?.id).toBe('pstack:poteto-mode')
+    expect(resolveExecutionSkillById('/acme:orchestration', { homeDir: home })?.id).toBe('acme:orchestration')
     expect(resolveExecutionSkillById('$browser-harness', { homeDir: home })?.id).toBe('browser-harness')
   })
 

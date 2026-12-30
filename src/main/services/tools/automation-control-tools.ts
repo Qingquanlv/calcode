@@ -1,5 +1,6 @@
 import { t } from '../../../shared/i18n'
 import { isSubtaskClosed } from '../../../shared/calendar-events'
+import { resolveEffectiveExecutionSkill } from '../../../shared/execution-skill'
 import { evaluateOutboxSendPolicy } from '../../../shared/outbox-policy'
 import { TOOL_LABELS } from '../../../shared/agents'
 import {
@@ -144,7 +145,7 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
           },
           executionSkill: {
             type: 'string',
-            description: '可选，规范执行技能 ID（如 pstack:poteto-mode、tdd）。仅在用户明确要求使用某技能时传入（先用 list_execution_skills 核实精确 ID）；传空字符串显式禁用项目默认；用户未提技能时请省略以继承项目默认。'
+            description: '可选，规范执行技能 ID（如 superpowers:brainstorming、tdd）。仅在用户明确要求使用某技能时传入（先用 list_execution_skills 核实精确 ID）；传空字符串显式禁用项目默认；用户未提技能时请省略以继承项目默认。'
           }
         },
         required: ['title']
@@ -470,12 +471,13 @@ export async function executeAutomationControlTool(
       resolvedBinding?.deliveryMode ?? matchedProject?.deliveryMode ?? 'local_only'
     const effectivePreRunPrompt =
       (resolvedBinding ? resolvedBinding.preRunPrompt : matchedProject?.preRunPrompt) ?? null
-    const effectiveExecutionSkill =
-      args.executionSkill !== undefined
-        ? (typeof args.executionSkill === 'string' ? args.executionSkill.trim() || null : null)
-        : ((resolvedBinding
-            ? (resolvedBinding.executionSkill ?? matchedProject?.executionSkill)
-            : matchedProject?.executionSkill) ?? null)
+    const effectiveExecutionSkill = resolveEffectiveExecutionSkill({
+      taskSkill: args.executionSkill !== undefined
+        ? (typeof args.executionSkill === 'string' ? args.executionSkill : null)
+        : undefined,
+      bindingSkill: resolvedBinding?.executionSkill,
+      projectSkill: matchedProject?.executionSkill
+    })
     const requiresWorktree =
       Boolean(effectiveProjectId) &&
       (effectiveDeliveryMode === 'push' || effectiveDeliveryMode === 'create_pr')

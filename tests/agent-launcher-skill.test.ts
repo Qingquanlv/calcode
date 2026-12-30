@@ -17,20 +17,20 @@ describe('buildCalendarSession cross-engine executionSkill adapter', () => {
       worktreeBranch: 'fix/login-timeout',
       worktreePath: '/tmp/wt-login',
       baseBranch: 'main',
-      preRunPrompt: '/pstack:poteto-mode\nAlways add unit tests.',
+      preRunPrompt: '/acme:orchestration\nAlways add unit tests.',
       executionSkill: {
-        id: 'pstack:poteto-mode',
-        claudeCommand: '/pstack:poteto-mode',
-        skillPath: '/tmp/plugins/pstack/skills/poteto-mode/SKILL.md',
+        id: 'acme:orchestration',
+        claudeCommand: '/acme:orchestration',
+        skillPath: '/tmp/plugins/acme/skills/orchestration/SKILL.md',
         nativeTools: ['claude-code']
       },
       deliveryMode: 'local_only'
     })
 
     const lines = out.prompt.split('\n')
-    expect(lines[0]).toBe('/pstack:poteto-mode')
-    // Must not duplicate /pstack:poteto-mode when also present in preRunPrompt
-    expect(lines.filter((l) => l === '/pstack:poteto-mode')).toHaveLength(1)
+    expect(lines[0]).toBe('/acme:orchestration')
+    // Must not duplicate /acme:orchestration when also present in preRunPrompt
+    expect(lines.filter((l) => l === '/acme:orchestration')).toHaveLength(1)
     expect(out.systemPrompt).toContain('git worktree add')
     expect(out.systemPrompt).toContain('git push')
     expect(out.systemPrompt).toContain('Always add unit tests.')
@@ -92,28 +92,28 @@ describe('buildCalendarSession cross-engine executionSkill adapter', () => {
     expect(agyOut.prompt.split('\n')[0]).toContain('superpowers:systematic-debugging')
     expect(agyOut.prompt.split('\n')[0]).toContain('/tmp/gemini/superpowers/SKILL.md')
 
-    // Cross-engine fallback on Codex (Claude-only pstack with codexTrigger: null)
+    // Cross-engine fallback on Codex (Claude-only plugin with codexTrigger: null)
     const codexCross = buildCalendarSession(baseEvent, {
       tool: 'codex',
       executionSkill: {
-        id: 'pstack:poteto-mode',
-        claudeCommand: '/pstack:poteto-mode',
+        id: 'acme:orchestration',
+        claudeCommand: '/acme:orchestration',
         codexTrigger: null,
-        skillPath: '/tmp/claude/pstack/poteto-mode/SKILL.md',
+        skillPath: '/tmp/claude/acme/orchestration/SKILL.md',
         nativeTools: ['claude-code']
       }
     })
     const codexLines = codexCross.prompt.split('\n')
     expect(codexLines[0]).toContain('[demo-app] Fix login timeout bug')
-    expect(codexLines[1]).toContain('pstack:poteto-mode')
-    expect(codexLines[1]).toContain('/tmp/claude/pstack/poteto-mode/SKILL.md')
+    expect(codexLines[1]).toContain('acme:orchestration')
+    expect(codexLines[1]).toContain('/tmp/claude/acme/orchestration/SKILL.md')
   })
 
   it('handles uninstalled/unresolved skill IDs cleanly with a soft directive', () => {
     const out = buildCalendarSession(baseEvent, {
       tool: 'opencode',
-      executionSkill: { id: 'pstack:poteto-mode' }
+      executionSkill: { id: 'acme:orchestration' }
     })
-    expect(out.prompt).toContain('pstack:poteto-mode')
+    expect(out.prompt).toContain('acme:orchestration')
   })
 })

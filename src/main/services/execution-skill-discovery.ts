@@ -1,46 +1,48 @@
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
+import {
+  closeSync,
+  existsSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync
+} from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
-import type { ExecutionSkillSource, ExecutionSkillSummary, ToolType } from '../../shared/types'
+import { join, resolve } from 'node:path'
+import type { ExecutionSkillSummary, ToolType } from '../../shared/types'
 
 export interface ResolvedExecutionSkill extends ExecutionSkillSummary {
   /** Preferred canonical SKILL.md / command .md path (main-process only, never exposed over IPC). */
   skillPath: string
   /** Engine-specific preferred SKILL.md path when the same canonical ID is installed in multiple homes. */
   pathsByTool: Partial<Record<ToolType, string>>
+  /** Native Claude Code slash command (e.g. '/plugin:skill' or '/skill') when natively registered. */
+  claudeCommand: string | null
+  /** Native Codex trigger (e.g. '$skill') when installed in a Codex-scanned skill root. */
+  codexTrigger: string | null
 }
 
 export interface ExecutionSkillDiscoveryOptions {
   projectRootPath?: string | null
   homeDir?: string
+  bypassCache?: boolean
 }
 
 const MAX_FRONTMATTER_BYTES = 8192
+const DISCOVERY_CACHE_TTL_MS = 3000
 
-const PROJECT_AGENT_TOOLS: ToolType[] = [
-  'codex',
-  'antigravity',
-  'agy',
-  'claude-code',
-  'opencode',
-  'deepseek-harness'
-]
 const SHARED_AGENT_TOOLS: ToolType[] = ['codex', 'antigravity', 'agy', 'opencode', 'deepseek-harness']
 
 const SUBAGENT_SKILL_ID_RE =
-  /(?:^|[:/_-])(?:poteto-mode|subagent-driven-development|dispatching-parallel-agents|swarm|arena|orchestration|teamwork)(?:$|[:/_-])/i
+  /(?:^|[:/_-])(?:subagent-driven-development|dispatching-parallel-agents|swarm|arena|orchestration|teamwork)(?:$|[:/_-])/i
 const SUBAGENT_DESC_RE =
   /\b(?:sub-?agents?|parallel agents?|spawn(?:s|ing)?\s+(?:a\s+)?(?:worker|sub-?agent))\b/i
 
-const PRIORITY_PLUGIN_RANK: Record<string, number> = {
-  pstack: 0,
-  gstack: 1,
-  superpowers: 2
-}
+const discoveryCache = new Map<string, { expiresAt: number; skills: ResolvedExecutionSkill[] }>()
 
-interface ParsedSkillFile {
-  name: string
-  description: string
+export function clearExecutionSkillDiscoveryCache(): void {
+  discoveryCache.clear()
 }
 
 function readPrefixUtf8(filePath: string, maxBytes = MAX_FRONTMATTER_BYTES): string | null {
@@ -65,70 +67,65 @@ function readPrefixUtf8(filePath: string, maxBytes = MAX_FRONTMATTER_BYTES): str
 
 function unquoteYamlScalar(raw: string): string {
   const trimmed = raw.trim()
-  if (trimmed.length >= 2) {
-    if (
-      (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
-      (trimmed.startsWith("'") && trimmed.endsWith("'"))
-    ) {
-      return trimmed.slice(1, -1).trim()
-    }
+  if (
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+  ) {
+    return trimmed.slice(1, -1).trim()
   }
   return trimmed
 }
 
 function parseFrontmatter(content: string): { name?: string; description?: string; bodyStartIdx: number } {
   const lines = content.split(/\r?\n/)
-  if (lines.length === 0 || lines[0].trim() !== '---') {
-    return { bodyStartIdx: 0 }
-  }
-  let endIdx = -1
-  for (let i = 1; i < lines.length; i++) {
-    if (lines[i].trim() === '---') {
-      endIdx = i
-      break
-    }
-  }
+  if (lines[0]?.trim() !== '---') return { bodyStartIdx: 0 }
+  const endIdx = lines.findIndex((line, idx) => idx > 0 && line.trim() === '---')
   if (endIdx === -1) return { bodyStartIdx: 0 }
 
   let name: string | undefined
   let description: string | undefined
   for (let i = 1; i < endIdx; i++) {
-    const line = lines[i]
-    const match = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(line)
+    const match = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(lines[i])
     if (!match) continue
     const key = match[1].toLowerCase()
-    const rest = match[2].trim()
     if (key !== 'name' && key !== 'description') continue
+    const rest = match[2].trim()
 
     let value: string
-    if (rest === '>' || rest === '>-' || rest === '|' || rest === '|-') {
-      const blockLines: string[] = []
+    if (rest === '' || /^[>|][+-]?$/.test(rest)) {
+      const block: string[] = []
       let j = i + 1
       while (j < endIdx) {
         const nextLine = lines[j]
         if (nextLine.trim() === '') {
-          blockLines.push('')
           j++
           continue
         }
         if (!/^[ \t]+/.test(nextLine)) break
-        blockLines.push(nextLine.trim())
+        block.push(nextLine.trim())
         j++
       }
       i = j - 1
-      value = blockLines.filter(Boolean).join(' ').trim()
+      value = block.join(' ').trim()
     } else {
-      value = unquoteYamlScalar(rest)
+      const parts = [unquoteYamlScalar(rest)]
+      let j = i + 1
+      while (j < endIdx && /^[ \t]+\S/.test(lines[j])) {
+        parts.push(lines[j].trim())
+        j++
+      }
+      i = j - 1
+      value = parts.join(' ').trim()
     }
 
     if (key === 'name' && value) name = value
     if (key === 'description' && value) description = value
   }
-
   return { name, description, bodyStartIdx: endIdx + 1 }
 }
 
-function parseSkillMarkdown(filePath: string, fallbackName: string): ParsedSkillFile | null {
+function parseSkillMarkdown(filePath: string, fallbackName: string): { name: string; description: string } | null {
   const raw = readPrefixUtf8(filePath)
   if (raw === null) return null
   const { name, description, bodyStartIdx } = parseFrontmatter(raw)
@@ -139,16 +136,12 @@ function parseSkillMarkdown(filePath: string, fallbackName: string): ParsedSkill
     let sawHeading = false
     for (const line of bodyLines) {
       const trimmed = line.trim()
-      if (!trimmed || trimmed.startsWith('```') || trimmed.startsWith('---')) {
-        continue
-      }
+      if (!trimmed || trimmed.startsWith('```') || trimmed.startsWith('---')) continue
       if (trimmed.startsWith('#')) {
         sawHeading = true
         continue
       }
-      if (unclosedFrontmatter && !sawHeading && /^[A-Za-z0-9_-]+\s*:/.test(trimmed)) {
-        continue
-      }
+      if (unclosedFrontmatter && !sawHeading && /^[A-Za-z0-9_-]+\s*:/.test(trimmed)) continue
       resolvedDesc = trimmed.replace(/\s+/g, ' ')
       break
     }
@@ -159,27 +152,18 @@ function parseSkillMarkdown(filePath: string, fallbackName: string): ParsedSkill
   }
 }
 
-function isReadableFile(filePath: string): boolean {
-  try {
-    return statSync(filePath).isFile()
-  } catch {
-    return false
-  }
-}
-
-function isReadableDir(dirPath: string): boolean {
-  try {
-    return statSync(dirPath).isDirectory()
-  } catch {
-    return false
-  }
-}
+const isReadableFile = (p: string) => { try { return statSync(p).isFile() } catch { return false } }
+const isReadableDir = (p: string) => { try { return statSync(p).isDirectory() } catch { return false } }
 
 function normalizePathSafe(p: string): string {
   try {
-    return resolve(p).replace(/[\\/]+$/, '')
+    return realpathSync(p).replace(/[\\/]+$/, '')
   } catch {
-    return p.trim().replace(/[\\/]+$/, '')
+    try {
+      return resolve(p).replace(/[\\/]+$/, '')
+    } catch {
+      return p.trim().replace(/[\\/]+$/, '')
+    }
   }
 }
 
@@ -197,94 +181,63 @@ interface CandidateSkill {
   description: string
   plugin: string | null
   scope: 'project' | 'user'
-  source: ExecutionSkillSource
   nativeTools: ToolType[]
   claudeCommand: string | null
   codexTrigger: string | null
   skillPath: string
 }
 
-function scanSkillSubdirs(
-  rootDir: string,
-  opts: {
-    plugin: string | null
-    scope: 'project' | 'user'
-    source: ExecutionSkillSource
-    nativeTools: ToolType[]
-    buildClaudeCommand?: (slug: string) => string | null
-    buildCodexTrigger?: (slug: string) => string | null
-  },
-  out: CandidateSkill[]
-): void {
-  if (!isReadableDir(rootDir)) return
+interface RootScanSpec {
+  dir: string
+  kind: 'skills' | 'commands'
+  plugin: string | null
+  scope: 'project' | 'user'
+  nativeTools: ToolType[]
+  buildClaudeCommand?: (slug: string) => string | null
+  buildCodexTrigger?: (slug: string) => string | null
+}
+
+function scanRoot(spec: RootScanSpec, out: CandidateSkill[]): void {
+  if (!isReadableDir(spec.dir)) return
   let entries: string[]
   try {
-    entries = readdirSync(rootDir)
+    entries = readdirSync(spec.dir)
   } catch {
     return
   }
   for (const entry of entries) {
     if (!entry || entry.startsWith('.')) continue
-    const skillDir = join(rootDir, entry)
-    if (!isReadableDir(skillDir)) continue
-    const skillFile = join(skillDir, 'SKILL.md')
-    if (!isReadableFile(skillFile)) continue
-    const parsed = parseSkillMarkdown(skillFile, entry)
+    let slug: string
+    let filePath: string
+    if (spec.kind === 'skills') {
+      const skillDir = join(spec.dir, entry)
+      if (!isReadableDir(skillDir)) continue
+      filePath = join(skillDir, 'SKILL.md')
+      slug = entry.trim()
+    } else {
+      if (!entry.toLowerCase().endsWith('.md')) continue
+      filePath = join(spec.dir, entry)
+      slug = entry.replace(/\.md$/i, '').trim()
+    }
+    if (!slug || !isReadableFile(filePath)) continue
+    const parsed = parseSkillMarkdown(filePath, slug)
     if (!parsed) continue
-    const slug = entry.trim()
-    const id = opts.plugin ? `${opts.plugin}:${slug}` : slug
+    const id = spec.plugin ? `${spec.plugin}:${slug}` : slug
     out.push({
       id,
       name: parsed.name,
       description: parsed.description,
-      plugin: opts.plugin,
-      scope: opts.scope,
-      source: opts.source,
-      nativeTools: opts.nativeTools,
-      claudeCommand: opts.buildClaudeCommand ? opts.buildClaudeCommand(slug) : null,
-      codexTrigger: opts.buildCodexTrigger ? opts.buildCodexTrigger(slug) : null,
-      skillPath: skillFile
-    })
-  }
-}
-
-function scanCommandFiles(
-  commandsDir: string,
-  opts: {
-    plugin: string | null
-    scope: 'project' | 'user'
-    source: ExecutionSkillSource
-    nativeTools: ToolType[]
-  },
-  out: CandidateSkill[]
-): void {
-  if (!isReadableDir(commandsDir)) return
-  let entries: string[]
-  try {
-    entries = readdirSync(commandsDir)
-  } catch {
-    return
-  }
-  for (const entry of entries) {
-    if (!entry || entry.startsWith('.') || !entry.toLowerCase().endsWith('.md')) continue
-    const cmdFile = join(commandsDir, entry)
-    if (!isReadableFile(cmdFile)) continue
-    const slug = basename(entry, '.md').trim()
-    if (!slug) continue
-    const parsed = parseSkillMarkdown(cmdFile, slug)
-    if (!parsed) continue
-    const id = opts.plugin ? `${opts.plugin}:${slug}` : slug
-    out.push({
-      id,
-      name: parsed.name,
-      description: parsed.description,
-      plugin: opts.plugin,
-      scope: opts.scope,
-      source: opts.source,
-      nativeTools: opts.nativeTools,
-      claudeCommand: `/${id}`,
-      codexTrigger: null,
-      skillPath: cmdFile
+      plugin: spec.plugin,
+      scope: spec.scope,
+      nativeTools: spec.nativeTools,
+      claudeCommand:
+        spec.kind === 'commands'
+          ? `/${id}`
+          : spec.buildClaudeCommand
+            ? spec.buildClaudeCommand(slug)
+            : null,
+      codexTrigger: spec.buildCodexTrigger ? spec.buildCodexTrigger(slug) : null,
+      skillPath: filePath
     })
   }
 }
@@ -310,8 +263,7 @@ function scanClaudePlugins(
   } catch {
     return
   }
-  if (!parsed || typeof parsed !== 'object') return
-  const pluginsObj = (parsed as { plugins?: unknown }).plugins
+  const pluginsObj = parsed && typeof parsed === 'object' ? (parsed as { plugins?: unknown }).plugins : null
   if (!pluginsObj || typeof pluginsObj !== 'object') return
 
   for (const [pluginKey, rawEntries] of Object.entries(pluginsObj as Record<string, unknown>)) {
@@ -324,7 +276,7 @@ function scanClaudePlugins(
       if (!raw || typeof raw !== 'object') continue
       const entry = raw as InstalledPluginEntry
       if (typeof entry.installPath !== 'string' || !entry.installPath.trim()) continue
-      if (entry.scope === 'project') {
+      if (entry.scope === 'project' || entry.scope === 'local') {
         if (!normalizedProjectRoot || typeof entry.projectPath !== 'string') continue
         if (normalizePathSafe(entry.projectPath) !== normalizedProjectRoot) continue
         const ts = Date.parse(entry.lastUpdated ?? entry.installedAt ?? '') || 0
@@ -336,30 +288,26 @@ function scanClaudePlugins(
     }
     if (applicable.length === 0) continue
 
-    applicable.sort((a, b) => {
-      if (a.scope !== b.scope) return a.scope === 'project' ? -1 : 1
-      return b.ts - a.ts
-    })
-
+    applicable.sort((a, b) => (a.scope !== b.scope ? (a.scope === 'project' ? -1 : 1) : b.ts - a.ts))
     const chosen = applicable[0]
     const installPath = chosen.entry.installPath!.trim()
-    scanSkillSubdirs(
-      join(installPath, 'skills'),
+    scanRoot(
       {
+        dir: join(installPath, 'skills'),
+        kind: 'skills',
         plugin: pluginName,
         scope: chosen.scope,
-        source: 'claude-plugin',
         nativeTools: ['claude-code'],
         buildClaudeCommand: (slug) => `/${pluginName}:${slug}`
       },
       out
     )
-    scanCommandFiles(
-      join(installPath, 'commands'),
+    scanRoot(
       {
+        dir: join(installPath, 'commands'),
+        kind: 'commands',
         plugin: pluginName,
         scope: chosen.scope,
-        source: 'claude-plugin',
         nativeTools: ['claude-code']
       },
       out
@@ -379,12 +327,12 @@ function scanGeminiPlugins(geminiPluginsDir: string, out: CandidateSkill[]): voi
     if (!entry || entry.startsWith('.')) continue
     const pluginDir = join(geminiPluginsDir, entry)
     if (!isReadableDir(pluginDir)) continue
-    scanSkillSubdirs(
-      join(pluginDir, 'skills'),
+    scanRoot(
       {
+        dir: join(pluginDir, 'skills'),
+        kind: 'skills',
         plugin: entry.trim(),
         scope: 'user',
-        source: 'gemini-plugin',
         nativeTools: ['antigravity', 'agy']
       },
       out
@@ -400,16 +348,13 @@ function mergeCandidates(candidates: CandidateSkill[]): ResolvedExecutionSkill[]
     const reqSubagents = inferRequiresSubagents(item.id, item.name, item.description)
     if (!existing) {
       const pathsByTool: Partial<Record<ToolType, string>> = {}
-      for (const tool of item.nativeTools) {
-        pathsByTool[tool] = item.skillPath
-      }
+      for (const tool of item.nativeTools) pathsByTool[tool] = item.skillPath
       byId.set(item.id, {
         id: item.id,
         name: item.name,
         description: item.description,
         plugin: item.plugin,
         scope: item.scope,
-        sources: [item.source],
         nativeTools: [...item.nativeTools],
         claudeCommand: item.claudeCommand,
         codexTrigger: item.codexTrigger,
@@ -430,37 +375,20 @@ function mergeCandidates(candidates: CandidateSkill[]): ResolvedExecutionSkill[]
       existing.description = item.description
     }
 
-    if (!existing.sources.includes(item.source)) {
-      existing.sources.push(item.source)
-    }
     for (const tool of item.nativeTools) {
-      if (!existing.nativeTools.includes(tool)) {
-        existing.nativeTools.push(tool)
-      }
+      if (!existing.nativeTools.includes(tool)) existing.nativeTools.push(tool)
       if (preferIncoming || !existing.pathsByTool[tool]) {
         existing.pathsByTool[tool] = item.skillPath
       }
     }
-    if (!existing.claudeCommand && item.claudeCommand) {
-      existing.claudeCommand = item.claudeCommand
-    }
-    if (!existing.codexTrigger && item.codexTrigger) {
-      existing.codexTrigger = item.codexTrigger
-    }
-    if (reqSubagents) {
-      existing.requiresSubagents = true
-    }
+    if (!existing.claudeCommand && item.claudeCommand) existing.claudeCommand = item.claudeCommand
+    if (!existing.codexTrigger && item.codexTrigger) existing.codexTrigger = item.codexTrigger
+    if (reqSubagents) existing.requiresSubagents = true
   }
 
   return [...byId.values()].sort((a, b) => {
     if (a.scope !== b.scope) return a.scope === 'project' ? -1 : 1
-    const aPluginRank = a.plugin
-      ? (PRIORITY_PLUGIN_RANK[a.plugin.toLowerCase()] ?? 10)
-      : 100
-    const bPluginRank = b.plugin
-      ? (PRIORITY_PLUGIN_RANK[b.plugin.toLowerCase()] ?? 10)
-      : 100
-    if (aPluginRank !== bPluginRank) return aPluginRank - bPluginRank
+    if (Boolean(a.plugin) !== Boolean(b.plugin)) return a.plugin ? -1 : 1
     return a.id.localeCompare(b.id)
   })
 }
@@ -470,93 +398,93 @@ export function discoverExecutionSkills(
 ): ResolvedExecutionSkill[] {
   const home = opts.homeDir ?? homedir()
   const projectRoot = opts.projectRootPath?.trim() ? normalizePathSafe(opts.projectRootPath) : null
+  const useCache = !opts.bypassCache && !opts.homeDir
+  const cacheKey = `${home}|${projectRoot ?? ''}`
+  const now = Date.now()
+  if (useCache) {
+    const cached = discoveryCache.get(cacheKey)
+    if (cached && cached.expiresAt > now) {
+      return cached.skills
+    }
+  }
+
   const candidates: CandidateSkill[] = []
 
-  // 1. Project-local skills (highest precedence on ID collision)
+  // Scan engine-specific directories before shared .agents/skills within each scope so engine-native
+  // skill files are never shadowed on equal-scope ID collisions.
+  const roots: RootScanSpec[] = []
   if (projectRoot && isReadableDir(projectRoot)) {
-    scanSkillSubdirs(
-      join(projectRoot, '.agents', 'skills'),
+    roots.push(
       {
+        dir: join(projectRoot, '.claude', 'skills'),
+        kind: 'skills',
         plugin: null,
         scope: 'project',
-        source: 'project-skill',
-        nativeTools: PROJECT_AGENT_TOOLS,
-        buildClaudeCommand: (slug) => `/${slug}`,
-        buildCodexTrigger: (slug) => `$${slug}`
-      },
-      candidates
-    )
-    scanSkillSubdirs(
-      join(projectRoot, '.claude', 'skills'),
-      {
-        plugin: null,
-        scope: 'project',
-        source: 'project-skill',
         nativeTools: ['claude-code'],
         buildClaudeCommand: (slug) => `/${slug}`
       },
-      candidates
-    )
-    scanCommandFiles(
-      join(projectRoot, '.claude', 'commands'),
       {
+        dir: join(projectRoot, '.claude', 'commands'),
+        kind: 'commands',
         plugin: null,
         scope: 'project',
-        source: 'project-skill',
         nativeTools: ['claude-code']
       },
-      candidates
+      {
+        dir: join(projectRoot, '.agents', 'skills'),
+        kind: 'skills',
+        plugin: null,
+        scope: 'project',
+        nativeTools: SHARED_AGENT_TOOLS,
+        buildCodexTrigger: (slug) => `$${slug}`
+      }
     )
   }
 
-  // 2. User-level shared and engine-specific skills & plugins
-  scanSkillSubdirs(
-    join(home, '.agents', 'skills'),
+  roots.push(
     {
+      dir: join(home, '.claude', 'skills'),
+      kind: 'skills',
       plugin: null,
       scope: 'user',
-      source: 'agents-skill',
-      nativeTools: SHARED_AGENT_TOOLS,
-      buildCodexTrigger: (slug) => `$${slug}`
-    },
-    candidates
-  )
-  scanSkillSubdirs(
-    join(home, '.codex', 'skills'),
-    {
-      plugin: null,
-      scope: 'user',
-      source: 'codex-skill',
-      nativeTools: ['codex'],
-      buildCodexTrigger: (slug) => `$${slug}`
-    },
-    candidates
-  )
-  scanSkillSubdirs(
-    join(home, '.claude', 'skills'),
-    {
-      plugin: null,
-      scope: 'user',
-      source: 'claude-skill',
       nativeTools: ['claude-code'],
       buildClaudeCommand: (slug) => `/${slug}`
     },
-    candidates
-  )
-  scanCommandFiles(
-    join(home, '.claude', 'commands'),
     {
+      dir: join(home, '.claude', 'commands'),
+      kind: 'commands',
       plugin: null,
       scope: 'user',
-      source: 'claude-skill',
       nativeTools: ['claude-code']
     },
-    candidates
+    {
+      dir: join(home, '.codex', 'skills'),
+      kind: 'skills',
+      plugin: null,
+      scope: 'user',
+      nativeTools: ['codex'],
+      buildCodexTrigger: (slug) => `$${slug}`
+    },
+    {
+      dir: join(home, '.agents', 'skills'),
+      kind: 'skills',
+      plugin: null,
+      scope: 'user',
+      nativeTools: SHARED_AGENT_TOOLS,
+      buildCodexTrigger: (slug) => `$${slug}`
+    }
   )
+
+  for (const root of roots) scanRoot(root, candidates)
   scanClaudePlugins(join(home, '.claude', 'plugins'), projectRoot, candidates)
   scanGeminiPlugins(join(home, '.gemini', 'config', 'plugins'), candidates)
 
-  return mergeCandidates(candidates)
+  const merged = mergeCandidates(candidates)
+  if (useCache) {
+    if (discoveryCache.size > 32) discoveryCache.clear()
+    discoveryCache.set(cacheKey, { expiresAt: now + DISCOVERY_CACHE_TTL_MS, skills: merged })
+  }
+  return merged
 }
 
 export function resolveExecutionSkillById(
@@ -581,10 +509,7 @@ export function stripExecutionSkillPaths(skill: ResolvedExecutionSkill): Executi
     description: skill.description,
     plugin: skill.plugin,
     scope: skill.scope,
-    sources: [...skill.sources],
     nativeTools: [...skill.nativeTools],
-    claudeCommand: skill.claudeCommand,
-    codexTrigger: skill.codexTrigger,
     requiresSubagents: skill.requiresSubagents
   }
 }

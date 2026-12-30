@@ -1741,7 +1741,13 @@ export const CalendarView = memo(function CalendarView({
       onReviewWindow(event.eventId)
       return
     }
-    onOpenSubsession?.(event, automationsMap[event.eventId] ?? null)
+    const auto = automationsMap[event.eventId] ?? null
+    const hasSubsessionLink = Boolean(event.projectName || auto)
+    if (hasSubsessionLink && onOpenSubsession) {
+      onOpenSubsession(event, auto)
+      return
+    }
+    setModalState({ isOpen: true, mode: 'edit', event })
   }, [automationsMap, onOpenSubsession, onReviewWindow, reviews])
 
   const eventHandlers = useCallback((event: CalendarEventItem) => {

@@ -552,7 +552,7 @@ function formatSourceTriggersSection(triggers?: WorkerSourceTriggerContext[]): s
 const LEADING_SLASH_CMD_RE = /^\/[a-zA-Z0-9][a-zA-Z0-9:_-]*(?:\s+.*)?$/
 
 /**
- * Splits leading contiguous slash-command lines (e.g. `/pstack:poteto-mode`) from `preRunPrompt`
+ * Splits leading contiguous slash-command lines (e.g. `/superpowers:brainstorming`) from `preRunPrompt`
  * so `claude-code` can receive them at line 1 of the user prompt while remaining rules stay in systemPrompt.
  */
 function splitLeadingSlashCommands(
@@ -671,23 +671,13 @@ export function buildCalendarSession(
             : t('- 请按执行技能「{0}」的工作流执行本任务。', skillId)
         )
       }
-    } else if (opts.tool === 'codex') {
-      const trigger = opts.executionSkill?.codexTrigger?.trim() || null
+    } else if (opts.tool === 'codex' && opts.executionSkill?.codexTrigger?.trim()) {
+      const trigger = opts.executionSkill.codexTrigger.trim()
       const insertAt = promptTitle ? 1 : 0
-      if (trigger) {
-        lines.splice(insertAt, 0, trigger)
-        if (preferredSkillPath) {
-          runtimeLines.push(
-            t('- 如 `{0}` 未自动展开，请先读取技能文件 `{1}` 并严格遵循其流程执行。', trigger, preferredSkillPath)
-          )
-        }
-      } else {
-        lines.splice(
-          insertAt,
-          0,
-          preferredSkillPath
-            ? t('执行技能：{0}（请先读取并遵循 `{1}`）', skillId, preferredSkillPath)
-            : t('执行技能：{0}（请按该技能的工作流执行本任务）', skillId)
+      lines.splice(insertAt, 0, trigger)
+      if (preferredSkillPath) {
+        runtimeLines.push(
+          t('- 如 `{0}` 未自动展开，请先读取技能文件 `{1}` 并严格遵循其流程执行。', trigger, preferredSkillPath)
         )
       }
     } else {

@@ -11,6 +11,7 @@ import {
   type DependencyEvaluation,
   type DependencyEvaluationContext
 } from '../../shared/task-dependencies'
+import { resolveEffectiveExecutionSkill } from '../../shared/execution-skill'
 import {
   taskPriorityRank,
   type CalendarEventAutomation,
@@ -1013,11 +1014,11 @@ export class CalendarSessionScheduler {
       const effectivePreRunPrompt = hasSubtaskSnapshot
         ? (automation.preRunPrompt ?? null)
         : ((boundListener ? boundListener.preRunPrompt : project?.preRunPrompt) ?? null)
-      const effectiveExecutionSkillId = hasSubtaskSnapshot
-        ? (automation.executionSkill ?? null)
-        : ((boundListener
-            ? (boundListener.executionSkill ?? project?.executionSkill)
-            : project?.executionSkill) ?? null)
+      const effectiveExecutionSkillId = resolveEffectiveExecutionSkill({
+        taskSkill: hasSubtaskSnapshot ? (automation.executionSkill ?? null) : undefined,
+        bindingSkill: boundListener?.executionSkill,
+        projectSkill: project?.executionSkill
+      })
       const resolvedExecutionSkill = effectiveExecutionSkillId
         ? (resolveExecutionSkillById(effectiveExecutionSkillId, {
             projectRootPath: project?.rootPath ?? workingDir

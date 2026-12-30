@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, ChevronDown, Info, Search, Sparkles, X } from 'lucide-react'
-import type { ToolType } from '../../../shared/agents'
+import { TOOL_LABELS, type ToolType } from '../../../shared/agents'
+import { splitExecutionSkillsByEngine } from '../../../shared/execution-skill'
 import { t } from '../../../shared/i18n'
 import type { ExecutionSkillSummary } from '../../../shared/types'
 
@@ -39,15 +40,9 @@ function engineBadgesForSkill(skill: ExecutionSkillSummary): string[] {
     return [t('通用')]
   }
   const labels: string[] = []
-  const add = (label: string) => {
-    if (!labels.includes(label)) labels.push(label)
-  }
   for (const tool of skill.nativeTools) {
-    if (tool === 'claude-code') add('Claude')
-    else if (tool === 'codex') add('Codex')
-    else if (tool === 'antigravity' || tool === 'agy') add('AGY')
-    else if (tool === 'opencode') add('OpenCode')
-    else if (tool === 'deepseek-harness') add('DSH')
+    const label = tool === 'antigravity' || tool === 'agy' ? 'AGY' : TOOL_LABELS[tool]
+    if (label && !labels.includes(label)) labels.push(label)
   }
   return labels
 }
@@ -148,12 +143,10 @@ export function ExecutionSkillPicker({
     }
 
     const filtered = skills.filter(matches)
-    const primary = agentTool
-      ? filtered.filter((skill) => skill.nativeTools.includes(agentTool))
-      : filtered
-    const fallback = agentTool
-      ? filtered.filter((skill) => !skill.nativeTools.includes(agentTool))
-      : []
+    const { nativeSkills: primary, fallbackSkills: fallback } = splitExecutionSkillsByEngine(
+      filtered,
+      agentTool
+    )
 
     const result: SkillGroup[] = []
     const primaryById = new Map(primary.map((skill) => [skill.id, skill]))
@@ -277,7 +270,7 @@ export function ExecutionSkillPicker({
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                     e.preventDefault()
                     const first = groups[0]?.items[0]
                     if (first) handleSelectSkill(first.id)

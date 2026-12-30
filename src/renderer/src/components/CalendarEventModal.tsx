@@ -35,7 +35,6 @@ import type {
   CreateCalendarEventInput,
   DeleteCalendarEventInput,
   DeleteTagResult,
-  ExecutionSkillSummary,
   GitBranchListResult,
   ProjectDeliveryMode,
   ProjectRecord,
@@ -61,6 +60,7 @@ import { filterPrerequisiteCandidates, type PrerequisiteCandidate } from '../uti
 import { filterTagOptions } from '../utils/task-filters'
 import { AgentLauncherPicker, type AgentLauncherSelection } from './AgentLauncherPicker'
 import { ExecutionSkillPicker } from './ExecutionSkillPicker'
+import { useExecutionSkills } from '../hooks/useExecutionSkills'
 import { TagDeleteConfirmDialog } from './TagDeleteConfirmDialog'
 import { TagManagerDialog } from './TagManagerDialog'
 import { deliveryModeRequiresWorktree } from '../utils/project-workflow'
@@ -242,10 +242,6 @@ export function CalendarEventModal({
   const [executionSkillDraft, setExecutionSkillDraft] = useState<string | null>(
     savedAutomation?.executionSkill ?? null
   )
-  const [executionSkillsState, setExecutionSkillsState] = useState<{
-    loading: boolean
-    items: ExecutionSkillSummary[]
-  }>({ loading: false, items: [] })
   const [baseBranch, setBaseBranch] = useState(savedAutomation?.baseBranch ?? '')
   const [gitBranchesState, setGitBranchesState] = useState<{
     projectId: string | null
@@ -442,28 +438,12 @@ export function CalendarEventModal({
     initialAllDay
   ])
 
-  // Load Git branches when a project is selected
-  useEffect(() => {
-    if (!isOpen) return
-    const listSkills = window.api?.listExecutionSkills
-    if (!listSkills) {
-      setExecutionSkillsState({ loading: false, items: [] })
-      return
-    }
-    let cancelled = false
-    setExecutionSkillsState((prev) => ({ ...prev, loading: true }))
-    void listSkills(selectedProjectId ?? null)
-      .then((items) => {
-        if (!cancelled) setExecutionSkillsState({ loading: false, items })
-      })
-      .catch(() => {
-        if (!cancelled) setExecutionSkillsState({ loading: false, items: [] })
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [isOpen, selectedProjectId])
+  const { skills: executionSkills, loading: loadingExecutionSkills } = useExecutionSkills(
+    selectedProjectId,
+    isOpen
+  )
 
+  // Load Git branches when a project is selected
   useEffect(() => {
     if (!isOpen || !selectedProjectId) {
       setGitBranchesState({ projectId: null, loading: false, result: null })
@@ -1513,8 +1493,8 @@ export function CalendarEventModal({
                   setExecutionSkillTouched(true)
                   setExecutionSkillDraft(next)
                 }}
-                skills={executionSkillsState.items}
-                loading={executionSkillsState.loading}
+                skills={executionSkills}
+                loading={loadingExecutionSkills}
                 disabled={agentPickerDisabled}
                 agentTool={agentSelection.agentTool}
                 inheritOption={

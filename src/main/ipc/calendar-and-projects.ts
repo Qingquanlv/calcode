@@ -250,7 +250,8 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   })
 
   handle('listExecutionSkills', (projectId) => {
-    const project = projectId ? cache.getProjectById(projectId) : null
+    const cleanId = typeof projectId === 'string' ? projectId.trim() : ''
+    const project = cleanId ? cache.getProjectById(cleanId) : null
     return discoverExecutionSkills({ projectRootPath: project?.rootPath ?? null }).map(
       stripExecutionSkillPaths
     )

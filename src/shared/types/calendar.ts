@@ -28,26 +28,15 @@ export interface ProjectRemoteInfo {
   remoteUrl: string
 }
 
-export type ExecutionSkillSource =
-  | 'project-skill'
-  | 'agents-skill'
-  | 'codex-skill'
-  | 'claude-skill'
-  | 'claude-plugin'
-  | 'gemini-plugin'
-
 export interface ExecutionSkillSummary {
-  /** Canonical ID: '<name>' or '<plugin>:<skill>' (e.g. 'tdd', 'pstack:poteto-mode'). */
+  /** Canonical ID: '<name>' or '<plugin>:<skill>' (e.g. 'tdd', 'superpowers:brainstorming'). */
   id: string
   name: string
   description: string
   plugin: string | null
   scope: 'project' | 'user'
-  sources: ExecutionSkillSource[]
   /** Engines with native discovery/trigger support for this skill. */
   nativeTools: ToolType[]
-  claudeCommand: string | null
-  codexTrigger: string | null
   /** Heuristic hint for subagent-heavy playbooks when paired with headless AGY CLI. */
   requiresSubagents: boolean
 }
@@ -74,7 +63,7 @@ export interface ProjectRecord {
   remoteSource?: ProjectRemoteInfo | null
   /** Manual-task pre-run prompt override for this local project. */
   preRunPrompt?: string | null
-  /** Optional default canonical execution skill ID (e.g. 'pstack:poteto-mode', 'tdd'). */
+  /** Optional default canonical execution skill ID (e.g. 'superpowers:brainstorming', 'tdd'). */
   executionSkill?: string | null
   /** Manual-task post-run action for this local project. */
   deliveryMode?: ProjectDeliveryMode
@@ -133,41 +122,14 @@ export function resolveTaskSourceKind(value: unknown): TaskSourceKind {
   return 'manual'
 }
 
-export type TagOrchestrationState =
-  | 'idle'
-  | 'clarifying'
-  | 'plan_pending'
-  | 'active'
-  | 'waiting_human'
-  | 'ready_to_close'
-  | 'closed'
-
-export type TagHandoffMode = 'managed' | 'step_review'
-
 export interface TagRecord {
   id: string
   name: string
   projectId: string | null
   projectName: string | null
-  goal?: string | null
-  acceptanceCriteria?: string | null
-  constraintsText?: string | null
-  handoffMode?: TagHandoffMode
-  orchestrationState?: TagOrchestrationState
-  maxActiveTasks?: number
-  maxRevisions?: number
   budgetUsd?: number | null
-  closedAt?: number | null
   createdAt: number
   updatedAt: number
-}
-
-export interface TagClosePreview {
-  tagId: string
-  unfinishedTaskIds: string[]
-  cleanWorktrees: string[]
-  dirtyWorktrees: Array<{ eventId: string; path: string; dirtyFiles: number }>
-  sharedFileCount: number
 }
 
 export interface TagSharedFileEntry {
@@ -182,15 +144,7 @@ export interface UpsertTagInput {
   name: string
   projectId?: string | null
   projectName?: string | null
-  goal?: string | null
-  acceptanceCriteria?: string | null
-  constraintsText?: string | null
-  handoffMode?: TagHandoffMode
-  orchestrationState?: TagOrchestrationState
-  maxActiveTasks?: number
-  maxRevisions?: number
   budgetUsd?: number | null
-  closedAt?: number | null
 }
 
 export interface DeleteTagInput {
@@ -237,8 +191,6 @@ export type SubtaskPrState = 'open' | 'merged' | 'closed'
 export type SubtaskPrCiStatus = 'pending' | 'passing' | 'failing'
 
 export interface CalendarEventAutomation {
-  /** Captured at creation by a trusted plan. Editable event notes never grant permission. */
-  handoffGate?: 'auto' | 'human' | null
   eventId: string
   projectId: string | null
   projectName: string | null

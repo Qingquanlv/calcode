@@ -530,6 +530,13 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
     await openEditViaContextMenu()
     expect(document.querySelector('[data-prerequisite-chip="plan-1"]')).toBeNull()
     expect(listProjects).toHaveBeenCalledTimes(2)
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="关闭日程弹框"]')!.click())
+    // Plain event without project or automation falls back to edit modal on double-click
+    query('')
+    const plainCard = cards().find(card => card.getAttribute('aria-label') === 'Task 2')!
+    await act(async () => { plainCard.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })) })
+    expect(onOpenSubsession).toHaveBeenCalledTimes(1)
+    expect(title()?.value).toBe('Task 2')
     act(() => root.render(null))
     expect(unsubscribe).toHaveBeenCalledOnce()
   } finally {

@@ -584,9 +584,7 @@ export function ProjectGroupTable({
               {beforeRows > 0 && <div style={{ height: beforeRows }} />}
               {!isGroupCollapsed &&
                 rows.map((row) => {
-                  const isSelected =
-                    selectedRowId === row.rowId ||
-                    (workbench?.panel === 'review' && workbench.selected?.item?.rowId === row.rowId)
+                  const isSelected = selectedRowId === row.rowId
                   const isAttached = Boolean(attachedRowIds?.has(row.rowId))
                   const brandPreset = toolToBrandPreset(row.tool)
                   const toolMeta = row.tool ? TOOL_META[row.tool] : null
@@ -668,7 +666,7 @@ export function ProjectGroupTable({
                 const source = resolveTaskSourceKind(row.sourceKind)
                 const priority = isTaskPriority(row.priority) ? row.priority : 'P1'
                 const toolMeta = row.tool ? TOOL_META[row.tool] : null
-                const isSelected = selectedRowId === row.rowId || (workbench?.panel==='review' && workbench.selected?.item?.rowId===row.rowId)
+                const isSelected = selectedRowId === row.rowId
                 const affected = workbench && row.plannedBlocks.some(b=>workbench.affected.has(b.eventId))
                 const task = row.plannedBlocks.length === 1 ? tasks.get(row.plannedBlocks[0].eventId) : undefined
                 const dispatch = task && !row.sessionId && !row.completion && dispatchLabel(task)

@@ -5,7 +5,6 @@ import {
 } from 'lucide-react'
 import type {
   AgentLaunchOption,
-  ExecutionSkillSummary,
   GithubAuthStatus,
   GithubAutomationConfig,
   GithubAutomationSnapshot,
@@ -19,6 +18,7 @@ import type {
 } from '../../../shared/types'
 import { AgentLauncherPicker } from './AgentLauncherPicker'
 import { ExecutionSkillPicker } from './ExecutionSkillPicker'
+import { useExecutionSkills } from '../hooks/useExecutionSkills'
 import { gitlabLoginCommand, normalizeGitlabHost, providerName, repositoryLabel } from '../../../shared/github'
 import { automationConnections, bindingDraft, bindingInput, changeBindingSource, type BindingDraft } from '../utils/automation-binding'
 import { deliveryModeLabel, deliveryModeRequiresWorktree } from '../utils/project-workflow'
@@ -355,8 +355,7 @@ export function BindingEditor({
   }, [binding?.id, binding?.enabled, binding?.trustMode])
   const [projects, setProjects] = useState<ProjectRecord[]>(initialProjects)
   const [agentOptions, setAgentOptions] = useState<AgentLaunchOption[]>([])
-  const [skills, setSkills] = useState<ExecutionSkillSummary[]>([])
-  const [loadingSkills, setLoadingSkills] = useState(false)
+  const { skills, loading: loadingSkills } = useExecutionSkills(editingBinding.projectId ?? null, true)
   const [repos, setRepos] = useState<GithubRepoSummary[]>([])
   const [loadingRepos, setLoadingRepos] = useState(false)
   const savingBinding = pendingActions.has('save-binding')
@@ -386,33 +385,11 @@ export function BindingEditor({
     }
   }, [settingsRevision, onToast])
 
-  useEffect(() => {
-    const listSkills = window.api?.listExecutionSkills
-    if (!listSkills) {
-      setSkills([])
-      setLoadingSkills(false)
-      return
-    }
-    let active = true
-    setLoadingSkills(true)
-    void listSkills(editingBinding.projectId ?? null)
-      .then((items) => {
-        if (active) setSkills(items)
-      })
-      .catch(() => {
-        if (active) setSkills([])
-      })
-      .finally(() => {
-        if (active) setLoadingSkills(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [editingBinding.projectId])
-
   const selectedBindingProject = editingBinding.projectId
     ? projects.find((p) => p.id === editingBinding.projectId) ?? null
     : null
+  const bindingProjectDefaultSkill = selectedBindingProject?.executionSkill?.trim() || null
+  const inheritingBindingSkill = Boolean(bindingProjectDefaultSkill && editingBinding.executionSkill === null)
 
   const { provider, host } = editingBinding
   const worktreeLockedByDelivery = deliveryModeRequiresWorktree(editingBinding.deliveryMode)
@@ -926,16 +903,26 @@ export function BindingEditor({
         <div className="space-y-1">
           <span className="block font-medium text-[#4E5969]">{t('执行技能（可选）')}</span>
           <ExecutionSkillPicker
-            value={editingBinding.executionSkill}
-            onChange={(next) => setEditingBinding({ ...editingBinding, executionSkill: next })}
+            value={editingBinding.executionSkill === '' ? null : editingBinding.executionSkill}
+            onChange={(next) =>
+              setEditingBinding({
+                ...editingBinding,
+                executionSkill: next === null && bindingProjectDefaultSkill ? '' : next
+              })
+            }
             skills={skills}
             loading={loadingSkills}
             disabled={savingBinding}
             agentTool={editingBinding.agentSelection.agentTool}
-            emptyLabel={
-              selectedBindingProject?.executionSkill?.trim()
-                ? t('跟随项目默认（{0}）', selectedBindingProject.executionSkill.trim())
-                : t('不使用技能（标准直跑）')
+            inheritOption={
+              bindingProjectDefaultSkill
+                ? {
+                    active: inheritingBindingSkill,
+                    label: t('跟随项目默认（{0}）', bindingProjectDefaultSkill),
+                    resolvedSkillId: bindingProjectDefaultSkill,
+                    onSelect: () => setEditingBinding({ ...editingBinding, executionSkill: null })
+                  }
+                : null
             }
             ariaLabel={t('执行技能（可选）')}
           />

@@ -18,8 +18,7 @@ describe('Tasks 8-9: Tag/daily budget guard, controlled replan & executor single
 
   beforeEach(() => {
     db = new AppCacheDb(':memory:')
-    tagId = db.upsertTag({ name: '预算测试', projectId: null }).id
-    db.updateTagGoalState(tagId, { budgetUsd: 5 })
+    tagId = db.upsertTag({ name: '预算测试', projectId: null, budgetUsd: 5 }).id
   })
 
   afterEach(() => db.close())

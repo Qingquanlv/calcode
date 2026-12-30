@@ -6,11 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppCacheDb } from '../src/main/db/app-cache'
 import { executeCalCodeTool, type ToolExecutionContext } from '../src/main/services/calcode-tools'
 import { SettingsStore } from '../src/main/services/settings-store'
-import {
-  evaluateLowRiskAutoReply,
-  MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION,
-  TriageQueueService
-} from '../src/main/services/triage-queue-service'
+import { TriageQueueService } from '../src/main/services/triage-queue-service'
 import { setLanguagePreference } from '../src/shared/i18n'
 import type { GanttRow } from '../src/shared/types'
 
@@ -191,9 +187,10 @@ describe('Chief of Staff execution tools & low-risk guardrails', () => {
       dependsOnEventIds: [payload.eventIds[1]]
     })
 
-    // No legacy managed chaining markers or tag:* chat posts
+    // Goal context is folded into step notes, and no legacy managed markers or tag:* posts exist
     const events = db.getEffectiveCalendarEvents(new Set(payload.eventIds))
     for (const ev of events) {
+      expect(ev.notes ?? '').toContain('参考 Orca')
       expect(ev.notes ?? '').not.toContain('托管串联')
     }
     expect(db.listTaskChatMessages({ limit: 5, threadId: `tag:${tag.id}` })).toHaveLength(0)
@@ -245,42 +242,30 @@ describe('Chief of Staff execution tools & low-risk guardrails', () => {
     db.close()
   })
 
-  it('evaluateLowRiskAutoReply enforces pure guardrail matrix for category, risk, dangerous commands and cap', () => {
-    const baseItem = {
-      category: 'questioning' as const,
-      hasSession: true,
-      canDirectReply: true,
-      tool: 'codex' as const,
-      latestPromptSnippet: '是否继续按默认配置补齐单测？',
-      lastReplyError: null
-    }
-    expect(
-      evaluateLowRiskAutoReply(baseItem, { riskLevel: 'low', recommendedReply: '按默认配置继续补齐单测。' }, 0)
-    ).toEqual({ allowed: true, reason: 'low_risk_auto_reply' })
-    expect(
-      evaluateLowRiskAutoReply(baseItem, { riskLevel: 'medium', recommendedReply: '继续执行' }, 0).allowed
-    ).toBe(false)
-    expect(
-      evaluateLowRiskAutoReply(
-        { ...baseItem, category: 'ready_review' },
-        { riskLevel: 'low', recommendedReply: '验收通过' },
-        0
-      ).allowed
-    ).toBe(false)
-    expect(
-      evaluateLowRiskAutoReply(
-        baseItem,
-        { riskLevel: 'low', recommendedReply: '执行 git push 发布到线上' },
-        0
-      ).allowed
-    ).toBe(false)
-    expect(
-      evaluateLowRiskAutoReply(
-        baseItem,
-        { riskLevel: 'low', recommendedReply: '继续执行' },
-        MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION
-      ).reason
-    ).toBe('cap_reached')
+  it('allows reusing historically closed tags from pre-slimming SQLite databases without throwing', async () => {
+    const db = createDb()
+    const tag = db.upsertTag({ name: '历史已收口标签', projectId: null })
+    // Simulate legacy DB row that still has closed_at / orchestration_state='closed'
+    const rawDb = (db as unknown as { db: { prepare: (sql: string) => { run: (...args: unknown[]) => void } } }).db
+    rawDb
+      .prepare(`UPDATE tags SET closed_at = ?, orchestration_state = 'closed' WHERE id = ?`)
+      .run(Date.now() - 86_400_000, tag.id)
+
+    const ctx = makeToolCtx(db)
+    const res = await executeCalCodeTool(
+      'delegate_tag_goal',
+      {
+        tagName: '历史已收口标签',
+        goal: '验证历史已收口标签仍可作为轻量分组标签继续新建任务',
+        steps: [{ title: '步骤 1：回归验证', criteria: '成功建单', agentTool: 'codex', after: [] }]
+      },
+      ctx
+    )
+    expect(res.ok).toBe(true)
+    const payload = res.result as { tagId: string; eventIds: string[] }
+    expect(payload.tagId).toBe(tag.id)
+    expect(payload.eventIds).toHaveLength(1)
+    db.close()
   })
 
   it('delegate_tag_goal resolves a project name passed in projectId without failing the first tool call', async () => {
@@ -497,6 +482,7 @@ describe('Chief of Staff execution tools & low-risk guardrails', () => {
         agentEffort: 'xhigh',
         steps: [
           { title: '步骤 1：沿用默认 agent', criteria: '执行 1', after: [] },
+          { title: '步骤 1b：显式写默认 agent', criteria: '执行 1b', agentTool: 'codex', after: [] },
           { title: '步骤 2：显式切换 Claude Code', criteria: '执行 2', agentTool: 'claude-code', after: [1] }
         ]
       },
@@ -510,6 +496,11 @@ describe('Chief of Staff execution tools & low-risk guardrails', () => {
       agentEffort: 'xhigh'
     })
     expect(db.getCalendarAutomation(noTopIds[1])).toMatchObject({
+      agentTool: 'codex',
+      agentModel: 'gpt-6.3-astra',
+      agentEffort: 'xhigh'
+    })
+    expect(db.getCalendarAutomation(noTopIds[2])).toMatchObject({
       agentTool: 'claude-code',
       agentModel: null,
       agentEffort: null

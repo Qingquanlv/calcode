@@ -149,10 +149,6 @@ describe('Task 2: review version verification, safe queue advance, and ETR range
       { p50Ratio: 1.25, p75Ratio: 1.5, sampleCount: 10 }
     )
     expect(calibrated.maxMinutes).toBeGreaterThanOrEqual(smallGreenDiff.maxMinutes)
-
-    const planDraft = estimateHumanReviewRange({ kind: 'plan_draft', stepCount: 3 })
-    expect(planDraft.minMinutes).toBeGreaterThanOrEqual(5)
-    expect(planDraft.maxMinutes).toBeGreaterThanOrEqual(8)
   })
 
   it('populates honest range estimates and 20% window buffers in buildReviewAgenda', () => {

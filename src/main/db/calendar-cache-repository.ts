@@ -19,6 +19,7 @@ import {
   isSubtaskClosed
 } from '../../shared/calendar-events'
 import { normalizeDependsOnEventIds, wouldCreateDependencyCycle } from '../../shared/task-dependencies'
+import { resolveEffectiveExecutionSkill } from '../../shared/execution-skill'
 import {
   isProjectDeliveryMode,
   isTaskPriority,
@@ -453,7 +454,6 @@ export class CalendarCacheRepository {
       agentEffort: (row.agent_effort as AgentEffortLevel | null) ?? null,
       autoCreateSession: Boolean(row.auto_create_session),
       allowEarlyStart: Boolean(row.allow_early_start),
-      handoffGate: row.handoff_gate ?? null,
       dependsOnEventIds: this.parseDependsOnEventIds(row.event_id, row.depends_on_event_ids_json),
       createWorktree: Boolean(row.create_worktree),
       baseBranch: row.base_branch,
@@ -609,16 +609,14 @@ export class CalendarCacheRepository {
   /** Upserts user-editable automation settings for a calendar event while preserving execution history unless reset. */
   upsertCalendarAutomation(
     eventId: string,
-    input: CalendarEventAutomationInput,
-    gate?: CalendarEventAutomation['handoffGate']
+    input: CalendarEventAutomationInput
   ): CalendarEventAutomation {
-    return this.deps.runInTransaction(() => this.saveCalendarAutomation(eventId, input, gate))
+    return this.deps.runInTransaction(() => this.saveCalendarAutomation(eventId, input))
   }
 
   private saveCalendarAutomation(
     eventId: string,
-    input: CalendarEventAutomationInput,
-    gate?: CalendarEventAutomation['handoffGate']
+    input: CalendarEventAutomationInput
   ): CalendarEventAutomation {
     if (input.priority !== undefined && input.priority !== null) {
       assertTaskPriority(input.priority)
@@ -684,9 +682,10 @@ export class CalendarCacheRepository {
         ? (input.executionSkill ?? '').trim() || null
         : existing
           ? (existing.executionSkill ?? null)
-          : ((boundListener
-              ? (boundListener.executionSkill ?? project?.executionSkill)
-              : project?.executionSkill) ?? null)
+          : resolveEffectiveExecutionSkill({
+              bindingSkill: boundListener?.executionSkill,
+              projectSkill: project?.executionSkill
+            })
     const nextDeliveryMode: ProjectDeliveryMode | null =
       input.deliveryMode !== undefined
         ? isProjectDeliveryMode(input.deliveryMode)
@@ -726,12 +725,12 @@ export class CalendarCacheRepository {
           event_id, project_id, project_name, project_path,
           tag_id, tag_name, priority, source_kind, source_ref, source_url, description,
           agent_tool, agent_model, agent_effort,
-          auto_create_session, allow_early_start, handoff_gate, depends_on_event_ids_json, create_worktree, base_branch,
+          auto_create_session, allow_early_start, depends_on_event_ids_json, create_worktree, base_branch,
           worktree_path, worktree_branch, launch_mode,
           binding_id, pre_run_prompt, execution_skill, delivery_mode, status,
           created_session_id, last_error, triggered_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(event_id) DO UPDATE SET
           project_id = excluded.project_id,
           project_name = excluded.project_name,
@@ -748,8 +747,6 @@ export class CalendarCacheRepository {
           agent_effort = excluded.agent_effort,
           auto_create_session = excluded.auto_create_session,
           allow_early_start = excluded.allow_early_start,
-          handoff_gate = CASE WHEN tag_id IS excluded.tag_id AND project_id IS excluded.project_id
-            THEN handoff_gate ELSE NULL END,
           depends_on_event_ids_json = excluded.depends_on_event_ids_json,
           create_worktree = excluded.create_worktree,
           base_branch = excluded.base_branch,
@@ -784,7 +781,6 @@ export class CalendarCacheRepository {
         agent.agentEffort ?? null,
         input.autoCreateSession ? 1 : 0,
         nextAllowEarlyStart ? 1 : 0,
-        tagId ? gate ?? null : null,
         JSON.stringify(nextDependsOnEventIds),
         input.createWorktree ? 1 : 0,
         input.baseBranch ?? null,

@@ -116,8 +116,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   onToast
 }: TaskRightPanelProps) {
   useSyncExternalStore(subscribeLanguage, getLanguagePreference, getLanguagePreference)
-  const panel = workbench?.panel ?? 'main'
-  const main = activeTabId === 'main' && (panel === 'main' || panel === 'review')
+  const main = activeTabId === 'main'
   const triageOpen = Boolean(workbench ? workbench.triageExpanded && triageItems.length > 0 : triageItems.length > 0)
   const lastViewed = useRef<Pick<TriageQueueItem,'itemId'|'lastMessageTs'|'eventId'|'tagId'> | null>(null)
   const selectedDecision = workbench?.selected?.item
@@ -178,7 +177,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
   })
   const width = customWidth ?? Math.max(MIN_WIDTH, Math.round(viewportWidth / 4))
   const activeDraftScopeKey = buildDraftKey({
-    threadId: activeTabId === 'main' ? panel : `task:${activeTabId}`,
+    threadId: activeTabId === 'main' ? 'main' : `task:${activeTabId}`,
     reviewKey: main && triageOpen ? workbench?.selected?.key ?? null : null,
     reviewVersion: main && triageOpen ? workbench?.selected?.item?.lastMessageTs ?? null : null
   })

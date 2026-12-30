@@ -7,6 +7,7 @@ import type {
   CalendarMutationSpan
 } from '../../../shared/types'
 import { isTaskPriority } from '../../../shared/types'
+import { resolveEffectiveExecutionSkill } from '../../../shared/execution-skill'
 import { t } from '../../../shared/i18n'
 import { TOOL_LABELS } from '../../../shared/agents'
 import type { OpenAiToolDefinition } from '../openai-client'
@@ -150,7 +151,7 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
           },
           executionSkill: {
             type: 'string',
-            description: '可选，规范执行技能 ID（如 pstack:poteto-mode、tdd）。仅在用户明确要求使用某技能时传入（先调用 list_execution_skills 核实精确 ID）；传空字符串显式禁用项目默认；用户未提技能时请省略以继承项目默认。'
+            description: '可选，规范执行技能 ID（如 superpowers:brainstorming、tdd）。仅在用户明确要求使用某技能时传入（先调用 list_execution_skills 核实精确 ID）；传空字符串显式禁用项目默认；用户未提技能时请省略以继承项目默认。'
           }
         },
         required: ['title', 'startAt', 'endAt']
@@ -368,11 +369,13 @@ export function executeCalendarTool(
     const effectivePreRunPrompt =
       (resolvedBinding ? resolvedBinding.preRunPrompt : project?.preRunPrompt) ?? null
     const hasExplicitExecutionSkill = rawArgs.executionSkill !== undefined
-    const effectiveExecutionSkill = hasExplicitExecutionSkill
-      ? (typeof rawArgs.executionSkill === 'string' ? rawArgs.executionSkill.trim() || null : null)
-      : ((resolvedBinding
-          ? (resolvedBinding.executionSkill ?? project?.executionSkill)
-          : project?.executionSkill) ?? null)
+    const effectiveExecutionSkill = resolveEffectiveExecutionSkill({
+      taskSkill: hasExplicitExecutionSkill
+        ? (typeof rawArgs.executionSkill === 'string' ? rawArgs.executionSkill : null)
+        : undefined,
+      bindingSkill: resolvedBinding?.executionSkill,
+      projectSkill: project?.executionSkill
+    })
     const requiresWorktree =
       Boolean(effectiveProjectId) &&
       (effectiveDeliveryMode === 'push' || effectiveDeliveryMode === 'create_pr')
@@ -412,8 +415,7 @@ export function executeCalendarTool(
         dependsOnEventIds.length > 0 ||
         createWorktree ||
         rawArgs.launchMode ||
-        hasExplicitExecutionSkill ||
-        Boolean(effectiveExecutionSkill)
+        hasExplicitExecutionSkill
     )
     const reviewScope = typeof rawArgs.reviewScope === 'string' ? rawArgs.reviewScope : undefined
     if (rawArgs.reviewScope != null && (!reviewScope || allDay || hasAutomation ||

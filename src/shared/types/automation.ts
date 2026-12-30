@@ -569,7 +569,7 @@ export interface HandoffDecisionReceipt {
   action: HandoffOptionAction
   dispatchedReply?: string | null
   resumed?: boolean
-  decidedBy: 'human' | 'auto_orchestrator'
+  decidedBy: 'human'
   parentRunId?: string | null
   status: 'ok' | 'failed'
   error?: string | null

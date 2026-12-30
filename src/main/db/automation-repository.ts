@@ -212,7 +212,10 @@ export class AutomationRepository {
       autoCreateSession: Boolean(row.auto_create_session),
       createWorktree: Boolean(row.create_worktree),
       preRunPrompt: row.pre_run_prompt?.trim() || null,
-      executionSkill: row.execution_skill?.trim() || null,
+      executionSkill:
+        row.execution_skill === ''
+          ? ''
+          : (row.execution_skill?.trim() || null),
       deliveryMode: isProjectDeliveryMode(row.delivery_mode) ? row.delivery_mode : 'local_only',
       agentTool: (row.agent_tool as AgentLauncherTool | null) ?? null,
       agentModel: row.agent_model,
@@ -302,9 +305,11 @@ export class AutomationRepository {
         ? (input.preRunPrompt ?? '').trim() || null
         : (existing?.preRunPrompt ?? null)
     const nextExecutionSkill =
-      input.executionSkill !== undefined
-        ? (input.executionSkill ?? '').trim() || null
-        : (existing?.executionSkill ?? null)
+      input.executionSkill === undefined
+        ? (existing?.executionSkill ?? null)
+        : input.executionSkill === null
+          ? null
+          : input.executionSkill.trim()
     const nextDeliveryMode: ProjectDeliveryMode =
       input.deliveryMode !== undefined
         ? isProjectDeliveryMode(input.deliveryMode)

@@ -27,20 +27,20 @@ function matchesAgentProvider(providerId: string | null | undefined, tool: Agent
 function normalizeModelValue(raw: unknown): string | null | undefined {
   if (raw === undefined) return undefined
   if (raw === null) return null
-  if (typeof raw !== 'string') throw new Error(t('请检查拆解任务的标题、验收标准、未来时段和前置依赖'))
+  if (typeof raw !== 'string') throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
   const trimmed = raw.trim()
   if (!trimmed || trimmed === AGENT_DEFAULT_MODEL_ID) return null
-  if (trimmed.length > 128) throw new Error(t('请检查拆解任务的标题、验收标准、未来时段和前置依赖'))
+  if (trimmed.length > 128) throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
   return trimmed
 }
 
 function normalizeEffortValue(raw: unknown): AgentEffortLevel | null | undefined {
   if (raw === undefined) return undefined
   if (raw === null || raw === '') return null
-  if (typeof raw !== 'string') throw new Error(t('请检查拆解任务的标题、验收标准、未来时段和前置依赖'))
+  if (typeof raw !== 'string') throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
   const normalized = raw.trim().toLowerCase() as AgentEffortLevel
   if (!VALID_EFFORTS.has(normalized)) {
-    throw new Error(t('请检查拆解任务的标题、验收标准、未来时段和前置依赖'))
+    throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
   }
   return normalized === 'default' ? null : normalized
 }
@@ -48,7 +48,7 @@ function normalizeEffortValue(raw: unknown): AgentEffortLevel | null | undefined
 function normalizeSkillValue(raw: unknown): string | null | undefined {
   if (raw === undefined) return undefined
   if (raw === null) return null
-  if (typeof raw !== 'string') throw new Error(t('请检查拆解任务的标题、验收标准、未来时段和前置依赖'))
+  if (typeof raw !== 'string') throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
   const trimmed = raw.trim()
   return trimmed ? trimmed.slice(0, 128) : null
 }
@@ -276,7 +276,7 @@ function parseDelegationSteps(
     const agentTool = explicitStepAgent ?? options.defaultAgent
     const rawStepModel = normalizeModelValue(obj.agentModel)
     const rawStepEffort = normalizeEffortValue(obj.agentEffort)
-    const sameAsDefaultTool = !explicitStepAgent || explicitStepAgent === options.explicitDefaultAgent
+    const sameAsDefaultTool = !explicitStepAgent || explicitStepAgent === options.defaultAgent
     const inherited = resolveInheritedModelAndEffort(agentTool, options.activeLlm)
     const agentModel =
       rawStepModel !== undefined
@@ -425,7 +425,13 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
         : now
       const endAt = startAt + step.durationMin * 60_000
       const launchMode: 'immediate' | 'scheduled' = hasDeps ? 'scheduled' : 'immediate'
-      const notes = [step.criteria, criteria ? `整体验收说明：${criteria}` : ''].filter(Boolean).join('\n\n')
+      const notes = [
+        step.criteria,
+        goal ? `整体目标：${goal}` : '',
+        criteria ? `整体验收说明：${criteria}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n\n')
       const created = service.createScheduledTask({
         title: step.title,
         description: notes,

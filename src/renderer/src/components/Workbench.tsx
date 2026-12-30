@@ -34,7 +34,6 @@ export function useWorkbench(
   useEffect(() => connectChatStates(window.api), [])
   const chats = useChatAttention()
   const [snapshot, setSnapshot] = useState<WorkSnapshot>({ tasks: [], tags: [], events: [] })
-  const [panel, setPanel] = useState<Panel>('main')
   const [windowId, setWindowId] = useState('')
   const [entryId, setEntryId] = useState('')
   const [triageExpanded, setTriageExpanded] = useState(true)
@@ -46,11 +45,7 @@ export function useWorkbench(
         if (key !== undefined) setEntryId(key)
         setTriageTagId(null)
         setTriageExpanded(true)
-        setPanel('main')
-        show()
-        return
       }
-      setPanel(next)
       show()
     },
     [show]
@@ -61,7 +56,6 @@ export function useWorkbench(
       if (options?.itemKey !== undefined) setEntryId(options.itemKey ?? '')
       setTriageTagId(options?.tagId ?? null)
       setTriageExpanded(true)
-      setPanel('main')
       show()
     },
     [show]
@@ -94,10 +88,10 @@ export function useWorkbench(
     () =>
       new Set(
         snapshot.tasks
-          .filter((task) => panel === 'main' && triageExpanded && selected && task.dependsOnEventIds?.includes(selected.key))
+          .filter((task) => triageExpanded && selected && task.dependsOnEventIds?.includes(selected.key))
           .map((task) => task.eventId)
       ),
-    [snapshot, selected, panel, triageExpanded]
+    [snapshot, selected, triageExpanded]
   )
   const marks = useMemo(
     () =>
@@ -135,7 +129,6 @@ export function useWorkbench(
       snapshot,
       open,
       openTriage,
-      panel,
       triageExpanded,
       setTriageExpanded,
       triageTagId,
@@ -160,7 +153,6 @@ export function useWorkbench(
       snapshot,
       open,
       openTriage,
-      panel,
       triageExpanded,
       triageTagId,
       agenda,

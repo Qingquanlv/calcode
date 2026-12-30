@@ -340,43 +340,6 @@ export function computeTriageScore(params: {
  * - Direct mailbox reply dispatch via SessionChatService with failure bounce-back
  * - 1-line redacted daily memory audit log on reply / approval
  */
-export const MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION = 2
-
-export const HIGH_RISK_AUTO_REPLY_PATTERN = new RegExp([
-  /\b(?:git\s+push|force\s+push|rm\s+-rf|drop\s+table|delete\s+branch|merge\s+(?:pr|pull request))\b|--force\b/,
-  /\b(?:(?:deploy|release|push)\s+(?:(?:to|into)\s+)?(?:prod(?:uction)?|live)|publish|billing|api\s*key|secret|token)\b/,
-  /强推|强制推送|删除分支|合并\s*PR|(?:发布|部署|推送)\s*(?:到|至)?\s*(?:生产|线上)|(?:生产|线上)(?:环境)?(?:发布|部署)/,
-  /扣费|密钥|清空数据库|删除文件/
-].map(pattern => pattern.source).join('|'), 'iu')
-
-export function evaluateLowRiskAutoReply(
-  item: Pick<
-    TriageQueueItem,
-    'category' | 'hasSession' | 'canDirectReply' | 'tool' | 'latestPromptSnippet' | 'lastReplyError'
-  >,
-  analysis: Pick<TriageAnalysisResult, 'riskLevel' | 'recommendedReply'>,
-  priorAutoReplies: number
-): { allowed: boolean; reason: string } {
-  if (item.category !== 'questioning') return { allowed: false, reason: 'not_questioning' }
-  if (!item.hasSession || !item.canDirectReply || item.tool === 'event') {
-    return { allowed: false, reason: 'not_direct_replyable' }
-  }
-  if (item.lastReplyError) return { allowed: false, reason: 'has_bounce_error' }
-  if (analysis.riskLevel !== 'low') return { allowed: false, reason: 'risk_not_low' }
-  const reply = analysis.recommendedReply.trim()
-  if (reply.length < 4) return { allowed: false, reason: 'empty_reply' }
-  if (priorAutoReplies >= MAX_CONSECUTIVE_AUTO_REPLIES_PER_SESSION) {
-    return { allowed: false, reason: 'cap_reached' }
-  }
-  if (
-    HIGH_RISK_AUTO_REPLY_PATTERN.test(reply) ||
-    HIGH_RISK_AUTO_REPLY_PATTERN.test(item.latestPromptSnippet ?? '')
-  ) {
-    return { allowed: false, reason: 'high_risk_content' }
-  }
-  return { allowed: true, reason: 'low_risk_auto_reply' }
-}
-
 export class TriageQueueService {
   private readonly deps: TriageQueueServiceDeps
   private readonly inFlightAnalysis = new Map<string, {
@@ -1256,7 +1219,7 @@ export class TriageQueueService {
     optionKey?: string
     optionLabel?: string
     action?: HandoffOptionAction
-    decidedBy?: 'human' | 'auto_orchestrator'
+    decidedBy?: 'human'
     expectedVersion?: ReviewVersionToken
     idempotencyKey?: string
   }): Promise<{ ok: boolean; error?: string; code?: ReviewSubmitResult['code']; receiptMessageId?: string }> {
@@ -1284,9 +1247,6 @@ export class TriageQueueService {
         const detail = await this.deps.getSessionDetail(tool, input.sessionId)
         cwd = detail.state?.cwd
       } catch {
-        if (input.decidedBy === 'auto_orchestrator') {
-          return { ok: false, error: t('无法核实子会话状态，请人工验收') }
-        }
         // A manual reply can proceed without a working directory.
       }
       if (!enabled()) return { ok: false, error: t('该会话当前不在待决策队列中') }
@@ -1318,9 +1278,6 @@ export class TriageQueueService {
       }
     }
 
-    if (input.decidedBy === 'auto_orchestrator') {
-      return { ok: false, error: t('请在待决策卡片中人工确认回复或操作') }
-    }
     const res = this.deps.sendSessionMessage({
       tool,
       sessionId: input.sessionId,
@@ -1432,7 +1389,7 @@ export class TriageQueueService {
     optionLabel?: string
     action?: HandoffOptionAction
     dispatchedReply?: string
-    decidedBy?: 'human' | 'auto_orchestrator'
+    decidedBy?: 'human'
   }): { ok: boolean; receiptMessageId?: string } {
     this.deps.cache.upsertTriageItemState(input.tool, input.sessionId, {
       dismissedMessageTs: input.lastMessageTs,

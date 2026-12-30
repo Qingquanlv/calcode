@@ -350,12 +350,11 @@ export function computeNextReviewKey(input: {
 }
 
 export interface HumanReviewEstimateInput {
-  kind: 'permit' | 'question' | 'plan_draft' | 'code_review' | 'report_review'
+  kind: 'permit' | 'question' | 'code_review' | 'report_review'
   diffLines?: number
   changedFiles?: number
   testsPassed?: boolean
   reportChars?: number
-  stepCount?: number
 }
 
 export interface HumanReviewCalibration {
@@ -392,13 +391,6 @@ export function estimateHumanReviewRange(
       baseHi = 5
       basis = t('阻塞问题拍板')
       break
-    case 'plan_draft': {
-      const steps = Math.max(1, input.stepCount ?? 3)
-      baseLo = Math.max(4, steps * 2)
-      baseHi = Math.max(baseLo + 2, steps * 2 + 4)
-      basis = t('{0} 步拆解草案核对', steps)
-      break
-    }
     case 'report_review': {
       const chars = Math.max(400, input.reportChars ?? 2400)
       const mid = Math.max(5, Math.min(20, Math.round(chars / 600)))

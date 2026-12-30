@@ -170,7 +170,7 @@ describe('CalCode verification, human acceptance & scheduler guards', () => {
   it('checks pause state again after reading costs and does not double launch on overlapping ticks', async () => {
     await f.delegate()
     const [tag] = f.db.listTags()
-    f.db.updateTagGoalState(tag.id, { budgetUsd: 5 })
+    f.db.upsertTag({ id: tag.id, name: tag.name, projectId: tag.projectId, budgetUsd: 5 })
     let release!: () => void
     const pending = new Promise<void>(resolve => { release = resolve })
     const getBudgetSpent = vi.fn(async () => {
@@ -199,7 +199,7 @@ describe('CalCode verification, human acceptance & scheduler guards', () => {
   it('the scheduler queues an over-budget task when the spend hook is supplied', async () => {
     await f.delegate()
     const [tag] = f.db.listTags()
-    f.db.updateTagGoalState(tag.id, { budgetUsd: 5 })
+    f.db.upsertTag({ id: tag.id, name: tag.name, projectId: tag.projectId, budgetUsd: 5 })
     const { scheduler, titles } = simulatedScheduler(true)
     try {
       await scheduler.tick()
@@ -211,7 +211,7 @@ describe('CalCode verification, human acceptance & scheduler guards', () => {
   it('with an explicit tag budget the production missing-spend configuration should not silently start work', async () => {
     await f.delegate()
     const [tag] = f.db.listTags()
-    f.db.updateTagGoalState(tag.id, { budgetUsd: 5 })
+    f.db.upsertTag({ id: tag.id, name: tag.name, projectId: tag.projectId, budgetUsd: 5 })
     const { scheduler, titles } = simulatedScheduler(false)
     try {
       await scheduler.tick()

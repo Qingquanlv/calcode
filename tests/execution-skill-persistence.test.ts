@@ -18,14 +18,14 @@ describe('Execution skill persistence, inheritance, and undo snapshots', () => {
     try {
       const proj = db.upsertProjectByPath('/Users/dev/demo-repo', 'demo-repo')
       const updatedProj = db.updateProjectWorkflow(proj.id, {
-        executionSkill: 'pstack:poteto-mode',
+        executionSkill: 'superpowers:brainstorming',
         preRunPrompt: 'Run npm test',
         deliveryMode: 'local_only'
       })
-      expect(updatedProj?.executionSkill).toBe('pstack:poteto-mode')
-      expect(db.getProjectById(proj.id)?.executionSkill).toBe('pstack:poteto-mode')
+      expect(updatedProj?.executionSkill).toBe('superpowers:brainstorming')
+      expect(db.getProjectById(proj.id)?.executionSkill).toBe('superpowers:brainstorming')
 
-      // Repository binding can override project default or leave null to fall back to project default
+      // Repository binding can override project default, leave null to inherit, or set '' to explicitly disable
       const bindingOverride = db.upsertGithubBinding({
         provider: 'github',
         repo: 'org/demo-repo',
@@ -45,6 +45,16 @@ describe('Execution skill persistence, inheritance, and undo snapshots', () => {
       })
       expect(bindingInherit.executionSkill).toBeNull()
 
+      const bindingDisabled = db.upsertGithubBinding({
+        provider: 'github',
+        repo: 'org/demo-repo-3',
+        allowDuplicateRepo: true,
+        projectId: proj.id,
+        executionSkill: '',
+        deliveryMode: 'local_only'
+      })
+      expect(bindingDisabled.executionSkill).toBe('')
+
       const workTaskService = new WorkTaskService({ cache: db })
       const now = Date.now() + 60_000
 
@@ -56,7 +66,7 @@ describe('Execution skill persistence, inheritance, and undo snapshots', () => {
         startAt: now,
         endAt: now + 3600_000
       })
-      expect(inheritedFromProject.automation.executionSkill).toBe('pstack:poteto-mode')
+      expect(inheritedFromProject.automation.executionSkill).toBe('superpowers:brainstorming')
 
       // 2. Task linked to binding inherits binding override
       const inheritedFromBinding = workTaskService.createScheduledTask({
@@ -78,7 +88,18 @@ describe('Execution skill persistence, inheritance, and undo snapshots', () => {
         startAt: now,
         endAt: now + 3600_000
       })
-      expect(fallbackToProject.automation.executionSkill).toBe('pstack:poteto-mode')
+      expect(fallbackToProject.automation.executionSkill).toBe('superpowers:brainstorming')
+
+      // 3b. Task linked to binding with '' explicitly disables project default
+      const disabledByBinding = workTaskService.createScheduledTask({
+        title: 'Binding empty string disables project skill',
+        projectId: proj.id,
+        bindingId: bindingDisabled.id,
+        agentTool: 'codex',
+        startAt: now,
+        endAt: now + 3600_000
+      })
+      expect(disabledByBinding.automation.executionSkill).toBeNull()
 
       // 4. Task with explicit null disables project default cleanly
       const explicitlyDisabled = workTaskService.createScheduledTask({
@@ -117,7 +138,7 @@ describe('Execution skill persistence, inheritance, and undo snapshots', () => {
       expect(snapB?.executionSkill).toBeNull()
       expect(areAutomationSnapshotsEqual(snapA, snapB)).toBe(false)
 
-      // 7. Automation binding draft/input roundtrip preserves executionSkill
+      // 7. Automation binding draft/input roundtrip preserves explicit override, inherit (null), and explicit disable ('')
       const draft = bindingDraft(bindingOverride, proj.id)
       expect(draft.executionSkill).toBe('code-review')
       const outInput = bindingInput(
@@ -126,6 +147,14 @@ describe('Execution skill persistence, inheritance, and undo snapshots', () => {
         [updatedProj!]
       )
       expect(outInput.executionSkill).toBe('tdd')
+      const disabledDraft = bindingDraft(bindingDisabled, proj.id)
+      expect(disabledDraft.executionSkill).toBe('')
+      const disabledInput = bindingInput(
+        disabledDraft,
+        [bindingDisabled],
+        [updatedProj!]
+      )
+      expect(disabledInput.executionSkill).toBe('')
     } finally {
       db.close()
     }
@@ -186,13 +215,13 @@ describe('Execution skill persistence, inheritance, and undo snapshots', () => {
           title: 'Explicit skill task',
           projectId: proj.id,
           agentTool: 'claude-code',
-          executionSkill: 'pstack:poteto-mode'
+          executionSkill: 'superpowers:brainstorming'
         },
         ctx as never
       )
       expect(overridden.ok).toBe(true)
       const overriddenId = ctx.createdCalendarEventIds[1]
-      expect(db.getCalendarAutomation(overriddenId)?.executionSkill).toBe('pstack:poteto-mode')
+      expect(db.getCalendarAutomation(overriddenId)?.executionSkill).toBe('superpowers:brainstorming')
 
       // Empty string in create_calendar_event explicitly disables project default
       const startIso = new Date(nowMs + 3600_000).toISOString()

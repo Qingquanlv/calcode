@@ -77,7 +77,6 @@ import type {
   SubtaskDeliverySnapshot,
   SubtaskPublishActionInput,
   SubtaskPublishActionResult,
-  TagClosePreview,
   TagRecord,
   TagSharedFileEntry,
   TaskPriority,
@@ -386,7 +385,7 @@ export interface ElectronAPI {
     optionKey?: string
     optionLabel?: string
     action?: HandoffOptionAction
-    decidedBy?: 'human' | 'auto_orchestrator'
+    decidedBy?: 'human'
     expectedVersion?: import('./workbench').ReviewVersionToken
     idempotencyKey?: string
   }): Promise<{
@@ -429,7 +428,7 @@ export interface ElectronAPI {
     optionLabel?: string
     action?: HandoffOptionAction
     dispatchedReply?: string
-    decidedBy?: 'human' | 'auto_orchestrator'
+    decidedBy?: 'human'
   }): Promise<{ ok: boolean; receiptMessageId?: string }>
   recordHandoffReceipt(input: HandoffDecisionReceipt): Promise<{ ok: boolean; messageId?: string }>
   setTriagePriority(input: {
