@@ -116,7 +116,6 @@ export function MobileToday({
     <>
       <MobileMast
         title={t('今天')}
-        scene="calcode"
         progress={
           <div className="prog">
             <div className="prose">

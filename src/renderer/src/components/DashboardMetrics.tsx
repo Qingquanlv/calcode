@@ -8,6 +8,7 @@ import type {
   DashboardTargetPatch
 } from '../../../shared/types'
 import { formatTokens } from '../utils/dashboard-format'
+import { buildDashboardKpiNotes } from '../utils/dashboard-view-model'
 import { CostEstimateTip } from './CostEstimateTip'
 import { DashboardMetricChart } from './DashboardMetricChart'
 
@@ -43,26 +44,17 @@ const METRIC_ACCENT: Record<DashboardMetricId, string> = {
   avg_tokens_per_task: '#0284C7'
 }
 
-function metricItems({ summary, tasks, flow, tokenBreakdown, taskKpis, subtaskKpis, tokenKpis }: DashboardSnapshot) {
+function metricItems(snapshot: DashboardSnapshot) {
+  const { summary, tokenBreakdown, taskKpis, subtaskKpis, tokenKpis } = snapshot
   const { targets } = summary
-  const countSubtasks = (field: 'inProgSubtasks' | 'todoSubtasks') =>
-    tasks.reduce((total, task) => total + task[field], 0)
-  const subDone = summary.subDone
-  const subInProg = summary.subInProg ?? countSubtasks('inProgSubtasks')
-  const subTodo = summary.subTodo ?? countSubtasks('todoSubtasks')
-  const subOnTimeDone = summary.subOnTimeDone ?? summary.taskOnTimeDone
-  const subConcurrencyPeak = summary.subConcurrencyPeak ?? flow.peakAgentConcurrency
-  const activeSubCount = summary.subTokenActiveCount ?? (subDone + subInProg)
-  const delivery = (goal: number, running: number, pending: number) =>
-    t('目标 ≥{0} · 进行中 {1} · 待开发 {2}', goal, running, pending)
-  const { hasEstimated, totalTokens, inputTokens, outputTokens, cachedTokens, cacheSavedUsd } = tokenBreakdown
+  const notes = buildDashboardKpiNotes(snapshot)
 
   return [
     {
       id: 'subtask_delivery' as DashboardMetricId,
       card: subtaskKpis[0],
       title: t('任务交付'),
-      note: delivery(targets.subtaskDelivery, subInProg, subTodo),
+      note: notes.delivery,
       definition: t('按日历任务去重，多会话按主状态计一次。交付按完成时间归期，缺少时间的历史完成记录计入所选时段。当前已完成数不受完成时间限制。'),
       targetConfig: {
         prefix: '≥',
@@ -80,7 +72,7 @@ function metricItems({ summary, tasks, flow, tokenBreakdown, taskKpis, subtaskKp
       id: 'task_ontime' as DashboardMetricId,
       card: taskKpis[1],
       title: t('任务按时率'),
-      note: t('目标 ≥{0}% · 按期 {1} / {2}', targets.taskOnTimePct, subOnTimeDone, subDone),
+      note: notes.ontime,
       definition: t('按时率为期内已交付任务中按期完成的占比。截止后有 15 分钟宽限，缺少截止或完成时间时按未超期计算。'),
       targetConfig: {
         prefix: '≥',
@@ -98,8 +90,7 @@ function metricItems({ summary, tasks, flow, tokenBreakdown, taskKpis, subtaskKp
       id: 'subtask_avg_duration' as DashboardMetricId,
       card: subtaskKpis[1],
       title: t('任务平均耗时'),
-      note: t('目标 ≤{0}m · {1}h / {2} 项', targets.subtaskAvgMin,
-        (summary.subTotalDurMs / 3600000).toFixed(1), summary.subActiveCount),
+      note: notes.avgDuration,
       definition: t('平均耗时包含 AI 执行、人工等待和反问阻塞，单段等待超过 4 小时不计入。'),
       targetConfig: {
         prefix: '≤',
@@ -117,7 +108,7 @@ function metricItems({ summary, tasks, flow, tokenBreakdown, taskKpis, subtaskKp
       id: 'subtask_concurrency' as DashboardMetricId,
       card: subtaskKpis[2],
       title: t('平均并行度'),
-      note: t('目标 {0}–{1}× · 峰值 {2}×', targets.subtaskConcurrencyMin, targets.subtaskConcurrencyMax, subConcurrencyPeak),
+      note: notes.concurrency,
       definition: t('并行度为各任务活跃时长之和除以至少一个任务活跃的时长（单任务内多会话先合并重叠区间）。'),
       targetConfig: {
         prefix: '',
@@ -139,10 +130,8 @@ function metricItems({ summary, tasks, flow, tokenBreakdown, taskKpis, subtaskKp
       id: 'total_tokens' as DashboardMetricId,
       card: tokenKpis[0],
       title: t('总 Token'),
-      estimated: hasEstimated,
-      note: totalTokens
-        ? t('输入 {0} · 输出 {1} · 缓存 {2}', formatTokens(inputTokens), formatTokens(outputTokens), formatTokens(cachedTokens))
-        : t('无用量样本'),
+      estimated: tokenBreakdown.hasEstimated,
+      note: notes.totalTokens,
       definition: t('按智能体和会话去重，含已取消任务产生的用量。缺少采样时按时段内轮次占比或对话长度估算。'),
       targetConfig: undefined
     },
@@ -152,8 +141,7 @@ function metricItems({ summary, tasks, flow, tokenBreakdown, taskKpis, subtaskKp
       title: t('预估花费'),
       unit: tokenKpis[1].unit,
       costTip: true,
-      note: totalTokens || summary.totalCostUsd
-        ? t('缓存节省约 ${0}', cacheSavedUsd.toFixed(2)) : t('无用量样本'),
+      note: notes.estCost,
       definition: t('按工具融合单价估算，非账单精确值。基于当前时段各工具 Token 用量与对应单价（含缓存命中折扣）计算，OpenCode 含显式费用时优先使用。'),
       targetConfig: undefined
     },
@@ -161,9 +149,7 @@ function metricItems({ summary, tasks, flow, tokenBreakdown, taskKpis, subtaskKp
       id: 'avg_tokens_per_task' as DashboardMetricId,
       card: tokenKpis[2],
       title: t('单任务平均 Token'),
-      note: totalTokens && activeSubCount > 0
-        ? t('{0} 个活跃任务 · 总消耗 {1}', activeSubCount, formatTokens(totalTokens))
-        : t('无用量样本'),
+      note: notes.avgTokens,
       definition: t('单任务平均 Token 为时段内总 Token 除以活跃任务数（期内交付 + 进行中）。没有活跃任务时不计算平均值。'),
       targetConfig: undefined
     }

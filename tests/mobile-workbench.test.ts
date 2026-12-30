@@ -190,7 +190,7 @@ describe('Android workspace', () => {
       rows: [row, { ...rows[1], plannedBlocks: [] }], nowMs: startAt, onRescheduleRow: move
     })))
     expect(host.querySelectorAll('.mobile-gantt-track')).toHaveLength(1)
-    expect(host.textContent).toContain('未分组')
+    expect(host.textContent).toContain('独立任务')
     expect(host.textContent).toContain('未开始')
     const bar = host.querySelector('.mobile-gantt-track .select-none')!
     const touch = (type: string, clientX: number) => act(async () => {
@@ -1085,7 +1085,7 @@ describe('Android workspace', () => {
     // Switch to subtasks tab & tap subtask
     await click('[data-mobile-dashboard-dim-tab="subtask"]')
     expect(host.textContent).toContain('补齐移动端效能看板')
-    await click('.md-subtask-card')
+    await click('[data-mobile-dashboard-subtask]')
     expect(onSelectSubtask).toHaveBeenCalledWith(expect.objectContaining({ taskKey: 'sub-1' }))
 
     // Switch to AI tab
@@ -1233,17 +1233,125 @@ describe('Android workspace', () => {
     expect(host.querySelector('.mast')).toBeNull()
     expect(host.querySelector('.scope-pill')).toBeTruthy()
 
-    // Profile tab omits masthead, opens MobileDashboardView, and back closes it
+    // Profile tab omits masthead, opens MobileDashboardView, diagnose jumps to Main Chat, and Back restores Dashboard
     await click('[data-mobile-nav-tab="profile"]')
     expect(host.querySelector('.mast')).toBeNull()
     await click('[data-mobile-profile-dashboard]')
     expect(host.querySelector('[data-mobile-dashboard]')).toBeTruthy()
     expect(host.querySelector('[data-mobile-nav]')).toBeNull()
+    await click('[data-mobile-dashboard-diagnose]')
+    expect(host.querySelector('[data-mobile-dashboard]')).toBeNull()
+    expect(host.textContent).toContain('主会话助手')
+    await act(async () => {
+      const handled = (window as unknown as { __calcodeHandleAndroidBack?: () => boolean }).__calcodeHandleAndroidBack?.()
+      expect(handled).toBe(true)
+    })
+    expect(host.querySelector('[data-mobile-dashboard]')).toBeTruthy()
     await act(async () => {
       const handled = (window as unknown as { __calcodeHandleAndroidBack?: () => boolean }).__calcodeHandleAndroidBack?.()
       expect(handled).toBe(true)
     })
     expect(host.querySelector('[data-mobile-dashboard]')).toBeNull()
     expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
+  })
+
+  it('guards read-only Main Chat from mounting TriageInboxPanel, consumes unscheduledSheetKey once, and buckets waiting_human as error', async () => {
+    const { MobileChatView } = await vi.importActual<{
+      MobileChatView: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileChatView')
+    const { MobileTaskListView } = await vi.importActual<{
+      MobileTaskListView: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileTaskListView')
+    const { emptyFilters } = await vi.importActual<{
+      emptyFilters: Record<string, unknown>
+    }>('../src/renderer/src/components/mobile/mobile-tasks')
+
+    // 1. waiting_human buckets into 'error' and multiple distinct triage items sharing a rowId are both kept
+    const overview = buildHomeOverview(
+      rows,
+      [
+        { itemId: 'item-wh', rowId: '0', taskTitle: 'Blocked Task', tool: 'codex', category: 'waiting_human', canDirectReply: false, reasons: [] },
+        { itemId: 'item-rev', rowId: '0', taskTitle: 'Second Item Same Row', tool: 'codex', category: 'answered', canDirectReply: false, reasons: [] }
+      ],
+      []
+    ) as { cards: Array<{ id: string; bucket: string }>; attentionCount: number }
+    expect(overview.attentionCount).toBe(2)
+    expect(overview.cards.find((c) => c.id === 'triage:item-wh')?.bucket).toBe('error')
+    expect(overview.cards.find((c) => c.id === 'triage:item-rev')?.bucket).toBe('review')
+
+    // 2. Read-only Main Chat omits TriageInboxPanel so read-only devices cannot fire operate RPCs
+    vi.stubGlobal('api', {
+      getTaskChatHistory: vi.fn(async () => []),
+      getTaskChatMemoryStatus: vi.fn(async () => null),
+      getSettings: vi.fn(async () => ({ llmProviders: [] })),
+      getAgentLaunchOptions: vi.fn(async () => []),
+      getTaskChatStates: vi.fn(async () => ({})),
+      onTaskChatProgress: vi.fn(() => () => {}),
+      onTaskChatState: vi.fn(() => () => {}),
+      onTaskChatUpdated: vi.fn(() => () => {}),
+      onVoiceInputEvent: vi.fn(() => () => {})
+    })
+    await act(async () =>
+      root.render(
+        createElement(MobileChatView, {
+          mainChat: true,
+          onMainChat: vi.fn(),
+          tags: [],
+          activeTagId: null,
+          onSelectTagId: vi.fn(),
+          rows,
+          triageItems: [
+            { ...triage, itemId: 'ro-1', taskTitle: 'ReadOnly Triage', waitingSinceAt: 1, lastMessageTs: 1 }
+          ],
+          attachedRows: [],
+          attachedEvents: [],
+          isReadOnly: true,
+          selectedSessionRowId: null,
+          onSelectSessionRowId: vi.fn(),
+          onToggleAttachRow: vi.fn(),
+          onRemoveAttachedRow: vi.fn(),
+          onRemoveAttachedEvent: vi.fn(),
+          onClearChatAttachments: vi.fn(),
+          windowStart: 0,
+          windowEnd: 1000,
+          nowMs: 500,
+          onSelectRowById: vi.fn(),
+          onOpenCalendarDate: vi.fn(),
+          onRefreshTriage: vi.fn(),
+          onBoardChanged: vi.fn(),
+          onCalendarMutated: vi.fn(),
+          onSummaryUpdated: vi.fn(),
+          onToast: vi.fn(),
+          onTask: vi.fn()
+        })
+      )
+    )
+    expect(host.textContent).not.toContain('展开决策卡')
+    expect(host.textContent).not.toContain('ReadOnly Triage')
+
+    // 3. openUnscheduledKey calls onConsumeUnscheduled once so remounting does not re-open the sheet
+    const onConsumeUnscheduled = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(MobileTaskListView, {
+          rows: [{ ...rows[0], plannedBlocks: [] }],
+          events: [],
+          nowMs: 100,
+          day: 100,
+          onDay: vi.fn(),
+          view: 'calendar',
+          onView: vi.fn(),
+          filters: emptyFilters,
+          onFilters: vi.fn(),
+          openUnscheduledKey: 1,
+          onConsumeUnscheduled,
+          onSelectRow: vi.fn(),
+          onOpenSession: vi.fn(),
+          renderAdvanced: () => null
+        })
+      )
+    )
+    expect(host.querySelector('[role="dialog"]')).toBeTruthy()
+    expect(onConsumeUnscheduled).toHaveBeenCalledTimes(1)
   })
 })

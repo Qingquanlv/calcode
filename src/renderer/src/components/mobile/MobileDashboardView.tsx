@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   BarChart3,
@@ -8,18 +8,14 @@ import {
   Tag,
   X
 } from 'lucide-react'
-import { DASHBOARD_TOOLS, TOOL_LABELS } from '../../../../shared/agents'
 import { formatSubtaskSessionLabel } from '../../../../shared/dashboard-completion'
 import { getLocale, t } from '../../../../shared/i18n'
-import { UNAVAILABLE_SESSION_LABEL } from '../../../../shared/session-status'
 import type {
   DashboardKpiItem,
   DashboardRange,
   DashboardSnapshot,
   DashboardSubtaskRow,
-  DashboardSubtaskSession,
   DashboardTaskRow,
-  SessionStatus,
   ToolType
 } from '../../../../shared/types'
 import {
@@ -36,9 +32,22 @@ import {
   resolveSubtaskDisplay,
   type DashboardSubtaskStatusFilter
 } from '../../utils/dashboard-subtasks'
+import {
+  buildDashboardFlowSlices,
+  buildDashboardKpiNotes,
+  buildDashboardStatusDistribution,
+  DASHBOARD_TOOL_OPTIONS,
+  dashboardSubtaskStatusLabel,
+  dashboardTaskGroupLabel,
+  formatDashboardPeriodLabel,
+  formatDashboardSubtaskRisk,
+  MOBILE_DASHBOARD_STATUS_ORDER,
+  sortDashboardTagCandidates
+} from '../../utils/dashboard-view-model'
 import { formatDateTimeShort } from '../../utils/gantt-math'
 import { STATUS_META } from '../../utils/ui-tokens'
 import { TaskMetaBadges } from '../TaskMetaBadges'
+import { taskStyles } from './mobile-tasks'
 
 export interface MobileDashboardViewProps {
   renderHeader?: (heading?: ReactNode) => ReactNode
@@ -51,79 +60,43 @@ export interface MobileDashboardViewProps {
 type MobileDashboardRange = Extract<DashboardRange, 'today' | 'week' | 'month'>
 type MobileDashboardDim = 'task' | 'subtask' | 'ai'
 
-const TOOL_OPTIONS: ReadonlyArray<{ value: ToolType | 'all'; label: () => string }> = [
-  { value: 'all', label: () => t('全部智能体') },
-  ...DASHBOARD_TOOLS.map((value) => ({ value, label: () => TOOL_LABELS[value] }))
-]
-
-const SUBTASK_STATUS_ORDER: readonly SessionStatus[] = [
-  'questioning',
-  'error',
-  'answered',
-  'answering',
-  'unlinked',
-  'completed',
-  'cancelled'
-]
-
-function taskGroupLabel(name: string): string {
-  return name || t('无标签')
-}
-
-function subtaskStatusLabel(session: DashboardSubtaskSession): string {
-  return session.bindingSource === 'unavailable' && session.status === 'unlinked'
-    ? t(UNAVAILABLE_SESSION_LABEL)
-    : STATUS_META[session.status].label
-}
-
-function periodLabel(start: number, end: number): string {
-  const sameYear = new Date(start).getFullYear() === new Date(end).getFullYear()
-  const fmt = new Intl.DateTimeFormat(getLocale(), {
-    month: 'numeric',
-    day: 'numeric',
-    ...(sameYear ? {} : { year: 'numeric' })
-  })
-  const from = fmt.format(start)
-  const to = fmt.format(end)
-  return from === to ? from : `${from} – ${to}`
-}
-
 function MobileKpiCard({
   title,
   card,
   note,
-  estimated,
-  unit
+  estimated
 }: {
   title: string
   card: DashboardKpiItem | undefined
   note: string
   estimated?: boolean
-  unit?: string
 }) {
   if (!card) return null
+  const hasData = card.bigVal !== '—'
   const deltaClass =
-    card.deltaGood === true
+    hasData && card.deltaGood === true
       ? 'is-good'
-      : card.deltaGood === false
+      : hasData && card.deltaGood === false
         ? 'is-bad'
         : ''
   return (
     <div className="md-kpi">
       <div className="md-kpi-top">
         <span className="md-kpi-title">{title}</span>
-        {card.passed !== null && (
+        {hasData && card.passed !== null && (
           <span className={`md-kpi-badge ${card.passed ? 'is-pass' : 'is-warn'}`}>
             {card.passed ? t('达标') : t('未达标')}
           </span>
         )}
-        {estimated && <span className="md-kpi-est">{t('估')}</span>}
+        {hasData && estimated && <span className="md-kpi-est">{t('估')}</span>}
       </div>
       <div className="md-kpi-val">
         <strong>{card.bigVal}</strong>
-        {(unit || card.unit) && <span>{unit || card.unit}</span>}
+        {hasData && card.unit && <span>{card.unit}</span>}
       </div>
-      {card.deltaText && <div className={`md-kpi-delta ${deltaClass}`}>{card.deltaText}</div>}
+      {hasData && card.deltaText && card.deltaText !== '—' && (
+        <div className={`md-kpi-delta ${deltaClass}`}>{card.deltaText}</div>
+      )}
       <div className="md-kpi-note">{note}</div>
     </div>
   )
@@ -169,7 +142,15 @@ export function MobileDashboardView({
     }
   }, [range, selectedTaskGroup, toolFilter])
 
-  useEffect(() => {
+  // Clear stale snapshot on filter/range changes while preserving data on manual refresh.
+  useLayoutEffect(() => {
+    setData(null)
+    setError(null)
+    setLoading(true)
+    setStatusFilter('open')
+  }, [loadSnapshot])
+
+  useLayoutEffect(() => {
     void loadSnapshot()
     return () => {
       requestId.current++
@@ -182,15 +163,7 @@ export function MobileDashboardView({
   )
 
   const candidates = useMemo(
-    () =>
-      [...(data?.tasks ?? [])].sort((a, b) => {
-        if (Boolean(a.name) !== Boolean(b.name)) return a.name ? -1 : 1
-        return (
-          b.totalSubtasks - a.totalSubtasks ||
-          b.totalTokens - a.totalTokens ||
-          a.name.localeCompare(b.name, locale)
-        )
-      }),
+    () => sortDashboardTagCandidates(data?.tasks, locale),
     [data?.tasks, locale]
   )
 
@@ -199,41 +172,36 @@ export function MobileDashboardView({
     [dim, snapshot, statusFilter]
   )
 
-  const distribution = useMemo(() => {
-    if (!snapshot) return []
-    const counts = new Map<SessionStatus, number>()
-    for (const row of snapshot.subtasks) {
-      counts.set(row.status, (counts.get(row.status) ?? 0) + 1)
-    }
-    return SUBTASK_STATUS_ORDER.map((status) => ({
-      status,
-      label: STATUS_META[status].label,
-      color: STATUS_META[status].text,
-      count: counts.get(status) ?? 0
-    }))
-  }, [snapshot, locale])
+  const distribution = useMemo(
+    () => buildDashboardStatusDistribution(snapshot?.subtasks, MOBILE_DASHBOARD_STATUS_ORDER),
+    [snapshot?.subtasks, locale]
+  )
 
-  const sortedAgents = useMemo(
+  const activeAgents = useMemo(
     () =>
-      [...(snapshot?.agents ?? [])].sort(
-        (a, b) => b.sessions - a.sessions || b.totalTokens - a.totalTokens
-      ),
+      [...(snapshot?.agents ?? [])]
+        .filter((a) => a.sessions > 0)
+        .sort((a, b) => b.sessions - a.sessions || b.totalTokens - a.totalTokens),
     [snapshot?.agents]
   )
 
-  const activeAgentCount = useMemo(
-    () => (snapshot?.agents ?? []).filter((a) => a.sessions > 0).length,
-    [snapshot?.agents]
-  )
-
-  const selectedLabel = selectedTaskGroup === null ? t('全部标签') : taskGroupLabel(selectedTaskGroup)
   const overdueCount = useMemo(
     () => (snapshot?.subtasks ?? []).filter(isOpenOverdue).length,
     [snapshot?.subtasks]
   )
 
-  const countSubtasks = (field: 'inProgSubtasks' | 'todoSubtasks') =>
-    (snapshot?.tasks ?? []).reduce((total, task) => total + task[field], 0)
+  const kpiNotes = useMemo(
+    () => (snapshot ? buildDashboardKpiNotes(snapshot) : null),
+    [snapshot, locale]
+  )
+
+  const flowView = useMemo(
+    () => (snapshot ? buildDashboardFlowSlices(snapshot.flow) : null),
+    [snapshot, locale]
+  )
+
+  const selectedLabel =
+    selectedTaskGroup === null ? t('全部标签') : dashboardTaskGroupLabel(selectedTaskGroup)
 
   const renderTagCard = (task: DashboardTaskRow) => {
     const allDone = task.totalSubtasks > 0 && task.doneSubtasks === task.totalSubtasks
@@ -254,7 +222,7 @@ export function MobileDashboardView({
         <div className="md-tag-top">
           <span className="md-tag-name">
             <Tag size={14} />
-            <span className="truncate">{taskGroupLabel(task.name)}</span>
+            <span className="truncate">{dashboardTaskGroupLabel(task.name)}</span>
           </span>
           <span className={`md-tag-done ${allDone ? 'is-done' : ''}`}>
             {task.doneSubtasks}/{task.totalSubtasks}
@@ -264,19 +232,21 @@ export function MobileDashboardView({
           <span className={allDone ? 'is-done' : ''} style={{ width: `${pct}%` }} />
         </div>
         <div className="md-tag-meta">
-          <div className="md-pill-row">
+          <div className="flex flex-wrap gap-1.5 items-center">
             {blocked > 0 && <span className="md-pill is-danger">{t('报错/反问 {0}', blocked)}</span>}
             {overdue > 0 && <span className="md-pill is-warn">{t('超期 {0}', overdue)}</span>}
             {review > 0 && (
-              <span className="md-pill is-amber">
+              <span className="md-pill is-warn">
                 {STATUS_META.answered.label} {review}
               </span>
             )}
             {blocked === 0 && overdue === 0 && review === 0 && (
-              <span className="md-muted">{allDone ? t('已全部完成') : t('无阻塞')}</span>
+              <span className="text-[11.5px]" style={{ color: 'var(--sub)' }}>
+                {allDone ? t('已全部完成') : t('无阻塞')}
+              </span>
             )}
           </div>
-          <span className="md-nums">
+          <span className="text-[11.5px] tabular-nums" style={{ color: 'var(--sub)' }}>
             {activeMs > 0 ? formatHours(activeMs) : '—'}
             {task.totalTokens > 0
               ? ` · ${formatTokens(task.totalTokens)} · ${formatCost(task.estimatedCostUsd)}`
@@ -301,7 +271,7 @@ export function MobileDashboardView({
             </strong>
             <span className="conversation-meta tabular-nums">
               {snapshot
-                ? `${periodLabel(snapshot.startAt, snapshot.endAt)} · ${snapshot.prevLabel}`
+                ? `${formatDashboardPeriodLabel(snapshot.startAt, snapshot.endAt)} · ${snapshot.prevLabel}`
                 : t('交付、流效率、Token 与花费')}
             </span>
           </div>
@@ -321,7 +291,6 @@ export function MobileDashboardView({
         className="mw mobile-dashboard flex-1 min-h-0 mobile-scroll-y pb-6"
         data-mobile-dashboard=""
       >
-        {/* Period & Filter Controls */}
         <div className="md-controls">
           <div className="views" data-mobile-dashboard-range="">
             {(
@@ -348,7 +317,7 @@ export function MobileDashboardView({
             ))}
           </div>
 
-          <div className="md-select-row">
+          <div className="flex items-center gap-2">
             <label className="md-select">
               <select
                 aria-label={t('筛选标签')}
@@ -362,7 +331,7 @@ export function MobileDashboardView({
                   )}
                 {candidates.map((task) => (
                   <option key={task.name} value={':' + task.name}>
-                    {taskGroupLabel(task.name)} ({task.totalSubtasks})
+                    {dashboardTaskGroupLabel(task.name)} ({task.totalSubtasks})
                   </option>
                 ))}
               </select>
@@ -375,9 +344,9 @@ export function MobileDashboardView({
                 value={toolFilter}
                 onChange={(e) => setToolFilter(e.target.value as ToolType | 'all')}
               >
-                {TOOL_OPTIONS.map((opt) => (
+                {DASHBOARD_TOOL_OPTIONS.map((opt) => (
                   <option key={opt.value} value={opt.value}>
-                    {opt.label()}
+                    {opt.label}
                   </option>
                 ))}
               </select>
@@ -397,7 +366,6 @@ export function MobileDashboardView({
           </div>
         </div>
 
-        {/* Error banner */}
         {error && (
           <div className="sectionwrap">
             <div role="alert" className="md-error">
@@ -414,7 +382,6 @@ export function MobileDashboardView({
           </div>
         )}
 
-        {/* Loading skeleton */}
         {!snapshot && loading ? (
           <div role="status" className="sectionwrap space-y-3 pt-2 animate-pulse">
             <div className="grid grid-cols-2 gap-2.5">
@@ -429,80 +396,24 @@ export function MobileDashboardView({
               {t('正在聚合多智能体与任务数据...')}
             </p>
           </div>
-        ) : snapshot ? (
+        ) : snapshot && kpiNotes ? (
           <>
-            {/* Core KPI Cards */}
             <section className="sectionwrap">
-              <div className="md-kpi-grid">
-                <MobileKpiCard
-                  title={t('任务交付')}
-                  card={snapshot.subtaskKpis[0]}
-                  note={t(
-                    '目标 ≥{0} · 进行中 {1} · 待开发 {2}',
-                    snapshot.summary.targets.subtaskDelivery,
-                    snapshot.summary.subInProg ?? countSubtasks('inProgSubtasks'),
-                    snapshot.summary.subTodo ?? countSubtasks('todoSubtasks')
-                  )}
-                />
-                <MobileKpiCard
-                  title={t('任务按时率')}
-                  card={snapshot.taskKpis[1]}
-                  note={t(
-                    '目标 ≥{0}% · 按期 {1} / {2}',
-                    snapshot.summary.targets.taskOnTimePct,
-                    snapshot.summary.subOnTimeDone ?? snapshot.summary.taskOnTimeDone,
-                    snapshot.summary.subDone
-                  )}
-                />
-                <MobileKpiCard
-                  title={t('任务平均耗时')}
-                  card={snapshot.subtaskKpis[1]}
-                  note={t(
-                    '目标 ≤{0}m · {1}h / {2} 项',
-                    snapshot.summary.targets.subtaskAvgMin,
-                    (snapshot.summary.subTotalDurMs / 3600000).toFixed(1),
-                    snapshot.summary.subActiveCount
-                  )}
-                />
-                <MobileKpiCard
-                  title={t('平均并行度')}
-                  card={snapshot.subtaskKpis[2]}
-                  note={t(
-                    '目标 {0}–{1}× · 峰值 {2}×',
-                    snapshot.summary.targets.subtaskConcurrencyMin,
-                    snapshot.summary.targets.subtaskConcurrencyMax,
-                    snapshot.summary.subConcurrencyPeak ?? snapshot.flow.peakAgentConcurrency
-                  )}
-                />
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                <MobileKpiCard title={t('任务交付')} card={snapshot.subtaskKpis[0]} note={kpiNotes.delivery} />
+                <MobileKpiCard title={t('任务按时率')} card={snapshot.taskKpis[1]} note={kpiNotes.ontime} />
+                <MobileKpiCard title={t('任务平均耗时')} card={snapshot.subtaskKpis[1]} note={kpiNotes.avgDuration} />
+                <MobileKpiCard title={t('平均并行度')} card={snapshot.subtaskKpis[2]} note={kpiNotes.concurrency} />
                 <MobileKpiCard
                   title={t('总 Token')}
                   card={snapshot.tokenKpis[0]}
                   estimated={snapshot.tokenBreakdown.hasEstimated}
-                  note={
-                    snapshot.tokenBreakdown.totalTokens
-                      ? t(
-                          '输入 {0} · 输出 {1} · 缓存 {2}',
-                          formatTokens(snapshot.tokenBreakdown.inputTokens),
-                          formatTokens(snapshot.tokenBreakdown.outputTokens),
-                          formatTokens(snapshot.tokenBreakdown.cachedTokens)
-                        )
-                      : t('无用量样本')
-                  }
+                  note={kpiNotes.totalTokens}
                 />
-                <MobileKpiCard
-                  title={t('预估花费')}
-                  card={snapshot.tokenKpis[1]}
-                  unit={snapshot.tokenKpis[1]?.unit}
-                  note={
-                    snapshot.tokenBreakdown.totalTokens || snapshot.summary.totalCostUsd
-                      ? t('缓存节省约 ${0}', snapshot.tokenBreakdown.cacheSavedUsd.toFixed(2))
-                      : t('无用量样本')
-                  }
-                />
+                <MobileKpiCard title={t('预估花费')} card={snapshot.tokenKpis[1]} note={kpiNotes.estCost} />
               </div>
             </section>
 
-            {/* Human-AI Flow Breakdown */}
             <section className="sectionwrap mt-3">
               <div className="md-card space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -528,71 +439,41 @@ export function MobileDashboardView({
                   )}
                 </div>
 
-                {(() => {
-                  const totalMs = snapshot.flow.aiMs + snapshot.flow.waitMs + snapshot.flow.askMs
-                  if (!totalMs) {
-                    return (
-                      <p className="text-xs py-2 text-center" style={{ color: 'var(--sub)' }}>
-                        {t('暂无协作时长记录')}
-                      </p>
-                    )
-                  }
-                  const slices = [
-                    {
-                      key: 'ai',
-                      label: t('AI 有效执行'),
-                      ms: snapshot.flow.aiMs,
-                      pct: Math.round((snapshot.flow.aiMs / totalMs) * 100),
-                      color: '#3370FF'
-                    },
-                    {
-                      key: 'wait',
-                      label: t('人工 Review 等待'),
-                      ms: snapshot.flow.waitMs,
-                      pct: Math.round((snapshot.flow.waitMs / totalMs) * 100),
-                      color: '#EAB308'
-                    },
-                    {
-                      key: 'ask',
-                      label: t('反问澄清阻塞'),
-                      ms: snapshot.flow.askMs,
-                      pct: Math.round((snapshot.flow.askMs / totalMs) * 100),
-                      color: '#E53935'
-                    }
-                  ]
-                  return (
-                    <>
-                      <div className="md-flow-bar">
-                        {slices.map((s) =>
-                          s.ms > 0 ? (
-                            <span
-                              key={s.key}
-                              style={{ flexGrow: s.ms, backgroundColor: s.color }}
-                              title={`${s.label}: ${formatHours(s.ms)} (${s.pct}%)`}
-                            />
-                          ) : null
-                        )}
-                      </div>
-                      <div className="md-flow-legend">
-                        {slices.map((s) => (
-                          <div key={s.key} className="md-flow-item">
-                            <span className="inline-flex items-center gap-1.5 min-w-0">
-                              <i style={{ backgroundColor: s.color }} />
-                              <span className="truncate">{s.label}</span>
-                            </span>
-                            <b className="tabular-nums">
-                              {formatHours(s.ms)} ({s.pct}%)
-                            </b>
-                          </div>
-                        ))}
-                      </div>
-                    </>
-                  )
-                })()}
+                {!flowView?.totalMs ? (
+                  <p className="text-xs py-2 text-center" style={{ color: 'var(--sub)' }}>
+                    {t('暂无协作时长记录')}
+                  </p>
+                ) : (
+                  <>
+                    <div className="md-flow-bar">
+                      {flowView.slices.map((s) =>
+                        s.ms > 0 ? (
+                          <span
+                            key={s.key}
+                            style={{ flexGrow: s.ms, backgroundColor: s.color }}
+                            title={`${s.label}: ${formatHours(s.ms)} (${s.pct}%)`}
+                          />
+                        ) : null
+                      )}
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {flowView.slices.map((s) => (
+                        <div key={s.key} className="md-flow-item">
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            <i style={{ backgroundColor: s.color }} />
+                            <span className="truncate">{s.label}</span>
+                          </span>
+                          <b className="tabular-nums">
+                            {formatHours(s.ms)} ({s.pct}%)
+                          </b>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             </section>
 
-            {/* Dimension Switcher */}
             <div className="divider mt-3" />
             <section className="sectionwrap pt-2">
               <div className="views" data-mobile-dashboard-dim="">
@@ -600,7 +481,7 @@ export function MobileDashboardView({
                   [
                     ['task', `${t('按标签')} (${snapshot.tasks.length})`],
                     ['subtask', `${t('任务')} (${snapshot.subtasks.length})`],
-                    ['ai', `${t('AI 交互')} (${activeAgentCount})`]
+                    ['ai', `${t('AI 交互')} (${activeAgents.length})`]
                   ] as const
                 ).map(([id, label]) => (
                   <button
@@ -615,7 +496,6 @@ export function MobileDashboardView({
                 ))}
               </div>
 
-              {/* Dimension 1: By Tag */}
               {dim === 'task' && (
                 <div className="space-y-2 mt-3" data-mobile-dashboard-tags="">
                   {snapshot.tasks.length === 0 ? (
@@ -626,7 +506,6 @@ export function MobileDashboardView({
                 </div>
               )}
 
-              {/* Dimension 2: Subtasks */}
               {dim === 'subtask' && (
                 <div className="space-y-2.5 mt-3" data-mobile-dashboard-subtasks="">
                   <div className="md-chip-strip">
@@ -644,7 +523,7 @@ export function MobileDashboardView({
                     >
                       {t('全部')} {snapshot.subtasks.length}
                     </button>
-                    {overdueCount > 0 && (
+                    {(overdueCount > 0 || statusFilter === 'overdue') && (
                       <button
                         type="button"
                         aria-pressed={statusFilter === 'overdue'}
@@ -654,17 +533,18 @@ export function MobileDashboardView({
                       </button>
                     )}
                     {distribution
-                      .filter((d) => d.count > 0)
+                      .filter((d) => d.count > 0 || statusFilter === d.status)
                       .map((d) => (
                         <button
                           key={d.status}
                           type="button"
+                          data-tone={taskStyles[d.status].tone}
                           aria-pressed={statusFilter === d.status}
                           onClick={() =>
                             setStatusFilter(statusFilter === d.status ? 'all' : d.status)
                           }
                         >
-                          <i style={{ backgroundColor: d.color }} />
+                          <i style={{ backgroundColor: 'var(--tone)' }} />
                           {d.label} {d.count}
                         </button>
                       ))}
@@ -680,23 +560,15 @@ export function MobileDashboardView({
                           display.primary,
                           display.visibleSessions
                         )
-                        const st = STATUS_META[display.primary.status]
-                        const riskText =
-                          s.overdueMs > 0
-                            ? s.status === 'completed'
-                              ? t('逾期交付 {0}', formatDurationCompact(s.overdueMs))
-                              : t('超期 {0}', formatDurationCompact(s.overdueMs))
-                            : s.turns >= 8
-                              ? t('高轮次 {0} 轮', s.turns)
-                              : s.waitMs + s.askMs > 0
-                                ? t('累计等待 {0}', formatDurationCompact(s.waitMs + s.askMs))
-                                : null
+                        const tone = taskStyles[display.primary.status].tone
+                        const riskText = formatDashboardSubtaskRisk(s)
                         return (
                           <button
                             key={s.taskKey}
                             type="button"
+                            data-mobile-dashboard-subtask=""
                             onClick={() => onSelectSubtask?.(display.jumpTarget)}
-                            className="md-card md-subtask-card"
+                            className="md-card"
                           >
                             <div className="flex items-start justify-between gap-2">
                               <div className="flex items-center gap-1.5 min-w-0">
@@ -706,21 +578,22 @@ export function MobileDashboardView({
                                 </span>
                               </div>
                               <span
+                                data-tone={tone}
                                 className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
-                                style={{ color: st.text }}
+                                style={{ color: 'var(--tone)' }}
                               >
                                 <span
                                   aria-hidden="true"
                                   className="size-1.5 rounded-full"
-                                  style={{ backgroundColor: st.text }}
+                                  style={{ backgroundColor: 'var(--tone)' }}
                                 />
-                                {subtaskStatusLabel(display.primary)}
+                                {dashboardSubtaskStatusLabel(display.primary)}
                               </span>
                             </div>
                             <div className="text-[12px] truncate" style={{ color: 'var(--sub)' }}>
                               {display.isMultiSession
-                                ? `${taskGroupLabel(s.taskGroupName)} · ${t('共 {0} 条会话', display.visibleSessions.length)}`
-                                : `${taskGroupLabel(s.taskGroupName)} · ${primaryLabel}`}
+                                ? `${dashboardTaskGroupLabel(s.taskGroupName)} · ${t('共 {0} 条会话', display.visibleSessions.length)}`
+                                : `${dashboardTaskGroupLabel(s.taskGroupName)} · ${primaryLabel}`}
                             </div>
                             <div className="flex items-center justify-between gap-2 text-[11.5px] tabular-nums">
                               <span style={{ color: 'var(--sub)' }}>
@@ -750,7 +623,6 @@ export function MobileDashboardView({
                 </div>
               )}
 
-              {/* Dimension 3: AI Agents & Quality */}
               {dim === 'ai' && (
                 <div className="space-y-2.5 mt-3" data-mobile-dashboard-ai="">
                   <div className="grid grid-cols-2 gap-2">
@@ -781,65 +653,63 @@ export function MobileDashboardView({
                     </div>
                   </div>
 
-                  {sortedAgents.filter((a) => a.sessions > 0).length === 0 ? (
+                  {activeAgents.length === 0 ? (
                     <p className="empty">{t('当前范围暂无活跃智能体')}</p>
                   ) : (
-                    sortedAgents
-                      .filter((a) => a.sessions > 0)
-                      .map((agent) => (
-                        <div key={agent.tool} className="md-card space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <strong className="text-[14px]" style={{ color: 'var(--ink)' }}>
-                              {agent.label}
-                            </strong>
-                            <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--teal)' }}>
-                              {t('完成率')} {agent.completedRate}%
-                            </span>
-                          </div>
-                          <div className="grid grid-cols-3 gap-1.5 text-[11.5px] tabular-nums">
-                            <div>
-                              <span className="block text-[10.5px]" style={{ color: 'var(--sub)' }}>
-                                {t('会话数')}
-                              </span>
-                              <b>{agent.sessions}</b>
-                            </div>
-                            <div>
-                              <span className="block text-[10.5px]" style={{ color: 'var(--sub)' }}>
-                                {t('中位单轮')}
-                              </span>
-                              <b>{formatDurationCompact(agent.p50TurnMs)}</b>
-                            </div>
-                            <div>
-                              <span className="block text-[10.5px]" style={{ color: 'var(--sub)' }}>
-                                {t('反问 / 报错')}
-                              </span>
-                              <b>
-                                {agent.askRate}% / {agent.errorRate}%
-                              </b>
-                            </div>
-                          </div>
-                          <div
-                            className="flex items-center justify-between gap-2 pt-1 text-[11.5px] tabular-nums"
-                            style={{ borderTop: '1px solid var(--line)', color: 'var(--sub)' }}
-                          >
-                            <span>
-                              {agent.totalTokens > 0
-                                ? `${formatTokens(agent.totalTokens)}${agent.tokenEstimated ? ` ${t('估')}` : ''}`
-                                : '—'}
-                            </span>
-                            <span style={{ color: 'var(--ink)' }}>
-                              {agent.totalTokens > 0
-                                ? `${formatCost(agent.estimatedCostUsd)} ${t('({0}/次)', formatTokens(agent.avgTokensPerSession))}`
-                                : '—'}
-                            </span>
-                          </div>
-                          {agent.profile && (
-                            <p className="text-[11px]" style={{ color: 'var(--sub)' }}>
-                              {agent.profile}
-                            </p>
-                          )}
+                    activeAgents.map((agent) => (
+                      <div key={agent.tool} className="md-card space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <strong className="text-[14px]" style={{ color: 'var(--ink)' }}>
+                            {agent.label}
+                          </strong>
+                          <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--teal)' }}>
+                            {t('完成率')} {agent.completedRate}%
+                          </span>
                         </div>
-                      ))
+                        <div className="grid grid-cols-3 gap-1.5 text-[11.5px] tabular-nums">
+                          <div>
+                            <span className="block text-[10.5px]" style={{ color: 'var(--sub)' }}>
+                              {t('会话数')}
+                            </span>
+                            <b>{agent.sessions}</b>
+                          </div>
+                          <div>
+                            <span className="block text-[10.5px]" style={{ color: 'var(--sub)' }}>
+                              {t('中位单轮')}
+                            </span>
+                            <b>{formatDurationCompact(agent.p50TurnMs)}</b>
+                          </div>
+                          <div>
+                            <span className="block text-[10.5px]" style={{ color: 'var(--sub)' }}>
+                              {t('反问 / 报错')}
+                            </span>
+                            <b>
+                              {agent.askRate}% / {agent.errorRate}%
+                            </b>
+                          </div>
+                        </div>
+                        <div
+                          className="flex items-center justify-between gap-2 pt-1 text-[11.5px] tabular-nums"
+                          style={{ borderTop: '1px solid var(--line)', color: 'var(--sub)' }}
+                        >
+                          <span>
+                            {agent.totalTokens > 0
+                              ? `${formatTokens(agent.totalTokens)}${agent.tokenEstimated ? ` ${t('估')}` : ''}`
+                              : '—'}
+                          </span>
+                          <span style={{ color: 'var(--ink)' }}>
+                            {agent.totalTokens > 0
+                              ? `${formatCost(agent.estimatedCostUsd)} ${t('({0}/次)', formatTokens(agent.avgTokensPerSession))}`
+                              : '—'}
+                          </span>
+                        </div>
+                        {agent.profile && (
+                          <p className="text-[11px]" style={{ color: 'var(--sub)' }}>
+                            {agent.profile}
+                          </p>
+                        )}
+                      </div>
+                    ))
                   )}
                 </div>
               )}

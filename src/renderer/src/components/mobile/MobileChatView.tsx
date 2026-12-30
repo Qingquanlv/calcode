@@ -254,6 +254,67 @@ export function MobileChatView({
     setTitleExpanded(false)
   }, [selectedSessionRowId])
 
+  const tagGroups = useMemo(() => {
+    if (!tags.length || !onSelectTagId) return null
+    const q = searchQuery.trim().toLowerCase()
+    const rollupOrder: Record<string, number> = {
+      error: 0,
+      waiting_reply: 1,
+      plan_pending: 2,
+      waiting_review: 3,
+      ready_to_close: 4
+    }
+    const entries = tags
+      .filter(
+        (tag) =>
+          !q ||
+          tag.name.toLowerCase().includes(q) ||
+          (tag.goal ?? '').toLowerCase().includes(q)
+      )
+      .map((tag) => {
+        const tagRows = rows.filter((r) => r.tagId === tag.id)
+        const rollup = deriveTagRollupStatus(
+          tag,
+          tagRows.map((r) => ({
+            status: r.status === 'answering' ? 'running' : r.status === 'error' ? 'failed' : r.status,
+            runState:
+              r.completion || r.status === 'completed'
+                ? 'completed'
+                : r.status === 'answering'
+                  ? 'running'
+                  : r.status === 'questioning'
+                    ? 'waiting_human'
+                    : r.status === 'error'
+                      ? 'failed'
+                      : undefined,
+            closedAt: r.completion ? 1 : null
+          })),
+          []
+        )
+        const statusText =
+          rollup === 'closed'
+            ? t('已收口')
+            : rollup === 'plan_pending'
+              ? t('草案待确认')
+              : rollup === 'waiting_reply'
+                ? t('待答复')
+                : rollup === 'error'
+                  ? t('已报错')
+                  : rollup === 'waiting_review'
+                    ? t('待验收')
+                    : rollup === 'ready_to_close'
+                      ? t('待整单收口')
+                      : t('{0} 项', tagRows.length)
+        return { tag, tagRows, rollup, statusText }
+      })
+    if (!entries.length) return null
+    const active = entries
+      .filter((e) => e.rollup !== 'closed')
+      .sort((a, b) => (rollupOrder[a.rollup] ?? 5) - (rollupOrder[b.rollup] ?? 5))
+    const closed = entries.filter((e) => e.rollup === 'closed')
+    return { q, total: entries.length, active, closed }
+  }, [tags, rows, searchQuery, onSelectTagId])
+
   const selectedRow = useMemo(
     () => (selectedSessionRowId ? (rows.find((r) => r.rowId === selectedSessionRowId) ?? null) : null),
     [rows, selectedSessionRowId]
@@ -573,7 +634,7 @@ export function MobileChatView({
       <>
         {renderHeader(
           <div className="conversation-heading">
-            <button className="square" onClick={() => onMainChat(false)} aria-label={t('返回会话列表')}>
+            <button className="square" onClick={() => onMainChat(false)} aria-label={t('返回')}>
               <ArrowLeft size={20} />
             </button>
             <div className="conversation-title">
@@ -621,16 +682,20 @@ export function MobileChatView({
           <TaskChatPanel
             visible
             threadTitle={t('全局主会话')}
-            hasPendingDecision={triageItems.length > 0 && !triageDockCollapsed}
+            hasPendingDecision={!isReadOnly && triageItems.length > 0 && !triageDockCollapsed}
             activeSection="tasks"
             rows={rows}
-            triageItems={triageItems}
-            triageDock={{
-              collapsed: triageDockCollapsed,
-              onCollapsedChange: setTriageDockCollapsed,
-              onOpenTagChat: onSelectTagId
-            }}
-            onOpenNativeByRowId={(rowId) => onSelectRowById(rowId)}
+            triageItems={isReadOnly ? undefined : triageItems}
+            triageDock={
+              isReadOnly
+                ? undefined
+                : {
+                    collapsed: triageDockCollapsed,
+                    onCollapsedChange: setTriageDockCollapsed,
+                    onOpenTagChat: onSelectTagId
+                  }
+            }
+            onOpenNativeByRowId={isReadOnly ? undefined : (rowId) => onSelectRowById(rowId)}
             attachedRows={attachedRows}
             attachedEvents={attachedEvents}
             draftInjection={draftInjection}
@@ -706,68 +771,12 @@ export function MobileChatView({
               <ChevronRight size={15} />
             </button>
           )}
-          {tags.length > 0 && onSelectTagId && (() => {
-            const q = searchQuery.trim().toLowerCase()
-            const rollupOrder: Record<string, number> = {
-              error: 0,
-              waiting_reply: 1,
-              plan_pending: 2,
-              waiting_review: 3,
-              ready_to_close: 4
-            }
-            const tagEntries = tags
-              .filter(
-                (tag) =>
-                  !q ||
-                  tag.name.toLowerCase().includes(q) ||
-                  (tag.goal ?? '').toLowerCase().includes(q)
-              )
-              .map((tag) => {
-                const tagRows = rows.filter((r) => r.tagId === tag.id)
-                const rollup = deriveTagRollupStatus(
-                  tag,
-                  tagRows.map((r) => ({
-                    status: r.status === 'answering' ? 'running' : r.status === 'error' ? 'failed' : r.status,
-                    runState:
-                      r.completion || r.status === 'completed'
-                        ? 'completed'
-                        : r.status === 'answering'
-                          ? 'running'
-                          : r.status === 'questioning'
-                            ? 'waiting_human'
-                            : r.status === 'error'
-                              ? 'failed'
-                              : undefined,
-                    closedAt: r.completion ? 1 : null
-                  })),
-                  []
-                )
-                const statusText =
-                  rollup === 'closed'
-                    ? t('已收口')
-                    : rollup === 'plan_pending'
-                      ? t('草案待确认')
-                      : rollup === 'waiting_reply'
-                        ? t('待答复')
-                        : rollup === 'error'
-                          ? t('已报错')
-                          : rollup === 'waiting_review'
-                            ? t('待验收')
-                            : rollup === 'ready_to_close'
-                              ? t('待整单收口')
-                              : t('{0} 项', tagRows.length)
-                return { tag, tagRows, rollup, statusText }
-              })
-            if (tagEntries.length === 0) return null
-            const activeTags = tagEntries
-              .filter((e) => e.rollup !== 'closed')
-              .sort((a, b) => (rollupOrder[a.rollup] ?? 5) - (rollupOrder[b.rollup] ?? 5))
-            const closedTags = tagEntries.filter((e) => e.rollup === 'closed')
+          {tagGroups && onSelectTagId && (() => {
+            const { q, total, active: activeTags, closed: closedTags } = tagGroups
             const activeExpanded = showAllActiveTags || Boolean(q)
             const visibleActiveTags = activeExpanded ? activeTags : activeTags.slice(0, 5)
             const hiddenActiveCount = Math.max(0, activeTags.length - visibleActiveTags.length)
-            const closedExpanded = showClosedTags || Boolean(q)
-            const renderTagButton = ({ tag, tagRows, rollup, statusText }: (typeof tagEntries)[number]) => (
+            const renderTagButton = ({ tag, tagRows, rollup, statusText }: (typeof activeTags)[number]) => (
               <button
                 key={tag.id}
                 type="button"
@@ -793,7 +802,7 @@ export function MobileChatView({
                 <div className="heading">
                   <h2>
                     {t('标签主会话')}
-                    <small>{activeTags.length || tagEntries.length}</small>
+                    <small>{activeTags.length || total}</small>
                   </h2>
                 </div>
                 {visibleActiveTags.map(renderTagButton)}
@@ -813,17 +822,21 @@ export function MobileChatView({
                 )}
                 {closedTags.length > 0 && (
                   <div className="closed-tags-group">
-                    <button
-                      type="button"
-                      data-mobile-closed-tags-toggle=""
-                      aria-expanded={closedExpanded}
-                      className="closed-tags-toggle"
-                      onClick={() => setShowClosedTags((prev) => !prev)}
-                    >
-                      <span>{t('已收口标签 ({0})', closedTags.length)}</span>
-                      {closedExpanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
-                    </button>
-                    {closedExpanded && closedTags.map(renderTagButton)}
+                    {q ? (
+                      <div className="sub px-1 pt-1">{t('已收口标签 ({0})', closedTags.length)}</div>
+                    ) : (
+                      <button
+                        type="button"
+                        data-mobile-closed-tags-toggle=""
+                        aria-expanded={showClosedTags}
+                        className="closed-tags-toggle"
+                        onClick={() => setShowClosedTags((prev) => !prev)}
+                      >
+                        <span>{t('已收口标签 ({0})', closedTags.length)}</span>
+                        {showClosedTags ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+                      </button>
+                    )}
+                    {(showClosedTags || Boolean(q)) && closedTags.map(renderTagButton)}
                   </div>
                 )}
               </div>

@@ -53,6 +53,7 @@ interface MobileTaskListViewProps {
   onFilters: (next: TaskFilters) => void
   focusId?: string | null
   openUnscheduledKey?: number
+  onConsumeUnscheduled?: () => void
   isReadOnly?: boolean
   onQuickCreate?: () => void
   onSchedule?: (row: GanttRow) => void
@@ -102,13 +103,16 @@ export function MobileTaskListView({
   renderAdvanced,
   focusId,
   openUnscheduledKey,
+  onConsumeUnscheduled,
   isReadOnly = false,
   onQuickCreate
 }: MobileTaskListViewProps) {
   const [sheet, setSheet] = useState<'project' | 'filter' | 'unscheduled' | null>(null)
   useEffect(() => {
-    if (openUnscheduledKey) setSheet('unscheduled')
-  }, [openUnscheduledKey])
+    if (!openUnscheduledKey) return
+    setSheet('unscheduled')
+    onConsumeUnscheduled?.()
+  }, [openUnscheduledKey, onConsumeUnscheduled])
   const [search, setSearch] = useState(false)
   const [advanced, setAdvanced] = useState(false)
   const [ganttGroupBy, setGanttGroupBy] = useState<'tag' | 'project'>('tag')
@@ -167,26 +171,19 @@ export function MobileTaskListView({
   const focus = (row: GanttRow) => (row.rowId === focusId ? ' focusrow' : '')
   const listItem = (row: GanttRow) => {
     const { tone, icon: Icon, label } = taskStyles[row.status]
-    const block = row.plannedBlocks?.find((b) => overlaps(b, firstDay, end)) ?? row.plannedBlocks?.[0]
-    const when = block
-      ? [
-          localDay(block.startAt) === today ? t('今天') : dayLabel(block.startAt),
-          allDay.has(block.eventId) ? t('全天') : clock(block.startAt)
-        ].join(' ')
-      : t('未排期')
     return (
       <div key={row.rowId} className={'task' + focus(row)} data-tone={tone}>
-        <button className="row" onClick={() => open(row, block)}>
+        <button className="row" onClick={() => open(row)}>
           <Icon size={18} />
           <span className="lines">
             <b>{row.taskTitle}</b>
             <small>
               <em>{label()}</em>
-              {[toolLabel(row), when].filter(Boolean).join(' · ')}
+              {[toolLabel(row), t('未排期')].filter(Boolean).join(' · ')}
             </small>
           </span>
         </button>
-        {!block && onSchedule && (
+        {onSchedule ? (
           <button
             type="button"
             className="schedule-btn"
@@ -198,8 +195,9 @@ export function MobileTaskListView({
           >
             {t('排期')}
           </button>
+        ) : (
+          session(row)
         )}
-        {(block || !onSchedule) && session(row)}
       </div>
     )
   }
@@ -491,61 +489,57 @@ export function MobileTaskListView({
             </>
           ) : (
             <div className="sectionwrap" style={{ '--col': days.indexOf(firstDay) } as CSSProperties}>
-              {view === 'gantt' && (
-                <>
-                  <div className="gtoolbar">
-                    <div className="mobile-segments" role="group">
-                      {(
-                        [
-                          ['tag', t('按标签')],
-                          ['project', t('按项目')]
-                        ] as const
-                      ).map(([id, label]) => (
-                        <button
-                          type="button"
-                          key={id}
-                          data-mobile-gantt-group={id}
-                          aria-pressed={ganttGroupBy === id}
-                          onClick={() => setGanttGroupBy(id)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="tableline">
-                    <strong className="sub">{t('任务名称')}</strong>
-                    <div className="axis">
-                      {days.map((d) => (
-                        <button
-                          className="daypick"
-                          key={d}
-                          aria-pressed={d === firstDay}
-                          onClick={() => {
-                            onDay(d)
-                            switchView('calendar')
-                          }}
-                        >
-                          <span>
-                            {new Date(d).toLocaleDateString(getLocale(), { weekday: 'narrow' })}
-                            <b>{new Date(d).getDate()}</b>
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="glegend">
-                    {statuses
-                      .filter((status) => scheduled.some((r) => r.status === status))
-                      .map((status) => (
-                        <span data-tone={taskStyles[status].tone} key={status}>
-                          <i />
-                          {taskStyles[status].label()}
-                        </span>
-                      ))}
-                  </div>
-                </>
-              )}
+              <div className="gtoolbar">
+                <div className="mobile-segments" role="group">
+                  {(
+                    [
+                      ['tag', t('按标签')],
+                      ['project', t('按项目')]
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      type="button"
+                      key={id}
+                      data-mobile-gantt-group={id}
+                      aria-pressed={ganttGroupBy === id}
+                      onClick={() => setGanttGroupBy(id)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="tableline">
+                <strong className="sub">{t('任务名称')}</strong>
+                <div className="axis">
+                  {days.map((d) => (
+                    <button
+                      className="daypick"
+                      key={d}
+                      aria-pressed={d === firstDay}
+                      onClick={() => {
+                        onDay(d)
+                        switchView('calendar')
+                      }}
+                    >
+                      <span>
+                        {new Date(d).toLocaleDateString(getLocale(), { weekday: 'narrow' })}
+                        <b>{new Date(d).getDate()}</b>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="glegend">
+                {statuses
+                  .filter((status) => scheduled.some((r) => r.status === status))
+                  .map((status) => (
+                    <span data-tone={taskStyles[status].tone} key={status}>
+                      <i />
+                      {taskStyles[status].label()}
+                    </span>
+                  ))}
+              </div>
               {groups.map(group)}
               {!groups.length && empty}
             </div>

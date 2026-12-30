@@ -652,7 +652,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(editable).not.toContain('发送追加指令')
     expect(render(false, '', 'manual-session')).toContain('发送追加指令')
     const backlog = renderToStaticMarkup(createElement(MobileTaskDetailSheet, {
-      target: { row: { ...row, plannedBlocks: [] } }, isReadOnly: false, view: 'list'
+      target: { row: { ...row, plannedBlocks: [] } }, isReadOnly: false, view: 'calendar'
     }))
     expect(backlog).not.toContain('task-followup')
   })

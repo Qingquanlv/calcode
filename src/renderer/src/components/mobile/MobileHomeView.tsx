@@ -118,13 +118,15 @@ export function buildHomeOverview(
         : undefined) ??
       (item.eventId ? rowByEvent.get(item.eventId) : undefined) ??
       null
-    if (row && seenRowIds.has(row.rowId)) continue
     seenItemIds.add(item.itemId)
     if (row) seenRowIds.add(row.rowId)
     const bucket: HomeActionCard['bucket'] =
       item.category === 'questioning'
         ? 'questioning'
-        : item.category === 'error' || item.category === 'interrupted' || item.category === 'missed'
+        : item.category === 'error' ||
+            item.category === 'waiting_human' ||
+            item.category === 'interrupted' ||
+            item.category === 'missed'
           ? 'error'
           : 'review'
     const eventId = item.eventId ?? row?.plannedBlocks[0]?.eventId ?? null

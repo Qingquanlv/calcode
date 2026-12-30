@@ -87,7 +87,7 @@ export function MobileGanttView({
   nowMs,
   day = nowMs,
   onDayChange,
-  initialGroupBy = 'project',
+  initialGroupBy = 'tag',
   isReadOnly = false,
   onSelectRow,
   onRescheduleRow
@@ -95,6 +95,9 @@ export function MobileGanttView({
   const rows = useMemo(() => allRows.filter(row => row.plannedBlocks.length > 0), [allRows])
   const [scale, setScale] = useState<MobileGanttScale>('week')
   const [groupBy, setGroupBy] = useState<MobileGanttGroupBy>(initialGroupBy)
+  useEffect(() => {
+    setGroupBy(initialGroupBy)
+  }, [initialGroupBy])
   const [scope, setScope] = useState<MobileGanttScope>('window')
   const [zoomFactor, setZoomFactor] = useState(1)
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
@@ -343,16 +346,20 @@ export function MobileGanttView({
     type Entry = (typeof entries)[number]
     const compare = (a: Entry, b: Entry) =>
       Number(b.overlaps) - Number(a.overlaps) || a.urgency - b.urgency || b.latest - a.latest
+    const tagNameById = new Map(tags.map((item) => [item.id, item.name]))
     const map = new Map<string, Entry[]>()
     for (const entry of visible) {
       const { row } = entry
+      const resolvedTagName = row.tagName?.trim() || (row.tagId ? tagNameById.get(row.tagId)?.trim() : '')
       const key =
         groupBy === 'all'
           ? t('全部任务')
           : groupBy === 'tag'
-            ? row.tagName
-              ? `#${row.tagName}`
-              : t('独立任务')
+            ? resolvedTagName
+              ? `#${resolvedTagName}`
+              : row.tagId
+                ? `#${t('未命名标签')}`
+                : t('独立任务')
             : projectLabel(row)
       const list = map.get(key) ?? []
       list.push(entry)
@@ -361,7 +368,7 @@ export function MobileGanttView({
     const groups = Array.from(map, ([name, items]) => ({ name, items: items.sort(compare) }))
     groups.sort((a, b) => compare(a.items[0], b.items[0]))
     return { groups, visibleCount: visible.length, inWindowCount: inWindow.length }
-  }, [rows, scope, groupBy, timelineSpec.startMs, timelineSpec.endMs])
+  }, [rows, tags, scope, groupBy, timelineSpec.startMs, timelineSpec.endMs])
 
   return (
     <div className="flex-1 flex flex-col min-h-0 overflow-hidden" data-mobile-gantt="">
@@ -462,7 +469,7 @@ export function MobileGanttView({
           className="flex-1 flex items-center justify-center p-6 text-center text-sm"
           style={{ color: 'var(--m-text-secondary)' }}
         >
-          {t('当前时间范围内暂无甘特图任务，点击底部“+”可快速创建。')}
+          {t('当前时间范围内暂无甘特图任务，点击右上角“+”可快速创建。')}
         </div>
       ) : (
         <div
