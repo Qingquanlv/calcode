@@ -81,6 +81,10 @@ export interface SessionDetailDrawerProps {
   onUnbind: (row: GanttRow) => Promise<void>
   onOpenSettings: () => void
   onSummaryUpdated: (row: GanttRow, summary: CachedSummary) => void
+  onOpenCalendarDate?: (startAt: number, eventId: string) => void
+  onBoardChanged?: () => void
+  onCalendarMutated?: () => void
+  onRefreshTriage?: () => void
   onToast?: (message: string, type?: 'info' | 'success' | 'error') => void
 }
 
@@ -456,6 +460,10 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
   onUnbind,
   onOpenSettings,
   onSummaryUpdated,
+  onOpenCalendarDate,
+  onBoardChanged,
+  onCalendarMutated,
+  onRefreshTriage,
   onToast
 }: SessionDetailDrawerProps) {
   useSyncExternalStore(subscribeLanguage, getLanguagePreference, getLanguagePreference)
@@ -1562,6 +1570,10 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
                     row.automationSessionMatched !== false &&
                     (effectiveStatus === 'answering' || canStopSession)
                   }
+                  onBoardChanged={onBoardChanged}
+                  onCalendarMutated={onCalendarMutated}
+                  onRefreshTriage={onRefreshTriage}
+                  onToast={onToast}
                 />
               )}
 
@@ -1573,15 +1585,33 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
                   {row.plannedBlocks.map((block) => {
                     const end = formatDateTimeShort(block.endAt)
                     const sameDay = isSameDay(new Date(block.startAt), new Date(block.endAt))
-                    return (
-                      <div key={block.eventId} className="flex items-start gap-1.5 text-xs text-[#646A73]">
+                    const content = (
+                      <>
                         <Calendar className="w-3.5 h-3.5 mt-px shrink-0" />
                         <span className="truncate max-w-[40%] shrink-0" title={block.calendarName}>{block.calendarName}</span>
                         <span className="flex flex-wrap gap-x-1 tabular-nums whitespace-nowrap">
                           <span>{formatDateTimeShort(block.startAt)} –</span>
                           <span>{sameDay ? end.slice(-5) : end}</span>
                         </span>
-                      </div>
+                      </>
+                    )
+                    if (!onOpenCalendarDate) {
+                      return (
+                        <div key={block.eventId} className="flex items-start gap-1.5 text-xs text-[#646A73]">
+                          {content}
+                        </div>
+                      )
+                    }
+                    return (
+                      <button
+                        key={block.eventId}
+                        type="button"
+                        onClick={() => onOpenCalendarDate(block.startAt, block.eventId)}
+                        title={t('在日历中查看')}
+                        className="flex items-start gap-1.5 text-left text-xs text-[#646A73] hover:text-[#245BDB] transition-colors cursor-pointer"
+                      >
+                        {content}
+                      </button>
                     )
                   })}
                 </section>

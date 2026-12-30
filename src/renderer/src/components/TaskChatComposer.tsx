@@ -131,6 +131,10 @@ export interface TaskChatComposerProps {
   onRemoveAttachedRow?: (rowId: string) => void
   onRemoveAttachedEvent?: (eventId: string) => void
   onClearChatAttachments?: () => void
+  focusedAttachmentRowId?: string | null
+  focusedAttachmentEventId?: string | null
+  onFocusAttachedRow?: (row: GanttRow) => void
+  onFocusAttachedEvent?: (ev: AttachedCalendarEventRef) => void
   getPreviousUserMessage: () => string | null
   onError: (message: string | null) => void
 }
@@ -173,6 +177,10 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   onRemoveAttachedRow,
   onRemoveAttachedEvent,
   onClearChatAttachments,
+  focusedAttachmentRowId,
+  focusedAttachmentEventId,
+  onFocusAttachedRow,
+  onFocusAttachedEvent,
   getPreviousUserMessage,
   onError
 }: TaskChatComposerProps) {
@@ -457,6 +465,18 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     )
   }, [rows, taskQuery, pickerOpen])
 
+  const focusedRowEventIds = useMemo(() => {
+    const ids = new Set<string>()
+    if (focusedAttachmentEventId) ids.add(focusedAttachmentEventId)
+    if (focusedAttachmentRowId) {
+      const matched = rows.find((r) => r.rowId === focusedAttachmentRowId)
+      if (matched) {
+        for (const block of matched.plannedBlocks) ids.add(block.eventId)
+      }
+    }
+    return ids
+  }, [focusedAttachmentEventId, focusedAttachmentRowId, rows])
+
   const attachedRowIdSet = useMemo(() => new Set(attachedRows.map((r) => r.rowId)), [attachedRows])
   const totalAttached = attachedRows.length + attachedEvents.length
 
@@ -633,47 +653,110 @@ export const TaskChatComposer = memo(function TaskChatComposer({
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 w-full max-h-20 overflow-y-auto overscroll-contain empty:hidden">
-          {attachedRows.map((row) => (
-            <span
-              key={`attached-${row.rowId}`}
-              title={row.taskTitle}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11.5px] bg-white border border-[#C9DCFF] text-[#1F2329] max-w-[170px]"
-            >
-              <AtSign className="w-3 h-3 text-[#245BDB] shrink-0" />
-              <span className="truncate">{row.taskTitle}</span>
-              {rowHint(row)}
-              <button
-                type="button"
-                onClick={() => onRemoveAttachedRow?.(row.rowId)}
-                aria-label={t('移除 {0}', row.taskTitle)}
-                className="text-[#8F959E] hover:text-[#1F2329] cursor-pointer shrink-0"
+          {attachedRows.map((row) => {
+            const isFocused =
+              row.rowId === focusedAttachmentRowId ||
+              row.plannedBlocks.some((b) => focusedRowEventIds.has(b.eventId))
+            return (
+              <span
+                key={`attached-${row.rowId}`}
+                data-attached-row-chip={row.rowId}
+                data-attachment-focused={isFocused || undefined}
+                title={
+                  onFocusAttachedRow
+                    ? `${row.taskTitle} · ${t('点击定位到左侧视图与待决策')}`
+                    : row.taskTitle
+                }
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11.5px] max-w-[170px] transition-colors border ${
+                  isFocused
+                    ? 'bg-[#EBF2FF] border-[#245BDB] text-[#1F2329] font-medium ring-1 ring-[#245BDB]/20'
+                    : 'bg-white border-[#C9DCFF] text-[#1F2329]'
+                }`}
               >
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
-
-          {attachedEvents.map((ev) => (
-            <span
-              key={`attached-ev-${ev.eventId}`}
-              title={`${ev.projectName ? `[${ev.projectName}] ` : ''}${ev.title} · ${ev.allDay ? t('全天') : `${formatDateTimeShort(ev.startAt)}–${formatDateTimeShort(ev.endAt)}`}`}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11.5px] bg-[#F2FBF6] border border-[#BBE8CE] text-[#1F2329] max-w-[190px]"
-            >
-              <Calendar className="w-3 h-3 text-[#15803D] shrink-0" />
-              <span className="truncate">{ev.title}</span>
-              <span className="text-[10.5px] text-[#646A73] tabular-nums shrink-0">
-                {ev.allDay ? t('全天') : formatDateTimeShort(ev.startAt)}
+                {onFocusAttachedRow ? (
+                  <button
+                    type="button"
+                    aria-pressed={isFocused}
+                    onClick={() => onFocusAttachedRow(row)}
+                    className="inline-flex items-center gap-1 min-w-0 flex-1 text-left cursor-pointer hover:text-[#245BDB]"
+                  >
+                    <AtSign className="w-3 h-3 text-[#245BDB] shrink-0" />
+                    <span className="truncate">{row.taskTitle}</span>
+                    {rowHint(row)}
+                  </button>
+                ) : (
+                  <>
+                    <AtSign className="w-3 h-3 text-[#245BDB] shrink-0" />
+                    <span className="truncate">{row.taskTitle}</span>
+                    {rowHint(row)}
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onRemoveAttachedRow?.(row.rowId)}
+                  aria-label={t('移除 {0}', row.taskTitle)}
+                  className="text-[#8F959E] hover:text-[#1F2329] cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
               </span>
-              <button
-                type="button"
-                onClick={() => onRemoveAttachedEvent?.(ev.eventId)}
-                aria-label={t('移除 {0}', ev.title)}
-                className="text-[#8F959E] hover:text-[#1F2329] cursor-pointer shrink-0"
+            )
+          })}
+
+          {attachedEvents.map((ev) => {
+            const isFocused = focusedRowEventIds.has(ev.eventId)
+            const baseTitle = `${ev.projectName ? `[${ev.projectName}] ` : ''}${ev.title} · ${ev.allDay ? t('全天') : `${formatDateTimeShort(ev.startAt)}–${formatDateTimeShort(ev.endAt)}`}`
+            return (
+              <span
+                key={`attached-ev-${ev.eventId}`}
+                data-attached-event-chip={ev.eventId}
+                data-attachment-focused={isFocused || undefined}
+                title={
+                  onFocusAttachedEvent
+                    ? `${baseTitle} · ${t('点击定位到左侧视图与待决策')}`
+                    : baseTitle
+                }
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[11.5px] max-w-[190px] transition-colors border ${
+                  isFocused
+                    ? 'bg-[#EBF2FF] border-[#245BDB] text-[#1F2329] font-medium ring-1 ring-[#245BDB]/20'
+                    : 'bg-[#F2FBF6] border-[#BBE8CE] text-[#1F2329]'
+                }`}
               >
-                <X className="w-3 h-3" />
-              </button>
-            </span>
-          ))}
+                {onFocusAttachedEvent ? (
+                  <button
+                    type="button"
+                    aria-pressed={isFocused}
+                    onClick={() => onFocusAttachedEvent(ev)}
+                    className="inline-flex items-center gap-1 min-w-0 flex-1 text-left cursor-pointer hover:text-[#245BDB]"
+                  >
+                    <Calendar
+                      className={`w-3 h-3 shrink-0 ${isFocused ? 'text-[#245BDB]' : 'text-[#15803D]'}`}
+                    />
+                    <span className="truncate">{ev.title}</span>
+                    <span className="text-[10.5px] text-[#646A73] tabular-nums shrink-0">
+                      {ev.allDay ? t('全天') : formatDateTimeShort(ev.startAt)}
+                    </span>
+                  </button>
+                ) : (
+                  <>
+                    <Calendar className="w-3 h-3 text-[#15803D] shrink-0" />
+                    <span className="truncate">{ev.title}</span>
+                    <span className="text-[10.5px] text-[#646A73] tabular-nums shrink-0">
+                      {ev.allDay ? t('全天') : formatDateTimeShort(ev.startAt)}
+                    </span>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onRemoveAttachedEvent?.(ev.eventId)}
+                  aria-label={t('移除 {0}', ev.title)}
+                  className="text-[#8F959E] hover:text-[#1F2329] cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </span>
+            )
+          })}
 
           {totalAttached >= 2 && onClearChatAttachments && (
             <button
@@ -763,7 +846,8 @@ export const TaskChatComposer = memo(function TaskChatComposer({
       </div>
   ), [pickerOpen, totalAttached, stagedImages.length, onPickImages, memoryStatus, tagChat, onOpenMemoryModal,
     attachedRows, attachedEvents, rowHint, onRemoveAttachedRow, onRemoveAttachedEvent,
-    onClearChatAttachments, taskQuery, maxAttachments, attachableRows, attachedRowIdSet,
+    onClearChatAttachments, focusedAttachmentRowId, focusedRowEventIds, onFocusAttachedRow,
+    onFocusAttachedEvent, taskQuery, maxAttachments, attachableRows, attachedRowIdSet,
     onToggleAttachRow, locale])
 
   const scopeMeta = useMemo(

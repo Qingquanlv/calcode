@@ -14,6 +14,7 @@ import {
   type WorkProfile
 } from '../../../shared/workbench'
 import { computeBarGeometry } from '../utils/gantt-math'
+import { resolveTriageEntryKey } from '../utils/task-card-lifecycle'
 import { connectChatStates, useChatAttention } from '../stores/chat-state'
 import type { ProjectGroup } from '../utils/gantt-math'
 import type { TriageDockBinding } from './TriageDockHeader'
@@ -117,7 +118,11 @@ export function useWorkbench(
   const all = windowId === ALL_REVIEWS || !agenda.windows.length
   const slot = agenda.windows.find((w) => w.eventId === windowId) ?? agenda.windows[0]
   const entries: ReviewEntry[] = all ? agenda.attention : slot.entries
-  const selected = entries.find((e) => e.key === entryId) ?? entries[0]
+  const selected =
+    entries.find((e) => e.key === entryId) ??
+    (entryId ? agenda.attention.find((e) => e.key === entryId) : undefined) ??
+    entries[0] ??
+    agenda.attention[0]
   const affected = useMemo(
     () =>
       new Set(
@@ -178,6 +183,7 @@ export function useWorkbench(
       index,
       count: agenda.attention.length,
       window: slot,
+      entryId,
       selected,
       setWindowId,
       setEntryId,
@@ -203,6 +209,7 @@ export function useWorkbench(
       entries,
       index,
       slot,
+      entryId,
       selected,
       advanceAfterReceipt,
       affected,
@@ -212,7 +219,10 @@ export function useWorkbench(
   )
 }
 
-export function useTriageDockBinding(workbench?: Workbench): TriageDockBinding | undefined {
+export function useTriageDockBinding(
+  workbench?: Workbench,
+  onSelectTriageItem?: (item: TriageQueueItem) => void
+): TriageDockBinding | undefined {
   return useMemo(() => {
     if (!workbench) return undefined
     const etrByItemId = new Map<string, string>()
@@ -231,8 +241,11 @@ export function useTriageDockBinding(workbench?: Workbench): TriageDockBinding |
       filterTagId: workbench.triageTagId,
       filterTagName,
       onClearTagFilter: () => workbench.setTriageTagId(null),
-      focusItemKey: workbench.selected?.key ?? null,
-      onSelectItem: (item) => workbench.setEntryId(item.eventId ?? item.rowId ?? item.itemId),
+      focusItemKey: workbench.selected?.key ?? (workbench.entryId || null),
+      onSelectItem: (item) => {
+        workbench.setEntryId(resolveTriageEntryKey(item))
+        onSelectTriageItem?.(item)
+      },
       reviewWindowLabel: slot ? clockTime(slot.startAt) : null,
       etrByItemId,
       onOpenTagChat: (tagId) => workbench.open(`tag:${tagId}`),
@@ -241,7 +254,7 @@ export function useTriageDockBinding(workbench?: Workbench): TriageDockBinding |
         workbench.advanceAfterReceipt(resolvedKey, action, receipt)
       }
     }
-  }, [workbench])
+  }, [onSelectTriageItem, workbench])
 }
 
 export function groupAttention(group: ProjectGroup, work: Workbench) {

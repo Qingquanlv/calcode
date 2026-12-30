@@ -49,6 +49,7 @@ export interface TriageInboxPanelProps {
   onOpenNativeByRowId: (rowId: string, options?: { preserveClipboard?: boolean }) => void
   onDeepDiveInMainChat?: (prefillText: string) => void
   onBoardChanged: () => void
+  onCalendarMutated?: () => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
 
@@ -137,6 +138,7 @@ export function TriageInboxPanel({
   onOpenNativeByRowId,
   onDeepDiveInMainChat,
   onBoardChanged,
+  onCalendarMutated,
   onToast
 }: TriageInboxPanelProps) {
   const {
@@ -225,13 +227,18 @@ export function TriageInboxPanel({
       (item) =>
         item.itemId === focusItemKey ||
         item.eventId === focusItemKey ||
+        item.automation?.eventId === focusItemKey ||
+        item.taskKey === focusItemKey ||
         item.rowId === focusItemKey
     )
     if (match) {
       lastAppliedFocusKeyRef.current = focusItemKey
       setSelectedId(match.itemId)
+      if (blockersOnly && match.status === 'answered' && !match.lastReplyError) {
+        setBlockersOnly(false)
+      }
     }
-  }, [focusItemKey, allAvailableItems])
+  }, [focusItemKey, allAvailableItems, blockersOnly])
 
   const blockerCount = useMemo(
     () =>
@@ -336,6 +343,8 @@ export function TriageInboxPanel({
 
   const selectQueueItem = useCallback(
     (item: TriageQueueItem) => {
+      lastAppliedFocusKeyRef.current =
+        item.eventId || item.automation?.eventId || item.taskKey || item.rowId || item.itemId
       setSelectedId(item.itemId)
       setCustomText('')
       onSelectItem?.(item)
@@ -522,6 +531,7 @@ export function TriageInboxPanel({
       advanceToNext(item)
       onResolved?.(item, markCompleted ? 'complete' : 'dismiss', { ok: true })
       if (markCompleted) {
+        onCalendarMutated?.()
         onBoardChanged()
         onToast(t('已验收完成：{0}', item.taskTitle), 'success')
       } else {
@@ -577,6 +587,7 @@ export function TriageInboxPanel({
       }
       advanceToNext(item)
       onRefresh()
+      onCalendarMutated?.()
       onBoardChanged()
     } catch (err) {
       onToast(err instanceof Error ? err.message : t('关闭任务失败'), 'error')
@@ -618,6 +629,7 @@ export function TriageInboxPanel({
       onToast(t('已将报错发送给子智能体继续修复'), 'success')
       advanceToNext(item)
       onRefresh()
+      onCalendarMutated?.()
       onBoardChanged()
     } catch (err) {
       onToast(err instanceof Error ? err.message : t('发送失败'), 'error')
@@ -697,6 +709,7 @@ export function TriageInboxPanel({
       onToast(t('已触发启动：{0}', item.taskTitle), 'success')
       advanceToNext(item)
       onRefresh()
+      onCalendarMutated?.()
       onBoardChanged()
     } catch (err) {
       onToast(err instanceof Error ? err.message : t('启动任务失败'), 'error')
@@ -728,6 +741,7 @@ export function TriageInboxPanel({
       onToast(t('已取消任务：{0}', item.taskTitle), 'info')
       advanceToNext(item)
       onRefresh()
+      onCalendarMutated?.()
       onBoardChanged()
     } catch (err) {
       onToast(err instanceof Error ? err.message : t('取消任务失败'), 'error')

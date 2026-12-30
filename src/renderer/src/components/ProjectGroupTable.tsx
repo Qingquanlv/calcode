@@ -631,7 +631,10 @@ export function ProjectGroupTable({
                 rows.map((row) => {
                   const isSelected =
                     selectedRowId === row.rowId ||
-                    (workbench?.panel === 'review' && workbench.selected?.item?.rowId === row.rowId)
+                    (selectedRowId === null &&
+                      (workbench?.panel === 'review' ||
+                        (workbench?.panel === 'main' && workbench.triageExpanded)) &&
+                      workbench.selected?.item?.rowId === row.rowId)
                   const brandPreset = toolToBrandPreset(row.tool)
                   const toolMeta = row.tool ? TOOL_META[row.tool] : null
                   return (
@@ -710,7 +713,12 @@ export function ProjectGroupTable({
                 const source = resolveTaskSourceKind(row.sourceKind)
                 const priority = isTaskPriority(row.priority) ? row.priority : 'P1'
                 const toolMeta = row.tool ? TOOL_META[row.tool] : null
-                const isSelected = selectedRowId === row.rowId || (workbench?.panel==='review' && workbench.selected?.item?.rowId===row.rowId)
+                const isSelected =
+                  selectedRowId === row.rowId ||
+                  (selectedRowId === null &&
+                    (workbench?.panel === 'review' ||
+                      (workbench?.panel === 'main' && workbench.triageExpanded)) &&
+                    workbench.selected?.item?.rowId === row.rowId)
                 const affected = workbench && row.plannedBlocks.some(b=>workbench.affected.has(b.eventId))
                 const task = row.plannedBlocks.length === 1 ? tasks.get(row.plannedBlocks[0].eventId) : undefined
                 const dispatch = task && !row.sessionId && !row.completion && dispatchLabel(task)

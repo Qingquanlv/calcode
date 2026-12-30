@@ -14,6 +14,7 @@ import type {
   DeleteTagResult,
   PendingCalendarOp,
   ProjectRecord,
+  SessionStatus,
   TagRecord,
   UpdateCalendarEventInput
 } from '../../../shared/types'
@@ -92,6 +93,8 @@ export interface CalendarViewProps {
   onSync: () => void
   shortcutsDisabled: boolean
   attachedEventIds?: ReadonlySet<string>
+  linkedEventIds?: ReadonlySet<string>
+  liveRowStatusByEventId?: ReadonlyMap<string, SessionStatus>
   autoAttachOnClick?: boolean
   onAttachEventToChat?: (
     event: CalendarEventItem,
@@ -99,8 +102,9 @@ export interface CalendarViewProps {
   ) => void
   createOnOpen?: boolean
   onCreateOpened?: ()=>void
-  focusTarget?: { eventId: string | null; startAt: number; nonce: number } | null
+  focusTarget?: { eventId: string | null; startAt: number; nonce: number; clearSelection?: boolean } | null
   onFocusTargetHandled?: () => void
+  onSyncTaskCardForEvent?: (event: CalendarEventItem, automation?: CalendarEventAutomation | null) => void
   onOpenSubsession?: (event: CalendarEventItem, automation?: CalendarEventAutomation | null) => void
   onJumpToGantt?: (event?: CalendarEventItem) => void
   onOpenAutomationNewProject?: () => void
@@ -137,11 +141,14 @@ export const CalendarView = memo(function CalendarView({
   onSync,
   shortcutsDisabled,
   attachedEventIds,
+  linkedEventIds,
+  liveRowStatusByEventId,
   autoAttachOnClick = false,
   onAttachEventToChat,
   createOnOpen, onCreateOpened, reviewWindows, onReviewWindow,
   focusTarget,
   onFocusTargetHandled,
+  onSyncTaskCardForEvent,
   onOpenSubsession,
   onJumpToGantt,
   onOpenAutomationNewProject,
@@ -222,6 +229,7 @@ export const CalendarView = memo(function CalendarView({
   }>({ isOpen: false, mode: 'create' })
 
   const [selectedEventIds, setSelectedEventIds] = useState<string[]>([])
+  const [locatedEventId, setLocatedEventId] = useState<string | null>(null)
   const selectionAnchorRef = useRef<string | null>(null)
   const selectedEventIdSet = useMemo(() => new Set(selectedEventIds), [selectedEventIds])
   const selectedEventId =
@@ -579,9 +587,10 @@ export const CalendarView = memo(function CalendarView({
         searchMatchingEvents,
         automationsMap,
         completedManualSet,
-        activeStatusFilters
+        activeStatusFilters,
+        liveRowStatusByEventId
       ),
-    [searchMatchingEvents, automationsMap, completedManualSet, activeStatusFilters]
+    [searchMatchingEvents, automationsMap, completedManualSet, activeStatusFilters, liveRowStatusByEventId]
   )
 
   const rangeEvents = useMemo(
@@ -596,19 +605,19 @@ export const CalendarView = memo(function CalendarView({
   )
 
   const statusCounts = useMemo(
-    () => countCalendarEventsByStatus(rangeSearchEvents, automationsMap, completedManualSet),
-    [rangeSearchEvents, automationsMap, completedManualSet]
+    () => countCalendarEventsByStatus(rangeSearchEvents, automationsMap, completedManualSet, liveRowStatusByEventId),
+    [rangeSearchEvents, automationsMap, completedManualSet, liveRowStatusByEventId]
   )
 
   const unsearchedEvents = useMemo(
-    () => filterCalendarEventsByStatus(rangeEvents, automationsMap, completedManualSet, activeStatusFilters),
-    [rangeEvents, automationsMap, completedManualSet, activeStatusFilters]
+    () => filterCalendarEventsByStatus(rangeEvents, automationsMap, completedManualSet, activeStatusFilters, liveRowStatusByEventId),
+    [rangeEvents, automationsMap, completedManualSet, activeStatusFilters, liveRowStatusByEventId]
   )
   const filteredEvents = useMemo(
     () => rangeSearchEvents.length === rangeEvents.length
       ? unsearchedEvents
-      : filterCalendarEventsByStatus(rangeSearchEvents, automationsMap, completedManualSet, activeStatusFilters),
-    [rangeSearchEvents, rangeEvents, unsearchedEvents, automationsMap, completedManualSet, activeStatusFilters]
+      : filterCalendarEventsByStatus(rangeSearchEvents, automationsMap, completedManualSet, activeStatusFilters, liveRowStatusByEventId),
+    [rangeSearchEvents, rangeEvents, unsearchedEvents, automationsMap, completedManualSet, activeStatusFilters, liveRowStatusByEventId]
   )
 
   useEffect(() => {
@@ -620,9 +629,21 @@ export const CalendarView = memo(function CalendarView({
     })
   }, [filteredEvents, selectedEventIds.length])
 
-  // Focus and scroll to a specific event when jumping from the Gantt board
+  useEffect(() => {
+    if (!locatedEventId) return
+    const timer = setTimeout(() => setLocatedEventId(null), 1600)
+    return () => clearTimeout(timer)
+  }, [locatedEventId])
+
+  // Focus and scroll to a specific event when jumping from the Gantt board or execution task card
   useEffect(() => {
     if (!focusTarget || !ready || loading) return
+    if (focusTarget.clearSelection) {
+      setSelectedEventId(null)
+      setLocatedEventId(null)
+      onFocusTargetHandled?.()
+      return
+    }
     const matched = focusTarget.eventId
       ? effectiveAllEvents.find(
           (ev) => ev.eventId === focusTarget.eventId || ev.baseEventId === focusTarget.eventId
@@ -635,7 +656,8 @@ export const CalendarView = memo(function CalendarView({
       const matchedBucket = resolveCalendarTaskStatus(
         matched.eventId,
         automationsMap[matched.eventId],
-        completedManualSet
+        completedManualSet,
+        liveRowStatusByEventId?.get(matched.eventId)
       ).bucket
       if (!activeStatusFilters.has(matchedBucket)) {
         setActiveStatusFilters((prev) => {
@@ -645,6 +667,7 @@ export const CalendarView = memo(function CalendarView({
         })
       }
       selectEvent(matched.eventId, false)
+      setLocatedEventId(matched.eventId)
     }
     const scrollAt = matched ? matched.startAt : focusTarget.startAt
     if ((!matched || !matched.allDay) && viewMode !== 'month' && gridScrollRef.current) {
@@ -652,6 +675,13 @@ export const CalendarView = memo(function CalendarView({
       const targetTop = Math.max(0, (start.getHours() + start.getMinutes() / 60 - 1.5) * HOUR_HEIGHT)
       requestAnimationFrame(() => {
         gridScrollRef.current?.scrollTo({ top: targetTop, behavior: 'smooth' })
+      })
+    } else if (matched && viewMode === 'month' && monthRef.current) {
+      const matchedId = matched.eventId
+      requestAnimationFrame(() => {
+        monthRef.current
+          ?.querySelector<HTMLElement>(`[data-calendar-event="${CSS.escape(matchedId)}"]`)
+          ?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
       })
     }
     onFocusTargetHandled?.()
@@ -662,6 +692,7 @@ export const CalendarView = memo(function CalendarView({
     effectiveAllEvents,
     rangeSearchEvents,
     focusTarget,
+    liveRowStatusByEventId,
     loading,
     onFocusTargetHandled,
     range.startAt,
@@ -1588,7 +1619,11 @@ export const CalendarView = memo(function CalendarView({
   const reviews = useMemo(() => new Map(reviewWindows?.map(slot => [slot.eventId, slot])), [reviewWindows])
   function syncChatAttachmentForEventClick(ev: CalendarEventItem, additive: boolean, wasSelected: boolean) {
     if (!additive && reviews.has(ev.eventId) && onReviewWindow) return onReviewWindow(ev.eventId)
-    if (!autoAttachOnClick || !onAttachEventToChat) return
+    if (!autoAttachOnClick) {
+      if (!additive) onSyncTaskCardForEvent?.(ev, automationsMap[ev.eventId] ?? null)
+      return
+    }
+    if (!onAttachEventToChat) return
     if (additive && wasSelected) {
       if (attachedEventIds?.has(ev.eventId)) {
         onAttachEventToChat(ev, { toggle: true })
@@ -1621,10 +1656,16 @@ export const CalendarView = memo(function CalendarView({
       {event.title} · {t('{0} 项', slot.entries.length)} · {t('{0} 分', slot.used)}
     </span>
     const automation = automationsMap[event.eventId]
-    const taskStatus = resolveCalendarTaskStatus(event.eventId, automation, completedManualSet)
+    const liveRowStatus = liveRowStatusByEventId?.get(event.eventId)
+    const taskStatus = resolveCalendarTaskStatus(
+      event.eventId,
+      automation,
+      completedManualSet,
+      liveRowStatus
+    )
     const isCompleted = taskStatus.bucket === 'completed'
     const isCancelled = taskStatus.detail === 'closed_cancelled'
-    const statusLabel = calendarTaskStatusLabel(taskStatus, automation)
+    const statusLabel = calendarTaskStatusLabel(taskStatus, automation, liveRowStatus)
     const dotClass = selected
       ? 'bg-white'
       : taskStatus.detail === 'failed'
@@ -1901,6 +1942,8 @@ export const CalendarView = memo(function CalendarView({
             filteredEvents={filteredEvents}
             selectedEventIdSet={selectedEventIdSet}
             attachedEventIds={attachedEventIds}
+            linkedEventIds={linkedEventIds}
+            locatedEventId={locatedEventId}
             renderCompactEventLabel={renderCompactEventLabel}
             eventHandlers={eventHandlers}
             onMeasureWeeks={measureWeeks}
@@ -1945,9 +1988,12 @@ export const CalendarView = memo(function CalendarView({
             filteredEvents={filteredEvents}
             automationsMap={automationsMap}
             completedManualEventIds={completedManualSet}
+            liveRowStatusByEventId={liveRowStatusByEventId}
             selectedEventIds={selectedEventIds}
             selectedEventIdSet={selectedEventIdSet}
             attachedEventIds={attachedEventIds}
+            linkedEventIds={linkedEventIds}
+            locatedEventId={locatedEventId}
             autoAttachOnClick={autoAttachOnClick}
             defaultWriteCalendar={defaultWriteCalendar}
             lastClickedSlot={lastClickedSlot}

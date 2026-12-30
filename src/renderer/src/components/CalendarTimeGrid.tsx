@@ -22,6 +22,7 @@ import type {
   CalendarEventAutomation,
   CalendarEventItem,
   CreateCalendarEventInput,
+  SessionStatus,
   UpdateCalendarEventInput
 } from '../../../shared/types'
 import { calendarError } from '../utils/automation-events'
@@ -93,9 +94,12 @@ export interface CalendarTimeGridProps {
   unsearchedEvents?: CalendarEventItem[]
   automationsMap: Record<string, CalendarEventAutomation>
   completedManualEventIds?: ReadonlySet<string>
+  liveRowStatusByEventId?: ReadonlyMap<string, SessionStatus>
   selectedEventIds: string[]
   selectedEventIdSet: ReadonlySet<string>
   attachedEventIds?: ReadonlySet<string>
+  linkedEventIds?: ReadonlySet<string>
+  locatedEventId?: string | null
   autoAttachOnClick: boolean
   defaultWriteCalendar: string
   lastClickedSlot: { startAt: number; allDay?: boolean } | null
@@ -157,9 +161,12 @@ export function CalendarTimeGrid({
   unsearchedEvents = filteredEvents,
   automationsMap,
   completedManualEventIds,
+  liveRowStatusByEventId,
   selectedEventIds,
   selectedEventIdSet,
   attachedEventIds,
+  linkedEventIds,
+  locatedEventId,
   autoAttachOnClick,
   defaultWriteCalendar,
   lastClickedSlot,
@@ -422,8 +429,7 @@ export function CalendarTimeGrid({
       mode === 'move' && !isCopyDrag
         ? () => {
             if (keepGroupSelection) onSelectEvent(ev.eventId, false)
-            if (reviews?.has(ev.eventId) && onReviewWindow) return onReviewWindow(ev.eventId)
-            if (autoAttachOnClick) onAttachEventToChat?.(ev)
+            onSyncChatAttachmentForEventClick(ev, false, false)
           }
         : undefined
     )
@@ -551,11 +557,15 @@ export function CalendarTimeGrid({
                   const accentColor = pill ? pill.text : ev.calendarColor || '#245BDB'
                   const isSelected = selectedEventIdSet.has(ev.eventId)
                   const isAttached = Boolean(attachedEventIds?.has(ev.eventId))
+                  const isLinked = Boolean(linkedEventIds?.has(ev.eventId))
+                  const isLocated = locatedEventId === ev.eventId
                   return (
                     <button
                       key={ev.eventId}
                       type="button"
                       {...eventHandlers(ev)}
+                      data-task-linked={isLinked ? 'true' : undefined}
+                      data-calendar-located={isLocated ? 'true' : undefined}
                       title={ev.projectName ? `[${ev.projectName}] ${ev.title}` : ev.title}
                       aria-pressed={isSelected}
                       onMouseDown={(e) => e.stopPropagation()}
@@ -592,9 +602,11 @@ export function CalendarTimeGrid({
                       className={`@container/event w-full px-1.5 py-0.5 rounded text-[11px] text-left border truncate cursor-pointer flex items-center gap-1 transition-colors ${
                         isSelected
                           ? 'text-white ring-2 ring-[#3370FF]/40 shadow-xs'
-                          : isAttached
-                            ? 'ring-1 ring-[#15803D]/50'
-                            : ''
+                          : isLinked
+                            ? 'ring-2 ring-[#245BDB] ring-offset-1 shadow-xs'
+                            : isAttached
+                              ? 'ring-1 ring-[#15803D]/50'
+                              : ''
                       }`}
                     >
                       {renderCompactEventLabel(ev, isSelected, accentColor)}
@@ -738,8 +750,11 @@ export function CalendarTimeGrid({
                         locale={getLocale()}
                         auto={automationsMap[id]}
                         completedManualEventIds={completedManualEventIds}
+                        liveRowStatus={liveRowStatusByEventId?.get(id) ?? null}
                         isSelected={selectedEventIdSet.has(id)}
                         isAttached={Boolean(attachedEventIds?.has(id))}
+                        isLinked={Boolean(linkedEventIds?.has(id))}
+                        isLocated={locatedEventId === id}
                         dragPreview={dragPreview?.eventIds.has(id) ? dragPreview : null}
                         dragHandler={dragHandler}
                         eventHandlers={eventHandlers}
@@ -764,8 +779,11 @@ interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProp
   review?: import('../../../shared/workbench').ReviewWindow
   locale: string
   auto?: CalendarEventAutomation
+  liveRowStatus?: SessionStatus | null
   isSelected: boolean
   isAttached: boolean
+  isLinked: boolean
+  isLocated: boolean
   dragPreview: DragPreview | null
   dragHandler: RefObject<(
     mode: 'move' | 'resize-start' | 'resize-end',
@@ -777,7 +795,7 @@ interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProp
 const TimedEventCard = memo(function TimedEventCard({
   review, onReviewWindow,
   event, topPx, heightPx, leftPct, widthPct, indentLevel, zIndex, hidden, locale,
-  auto, completedManualEventIds, isSelected, isAttached, dragPreview,
+  auto, completedManualEventIds, liveRowStatus, isSelected, isAttached, isLinked, isLocated, dragPreview,
   dragHandler, eventHandlers
 }: TimedEventCardProps) {
   const isDraggingThis = dragPreview !== null
@@ -820,7 +838,8 @@ const TimedEventCard = memo(function TimedEventCard({
   const taskStatus = resolveCalendarTaskStatus(
     event.eventId,
     auto,
-    completedManualEventIds
+    completedManualEventIds,
+    liveRowStatus
   )
   const isCompleted = taskStatus.bucket === 'completed'
   const isCancelled = taskStatus.detail === 'closed_cancelled'
@@ -841,12 +860,14 @@ const TimedEventCard = memo(function TimedEventCard({
     indentLevel > 0
       ? `min(${indentLevel} * var(--calendar-indent), ${maxIndentPct.toFixed(2)}%)`
       : '0px'
-  const resolvedZIndex = isDraggingThis ? 40 : isSelected ? 30 : zIndex
+  const resolvedZIndex = isDraggingThis ? 40 : isSelected ? 30 : isLinked ? 28 : zIndex
 
   return (
     <div
       aria-hidden={hidden}
       data-task-status={hidden ? undefined : taskStatus.bucket}
+      data-task-linked={hidden || !isLinked ? undefined : 'true'}
+      data-calendar-located={hidden || !isLocated ? undefined : 'true'}
       onMouseDownCapture={hidden ? e => e.stopPropagation() : undefined}
       onClickCapture={hidden ? e => e.stopPropagation() : undefined}
       onMouseDown={hidden ? undefined : e => dragHandler.current('move', event, e)}
@@ -872,18 +893,22 @@ const TimedEventCard = memo(function TimedEventCard({
           ? dragPreview?.mode === 'copy'
             ? 'shadow-xl ring-2 ring-dashed ring-[#22A06B] opacity-90 cursor-copy'
             : 'shadow-xl ring-2 ring-[#3370FF] opacity-95 cursor-grabbing'
-          : isSelected
-            ? 'ring-2 ring-[#3370FF]/55 ring-offset-1 shadow-md cursor-grab'
-            : isCompleted
-              ? 'opacity-65 hover:opacity-90 ring-1 ring-black/5 cursor-grab'
-              : indentLevel > 0
-                ? 'ring-1 ring-white/90 shadow-[0_1px_3px_rgba(31,35,41,0.08)] cursor-grab'
-                : 'cursor-grab'
+          : isLocated
+            ? 'ring-2 ring-[#3370FF] ring-offset-2 shadow-lg cursor-grab'
+            : isSelected
+              ? 'ring-2 ring-[#3370FF]/55 ring-offset-1 shadow-md cursor-grab'
+              : isLinked
+                ? 'ring-2 ring-[#245BDB] ring-offset-1 shadow-sm cursor-grab'
+                : isCompleted
+                  ? 'opacity-65 hover:opacity-90 ring-1 ring-black/5 cursor-grab'
+                  : indentLevel > 0
+                    ? 'ring-1 ring-white/90 shadow-[0_1px_3px_rgba(31,35,41,0.08)] cursor-grab'
+                    : 'cursor-grab'
       }`}
     >
       <TimedCardContent
         review={review} onReviewWindow={onReviewWindow}
-        event={event} auto={auto} locale={locale} isSelected={isSelected}
+        event={event} auto={auto} liveRowStatus={liveRowStatus} locale={locale} isSelected={isSelected}
         isAttached={isAttached} accentColor={accentColor}
         bucket={taskStatus.bucket} detail={taskStatus.detail}
         previewStartAt={previewStartAt} previewEndAt={previewEndAt} previewHeight={previewHeight}
@@ -895,11 +920,11 @@ const TimedEventCard = memo(function TimedEventCard({
 
 const TimedCardContent = memo(function TimedCardContent({
   review, onReviewWindow,
-  event, auto, isSelected, accentColor, bucket, detail,
+  event, auto, liveRowStatus, isSelected, accentColor, bucket, detail,
   previewStartAt, previewEndAt, previewHeight, dragHandler
 }: Pick<TimedEventCardProps,
   'review' | 'onReviewWindow' |
-  'event' | 'auto' | 'locale' | 'isSelected' | 'isAttached' | 'dragHandler'
+  'event' | 'auto' | 'liveRowStatus' | 'locale' | 'isSelected' | 'isAttached' | 'dragHandler'
 > & ReturnType<typeof resolveCalendarTaskStatus> & {
   accentColor: string
   previewStartAt: number
@@ -975,7 +1000,7 @@ const TimedCardContent = memo(function TimedCardContent({
               </button>
             )
             if (event.reviewScope) return <span className="text-[10px] rounded px-1 py-0.5 bg-violet-50 text-violet-700">{t('集中验收')}</span>
-            const statusLabel = calendarTaskStatusLabel(taskStatus, auto)
+            const statusLabel = calendarTaskStatusLabel(taskStatus, auto, liveRowStatus)
             const pillClasses = isSelected
               ? 'bg-white/20 text-white'
               : taskStatus.bucket === 'completed'

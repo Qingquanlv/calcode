@@ -57,6 +57,8 @@ export interface GanttBoardProps {
   loadError: string | null
   onRetry: () => void
   selectedRowId: string | null
+  focusTarget?: { rowId: string; timeMs: number | null; nonce: number } | null
+  onFocusTargetHandled?: () => void
   onNavigateRange: (direction: -1 | 1) => void
   onGoToday: () => void
   onJumpToTimestamp: (targetMs: number, row: GanttRow, displayTime?: number) => void
@@ -180,6 +182,8 @@ export const GanttBoard = memo(function GanttBoard({
   loadError,
   onRetry,
   selectedRowId,
+  focusTarget,
+  onFocusTargetHandled,
   onNavigateRange,
   onGoToday,
   onJumpToTimestamp,
@@ -437,6 +441,46 @@ export const GanttBoard = memo(function GanttBoard({
     const clear = setTimeout(() => setLocatedRows(undefined), 2000)
     return () => clearTimeout(clear)
   }, [locatedRows])
+
+  useEffect(() => {
+    if (!focusTarget || isLoading) return
+    const targetRow = rows.find((row) => row.rowId === focusTarget.rowId)
+    if (!targetRow) {
+      const waitingForRange =
+        focusTarget.timeMs !== null &&
+        (focusTarget.timeMs < rangeStart || focusTarget.timeMs >= rangeEnd)
+      if (!waitingForRange) {
+        onFocusTargetHandled?.()
+      }
+      return
+    }
+    const targetGroup = groups.find(
+      (group) => group.hasHeader && group.rows.some((row) => row.rowId === targetRow.rowId)
+    )?.groupKey
+    if (targetGroup && collapsedProjects.has(targetGroup)) {
+      toggleGroups([targetGroup], false)
+    }
+    if (
+      focusTarget.timeMs !== null &&
+      focusTarget.timeMs >= rangeStart &&
+      focusTarget.timeMs < rangeEnd
+    ) {
+      positionTime(focusTarget.timeMs)
+    }
+    setLocatedRows(new Set([targetRow.rowId]))
+    onFocusTargetHandled?.()
+  }, [
+    collapsedProjects,
+    focusTarget,
+    groups,
+    isLoading,
+    onFocusTargetHandled,
+    positionTime,
+    rangeEnd,
+    rangeStart,
+    rows,
+    toggleGroups
+  ])
 
   const jumpToTime = useCallback((time: number, row: GanttRow, displayTime?: number) => {
     // Locating a visible date must not turn it into the start of a new rolling week.

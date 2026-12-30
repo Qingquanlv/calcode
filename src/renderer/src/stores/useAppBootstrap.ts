@@ -1,9 +1,11 @@
 import { useEffect, useRef } from 'react'
 import type { BoardSnapshot, ElectronAPI, SessionRuntimeState } from '../../../shared/types'
 import { applySessionUpdate } from '../utils/session-update'
+import { findOpenTaskTabIdsClosedByAutomation } from '../utils/task-card-lifecycle'
 import { useAutomationStore } from './automation-store'
 import { useBoardStore } from './board-store'
 import { useCalendarStore } from './calendar-store'
+import { useChatStore } from './chat-store'
 import { resolveWindowApi } from './create-store'
 import { useSettingsStore } from './settings-store'
 
@@ -102,8 +104,19 @@ export function mountAppBootstrap(options: AppBootstrapOptions = {}): () => void
   const unsubExecution = api.onCalendarAutomationUpdated?.((automation) => {
     useAutomationStore.getState().bumpAutomationRevision()
     useCalendarStore.getState().bumpCalendarRefresh()
-    if (automation.status === 'created') {
-      useBoardStore.getState().invalidateBoard()
+    useBoardStore.getState().invalidateBoard()
+    const chat = useChatStore.getState()
+    if (chat.openTaskTabIds.length > 0) {
+      const openSet = new Set(chat.openTaskTabIds)
+      const openRows = useBoardStore.getState().rows.filter((row) => openSet.has(row.rowId))
+      const closedIds = findOpenTaskTabIdsClosedByAutomation(
+        openRows,
+        automation,
+        new Set(chat.inspectedClosedTabIds)
+      )
+      if (closedIds.length > 0) {
+        chat.closeTaskTabs(closedIds)
+      }
     }
   })
   if (unsubExecution) unsubscribers.push(unsubExecution)

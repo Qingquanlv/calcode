@@ -22,6 +22,10 @@ export interface SubtaskDeliveryBarProps {
   sessionRunning?: boolean
   initialSnapshot?: SubtaskDeliverySnapshot | null
   initialFeedback?: { kind: 'ok' | 'error'; text: string } | null
+  onBoardChanged?: () => void
+  onCalendarMutated?: () => void
+  onRefreshTriage?: () => void
+  onToast?: (message: string, type?: 'info' | 'success' | 'error') => void
 }
 
 export function formatStopSubtaskFeedback(res: StopSubtaskResult): { kind: 'ok' | 'error'; text: string } {
@@ -89,7 +93,11 @@ export const SubtaskDeliveryBar = memo(function SubtaskDeliveryBar({
   visible,
   sessionRunning = false,
   initialSnapshot,
-  initialFeedback
+  initialFeedback,
+  onBoardChanged,
+  onCalendarMutated,
+  onRefreshTriage,
+  onToast
 }: SubtaskDeliveryBarProps) {
   useSyncExternalStore(subscribeLanguage, getLanguagePreference, getLanguagePreference)
   const [snapshot, setSnapshot] = useState<SubtaskDeliverySnapshot | null>(initialSnapshot ?? null)
@@ -192,7 +200,14 @@ export const SubtaskDeliveryBar = memo(function SubtaskDeliveryBar({
     setConfirmDirtyClose(false)
     try {
       const res = await window.api.stopSubtask({ eventId, reason: 'manual_stop' })
-      setFeedback(formatStopSubtaskFeedback(res))
+      const nextFeedback = formatStopSubtaskFeedback(res)
+      setFeedback(nextFeedback)
+      if (res.ok) {
+        onToast?.(nextFeedback.text, 'info')
+        onCalendarMutated?.()
+        onBoardChanged?.()
+        onRefreshTriage?.()
+      }
       await loadDelivery()
     } catch (err) {
       setFeedback({ kind: 'error', text: err instanceof Error ? err.message : t('操作失败') })
@@ -224,6 +239,9 @@ export const SubtaskDeliveryBar = memo(function SubtaskDeliveryBar({
         setFeedback({ kind: 'error', text: res.error || t('发送失败') })
       } else {
         setFeedback({ kind: 'ok', text: t('已将报错发送给智能体，请在会话中查看修复进度') })
+        onCalendarMutated?.()
+        onBoardChanged?.()
+        onRefreshTriage?.()
       }
       await loadDelivery()
     } catch (err) {
@@ -263,6 +281,9 @@ export const SubtaskDeliveryBar = memo(function SubtaskDeliveryBar({
                   ? t('已关联已有 PR #{0}', res.prNumber ?? '')
                   : t('已创建 PR #{0}', res.prNumber ?? '')
         })
+        onCalendarMutated?.()
+        onBoardChanged?.()
+        onRefreshTriage?.()
       }
       await loadDelivery()
     } catch (err) {
@@ -295,12 +316,17 @@ export const SubtaskDeliveryBar = memo(function SubtaskDeliveryBar({
       if (!res.ok) {
         setFeedback({ kind: 'error', text: res.error || t('关闭任务失败') })
       } else {
+        const message = res.worktreeCleaned
+          ? t('任务已完成，已清理干净 Worktree 与已合分支')
+          : res.worktreePreservedReason || t('任务已标记完成')
         setFeedback({
           kind: 'ok',
-          text: res.worktreeCleaned
-            ? t('任务已完成，已清理干净 Worktree 与已合分支')
-            : res.worktreePreservedReason || t('任务已标记完成')
+          text: message
         })
+        onToast?.(message, res.worktreePreservedReason && !res.worktreeCleaned ? 'info' : 'success')
+        onCalendarMutated?.()
+        onBoardChanged?.()
+        onRefreshTriage?.()
       }
       await loadDelivery()
     } catch (err) {
