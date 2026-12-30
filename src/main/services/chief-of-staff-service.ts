@@ -12,7 +12,7 @@ import type {
   TaskChatState,
   TriageQueueItem
 } from '../../shared/types'
-import { buildReviewAgenda, type ReviewEntry } from '../../shared/workbench'
+import { buildReviewAgenda, type DailyBudgetReview, type ReviewEntry } from '../../shared/workbench'
 import type { AppCacheDb } from '../db/app-cache'
 import { computeLogicalDayBucket } from './memory-store'
 import { workChatStates, workSnapshot } from './workbench'
@@ -25,6 +25,7 @@ type BriefingRequest = { kind: DeterministicBriefing['kind']; nowMs: number }
 export interface ChiefOfStaffServiceDeps {
   cache: AppCacheDb
   listTriageItems: () => TriageQueueItem[]
+  listDailyBudgetReviews?: () => DailyBudgetReview[]
   getChatStates?: () => Record<string, TaskChatState>
   getFlowEfficiencyPct?: (nowMs: number, kind: DeterministicBriefing['kind']) => number | null
 }
@@ -101,9 +102,24 @@ export class ChiefOfStaffService {
     const activeConcurrency = automations.filter(a =>
       !a.closedAt && (a.runState === 'running' || a.status === 'running')).length
     const pendingMemories = cache.countPendingMemoryReviews()
+    const budgetReviews = this.deps.listDailyBudgetReviews?.() ?? []
+    const tagById = new Map(snap.tags.map((tag) => [tag.id, tag]))
 
     const topActions: DeterministicBriefingAction[] = []
-    for (const entry of agenda.attention.slice(0, 3)) {
+    for (const review of budgetReviews) {
+      if (topActions.length >= 3) break
+      const rank = (topActions.length + 1) as 1 | 2 | 3
+      const tag = tagById.get(review.tagId)
+      topActions.push({
+        rank,
+        kind: 'unblock',
+        title: tag?.name || review.titles[0] || review.tagId,
+        reason: review.reason,
+        targetKey: `budget:${review.tagId}`
+      })
+    }
+    for (const entry of agenda.attention) {
+      if (topActions.length >= 3) break
       const rank = (topActions.length + 1) as 1 | 2 | 3
       const kind: DeterministicBriefingAction['kind'] =
         entry.chat?.reason === 'plan'
@@ -122,7 +138,7 @@ export class ChiefOfStaffService {
       })
     }
 
-    const waiting = agenda.attention.length
+    const waiting = agenda.attention.length + budgetReviews.length
     let headline = waiting > 0
       ? t('当前有 {0} 项待处理，优先处理最高杠杆阻塞项', waiting)
       : t('当前无阻塞待决项，可按计划专注推进')
@@ -142,7 +158,7 @@ export class ChiefOfStaffService {
       generatedAt: input.nowMs,
       headline,
       metrics: {
-        waitingCount: agenda.attention.length,
+        waitingCount: waiting,
         windowUsedMin: activeWindow?.used ?? 0,
         windowTotalMin: activeWindow?.capacity ?? 0,
         flowEfficiencyPct: this.deps.getFlowEfficiencyPct?.(input.nowMs, input.kind) ?? null,

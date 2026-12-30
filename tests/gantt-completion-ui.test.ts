@@ -5,6 +5,7 @@ import { initializeLanguage, setLanguagePreference } from '../src/shared/i18n'
 import type { GanttRow } from '../src/shared/types'
 import { groupRowsByMode, UNASSIGNED_TASK_GROUP_KEY, type ProjectGroup } from '../src/renderer/src/utils/gantt-math'
 import { ganttRowTop, ganttWindow, layoutGanttGroups } from '../src/renderer/src/utils/gantt-window'
+import { formatIpcError, stripIpcErrorPrefix } from '../src/renderer/src/utils/ipc-error'
 import { CARD_GAP_PX, GROUP_HEADER_HEIGHT, TASK_ROW_HEIGHT } from '../src/renderer/src/utils/ui-tokens'
 
 afterEach(() => initializeLanguage('system', 'zh-CN'))
@@ -946,5 +947,14 @@ describe('Gantt completion controls', () => {
     const preventSingleEnter = vi.fn()
     nativeProps.onKeyDown({ key: 'Enter', repeat: false, preventDefault: preventSingleEnter })
     expect(preventSingleEnter).not.toHaveBeenCalled()
+  })
+
+  it('strips Electron IPC invoke prefixes cleanly in formatIpcError', () => {
+    expect(
+      stripIpcErrorPrefix("Error invoking remote method 'task-chat:send': Error: Codex CLI 退出异常")
+    ).toBe('Codex CLI 退出异常')
+    expect(formatIpcError(new Error("Error invoking remote method 'foo:bar': 权限不足"))).toBe('权限不足')
+    expect(formatIpcError('raw string', 'fallback message')).toBe('fallback message')
+    expect(formatIpcError('raw string')).toBe('raw string')
   })
 })

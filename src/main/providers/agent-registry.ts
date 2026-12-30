@@ -243,7 +243,7 @@ const CODEX_PROVIDER: AgentProvider = {
   },
   createAdapter: () => createCodexAdapter(),
   buildLaunchCommand: (input) => {
-    const cleanModel = (input.model ?? '').trim()
+    const cleanModel = cleanEffectiveModel(input.model ?? undefined)
     const cleanEffort = input.effort && input.effort !== 'default' ? input.effort : null
     const args = ['exec', '--skip-git-repo-check', '--json', '-s', 'workspace-write']
     if (input.cwd) args.push('-C', input.cwd)
@@ -407,7 +407,7 @@ const ANTIGRAVITY_PROVIDER: AgentProvider = {
   },
   createAdapter: () => createAntigravityAdapter(),
   buildLaunchCommand: (input) => {
-    const cleanModel = (input.model ?? '').trim()
+    const cleanModel = cleanEffectiveModel(input.model ?? undefined)
     const cleanEffort = input.effort && input.effort !== 'default' ? input.effort : null
     const args = ['launch']
     if (input.title.trim()) args.push('--title', compactLabel(input.title, MAX_SESSION_TITLE))
@@ -457,7 +457,7 @@ const AGY_PROVIDER: AgentProvider = {
   supportsDesktopApp: false,
   createAdapter: () => createAgyAdapter(),
   buildLaunchCommand: (input) => {
-    const cleanModel = (input.model ?? '').trim()
+    const cleanModel = cleanEffectiveModel(input.model ?? undefined)
     const cleanEffort = input.effort && input.effort !== 'default' ? input.effort : null
     const args = ['--mode', 'auto', '--input-format', 'stream-json', '--output-format', 'stream-json']
     const worktreeMainRepo = resolveGitWorktreeMainRepo(input.cwd)

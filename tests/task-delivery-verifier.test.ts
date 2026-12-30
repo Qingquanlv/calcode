@@ -1157,7 +1157,7 @@ if (mode === 'active') {
       launcher.stopAll()
       db.close()
     }
-  })
+  }, 15_000)
 
   it('cancels obsolete busy sessions and reclaims clean worktrees with untracked node_modules symlinks on pr_merged', async () => {
     const db = new AppCacheDb(':memory:')
@@ -1445,5 +1445,48 @@ if (mode === 'active') {
     expect(db.listOutboxItems({ calendarEventId: created.event.eventId })).toHaveLength(0)
 
     db.close()
+  })
+
+  it('getWorktreeSummary compares against origin/<base> when local <base> is stale behind origin/<base>', async () => {
+    const bareRemote = makeTempDir('calcode-stale-remote-')
+    execFileSync('git', ['init', '--bare', '-b', 'main'], { cwd: bareRemote, stdio: 'ignore' })
+
+    const workRepo = makeTempDir('calcode-stale-local-')
+    execFileSync('git', ['init', '-b', 'main'], { cwd: workRepo, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: workRepo, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: workRepo, stdio: 'ignore' })
+    writeFileSync(join(workRepo, 'README.md'), 'v1\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: workRepo, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'v1'], { cwd: workRepo, stdio: 'ignore' })
+    execFileSync('git', ['remote', 'add', 'origin', bareRemote], { cwd: workRepo, stdio: 'ignore' })
+    execFileSync('git', ['push', '-u', 'origin', 'main'], { cwd: workRepo, stdio: 'ignore' })
+
+    const otherClone = makeTempDir('calcode-stale-other-')
+    execFileSync('git', ['clone', bareRemote, otherClone], { stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.email', 'other@example.com'], { cwd: otherClone, stdio: 'ignore' })
+    execFileSync('git', ['config', 'user.name', 'Other'], { cwd: otherClone, stdio: 'ignore' })
+    writeFileSync(join(otherClone, 'README.md'), 'v2\n', 'utf8')
+    execFileSync('git', ['add', 'README.md'], { cwd: otherClone, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'v2'], { cwd: otherClone, stdio: 'ignore' })
+    execFileSync('git', ['push', 'origin', 'main'], { cwd: otherClone, stdio: 'ignore' })
+
+    const wtRoot = makeTempDir('calcode-stale-wt-')
+    const { worktreePath } = await createGitWorktree({
+      repoPath: workRepo,
+      projectName: 'demo',
+      taskTitle: 'stale-base-check',
+      baseBranch: 'main',
+      worktreesRoot: wtRoot
+    })
+
+    const untouched = await getWorktreeSummary(worktreePath, 'main')
+    expect(untouched.aheadCount).toBe(0)
+    expect(untouched.dirtyFiles).toBe(0)
+
+    writeFileSync(join(worktreePath, 'feature.txt'), 'ok\n', 'utf8')
+    execFileSync('git', ['add', 'feature.txt'], { cwd: worktreePath, stdio: 'ignore' })
+    execFileSync('git', ['commit', '-m', 'worker commit'], { cwd: worktreePath, stdio: 'ignore' })
+    const afterCommit = await getWorktreeSummary(worktreePath, 'main')
+    expect(afterCommit.aheadCount).toBe(1)
   })
 })

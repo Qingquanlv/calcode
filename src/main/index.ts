@@ -787,7 +787,8 @@ app.whenReady().then(async () => {
     cache,
     getChatStates: () => taskChatService.getChatStates(),
     getFlowEfficiencyPct: (now, kind) => briefingFlowEfficiency(orchestrator.getTriageRows(), now, kind),
-    listTriageItems: () => triageQueueService?.listQueue() ?? []
+    listTriageItems: () => triageQueueService?.listQueue() ?? [],
+    listDailyBudgetReviews: () => calendarSessionScheduler.dailyBudgetReviews()
   })
 
   if (isDesktopAppInstalled('antigravity')) {

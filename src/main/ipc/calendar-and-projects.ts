@@ -657,7 +657,12 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     const project = plan?.projectId && plan.id===input.id && input.action!=='discard' && plan.steps.some(step=>step.agentTool)
       ? cache.getProjectById(plan.projectId) : null
     const baseBranch = project ? (await listGitBranches(project.rootPath)).defaultBranch : null
-    const ids = confirmPlan(cache,input,settingsStore.getDefaultWriteCalendar(),Date.now(),baseBranch)
+    const settings = settingsStore.getSettings()
+    const ids = confirmPlan(cache, input, settingsStore.getDefaultWriteCalendar(), Date.now(), baseBranch, {
+      activeLlmProviderId: settings.activeLlmProviderId,
+      activeLlmModel: settings.activeLlmModel,
+      activeLlmEffort: settings.activeLlmEffort
+    })
     deps.taskChatService.planResolved(input.tagId)
     if (ids.length) {
       calendarSessionScheduler?.requestTick?.()

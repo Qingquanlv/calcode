@@ -1,6 +1,7 @@
 import { TOOL_LABELS } from '../../../shared/agents'
 import { singlePlannedBlock } from '../../../shared/calendar-events'
 import { t } from '../../../shared/i18n'
+import { formatIpcError } from './ipc-error'
 import type { GanttCompletionInput, GanttRow } from '../../../shared/types'
 import { formatDateTimeShort, rowProjectName } from './gantt-math'
 import { TOOL_META } from './ui-tokens'
@@ -159,8 +160,7 @@ export async function executeRowCompletionToggle(
     deps.showToast(result.message, 'success')
     return { kind: completing ? 'completed' : 'reopened', message: result.message }
   } catch (err) {
-    const raw = err instanceof Error ? err.message : t('任务状态更新失败')
-    const message = raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '').trim() || raw
+    const message = formatIpcError(err, t('任务状态更新失败'))
     deps.showToast(message, 'error')
     return { kind: 'error', message }
   } finally {

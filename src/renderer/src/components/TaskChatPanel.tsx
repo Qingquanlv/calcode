@@ -25,6 +25,7 @@ import type {
   TriageQueueItem
 } from '../../../shared/types'
 import { findOldestPersistedMessageId, mergeRefreshedChatHistory } from '../utils/chat-history'
+import { formatIpcError } from '../utils/ipc-error'
 import { createStreamDeltaBuffer, type StreamDeltaBuffer } from '../utils/stream-delta-buffer'
 import {
   clearThreadQueue,
@@ -709,7 +710,9 @@ export const TaskChatPanel = memo(function TaskChatPanel({
               s.ok &&
               (s.name === 'submit_automation_task' ||
                 s.name === 'control_automation_task' ||
-                s.name === 'publish_automation_task')
+                s.name === 'publish_automation_task' ||
+                s.name === 'delegate_tag_goal' ||
+                s.name === 'advance_pending_subsessions')
           )
       )
       if (touchedAutomation || (res.assistantMessage.actions && res.assistantMessage.actions.some((a) => a.ok))) {
@@ -752,7 +755,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           })
         )
       }
-      setError(err instanceof Error ? err.message : String(err))
+      setError(formatIpcError(err))
     } finally {
       for (const img of turnImages) {
         inFlightStorageNamesRef.current.delete(img.storageName)
@@ -941,7 +944,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       const res = await window.api.cancelTaskChatMessage(threadId)
       if (!res.ok) setError(t('当前请求无法停止，请稍候'))
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('停止请求失败'))
+      setError(formatIpcError(err, t('停止请求失败')))
     }
   }, [commitQueues])
 
@@ -964,7 +967,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       onCalendarMutated?.()
       onBoardChanged?.()
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      setError(formatIpcError(err))
     } finally {
       setUndoingId(null)
     }

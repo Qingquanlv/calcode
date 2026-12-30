@@ -12,7 +12,7 @@ import {
 } from 'node:fs'
 import { connect } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
-import { basename, dirname, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { t } from '../../shared/i18n'
 import type { AgentEffortLevel } from '../../shared/types'
@@ -24,6 +24,8 @@ export interface AntigravitySidecarSpec {
   sidecarDir: string
   socketPath: string
   workspaceUris: string[]
+  /** True when ensureAntigravityClientSidecar modified any sidecar file on disk. */
+  filesUpdated?: boolean
   sidecarConfig: {
     display_name: string
     description: string
@@ -75,13 +77,18 @@ function slugifyProjectDir(dirPath: string): string {
   )
 }
 
-function writeIfChanged(filePath: string, content: string, mode?: number): void {
+function isWithinDir(parentDir: string, childDir: string): boolean {
+  const rel = relative(parentDir, childDir)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+function writeIfChanged(filePath: string, content: string, mode?: number): boolean {
   if (existsSync(filePath)) {
     try {
       const existing = readFileSync(filePath, 'utf8')
       if (existing === content) {
         if (mode !== undefined) chmodSync(filePath, mode)
-        return
+        return false
       }
     } catch {
       // Fall through to rewrite
@@ -95,6 +102,7 @@ function writeIfChanged(filePath: string, content: string, mode?: number): void 
       // Ignore chmod error on non-POSIX filesystems
     }
   }
+  return true
 }
 
 function shellSingleQuote(raw: string): string {
@@ -123,7 +131,7 @@ exec node ./bridge.mjs
 }
 
 const BRIDGE_MJS_SOURCE = `import { execFile } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { createServer } from 'node:net'
 import { dirname } from 'node:path'
@@ -279,6 +287,15 @@ async function handleRpc(method, params) {
   throw new Error('Unsupported bridge method: ' + String(method))
 }
 
+let inFlight = 0
+let shuttingDown = false
+let ownSocketIno = null
+
+function finishExitIfIdle() {
+  if (!shuttingDown || inFlight > 0) return
+  process.exit(0)
+}
+
 const server = createServer((socket) => {
   socket.setEncoding('utf8')
   let buf = ''
@@ -298,6 +315,7 @@ const server = createServer((socket) => {
         continue
       }
       const id = req?.id ?? null
+      inFlight += 1
       Promise.resolve()
         .then(() => handleRpc(req?.method, req?.params))
         .then((result) => {
@@ -306,6 +324,10 @@ const server = createServer((socket) => {
         .catch((err) => {
           const message = err instanceof Error ? err.message : String(err)
           if (!socket.destroyed) socket.write(JSON.stringify({ id, ok: false, error: message }) + '\\n')
+        })
+        .finally(() => {
+          inFlight -= 1
+          finishExitIfIdle()
         })
     }
   })
@@ -318,16 +340,30 @@ server.listen(socketPath, () => {
   } catch {
     // Ignore chmod error
   }
+  try {
+    ownSocketIno = statSync(socketPath).ino
+  } catch {
+    ownSocketIno = null
+  }
 })
 
 const cleanup = () => {
+  if (shuttingDown) return
+  shuttingDown = true
   try {
     server.close()
   } catch {}
   try {
-    if (existsSync(socketPath)) rmSync(socketPath, { force: true })
+    if (existsSync(socketPath) && (ownSocketIno === null || statSync(socketPath).ino === ownSocketIno)) {
+      rmSync(socketPath, { force: true })
+    }
   } catch {}
-  process.exit(0)
+  if (inFlight <= 0) {
+    process.exit(0)
+    return
+  }
+  const forceExit = setTimeout(() => process.exit(0), 10_000)
+  forceExit.unref?.()
 }
 process.on('SIGTERM', cleanup)
 process.on('SIGINT', cleanup)
@@ -385,8 +421,8 @@ export function resolveAntigravitySidecarSpec(
     sockHash
   })
 
-  const calcodeWorktreesDir = join(opts.homeDir ?? homedir(), '.calcode', 'worktrees')
-  const calcodeSharedDir = join(opts.homeDir ?? homedir(), '.calcode', 'shared')
+  const calcodeWorktreesDir = safeRealpath(join(opts.homeDir ?? homedir(), '.calcode', 'worktrees'))
+  const calcodeSharedDir = safeRealpath(join(opts.homeDir ?? homedir(), '.calcode', 'shared'))
   const uriSet = new Set<string>()
   const addDirUri = (dir: string | null | undefined) => {
     const trimmed = dir?.trim()
@@ -396,7 +432,15 @@ export function resolveAntigravitySidecarSpec(
   }
 
   if (hasDedicatedProject) addDirUri(mainRepoDir)
-  if (cleanCwd && cleanCwd !== home) addDirUri(cleanCwd)
+  // Avoid appending per-worktree subdirectories already authorized under ~/.calcode/worktrees
+  // or mainRepoDir, which would rewrite sidecar.json and restart the live bridge on every task.
+  const cwdAlreadyCovered = Boolean(
+    cleanCwd &&
+      ((hasDedicatedProject && mainRepoDir && isWithinDir(mainRepoDir, cleanCwd)) ||
+        isWithinDir(calcodeWorktreesDir, cleanCwd) ||
+        isWithinDir(calcodeSharedDir, cleanCwd))
+  )
+  if (cleanCwd && cleanCwd !== home && !cwdAlreadyCovered) addDirUri(cleanCwd)
   addDirUri(calcodeWorktreesDir)
   addDirUri(calcodeSharedDir)
   for (const extra of opts.extraWritableDirs ?? []) {
@@ -474,8 +518,8 @@ export function ensureAntigravityClientSidecar(
     }
   }
 
-  writeIfChanged(sidecarJsonPath, `${JSON.stringify(spec.sidecarConfig, null, 2)}\n`)
-  writeIfChanged(
+  const updatedJson = writeIfChanged(sidecarJsonPath, `${JSON.stringify(spec.sidecarConfig, null, 2)}\n`)
+  const updatedScript = writeIfChanged(
     join(spec.sidecarDir, 'run-bridge.sh'),
     buildBridgeRunnerShellScript({
       sidecarId: spec.sidecarId,
@@ -484,7 +528,8 @@ export function ensureAntigravityClientSidecar(
     }),
     0o755
   )
-  writeIfChanged(join(spec.sidecarDir, 'bridge.mjs'), BRIDGE_MJS_SOURCE)
+  const updatedBridge = writeIfChanged(join(spec.sidecarDir, 'bridge.mjs'), BRIDGE_MJS_SOURCE)
+  spec.filesUpdated = updatedJson || updatedScript || updatedBridge
   return spec
 }
 
@@ -582,16 +627,23 @@ export function callAntigravitySidecarRpc<T = Record<string, unknown>>(
   })
 }
 
+export async function getAntigravitySidecarPid(
+  socketPath: string,
+  timeoutMs = 1_200
+): Promise<number | null> {
+  try {
+    const res = await callAntigravitySidecarRpc<{ pid?: number }>(socketPath, 'ping', {}, timeoutMs)
+    return typeof res?.pid === 'number' && res.pid > 0 ? res.pid : null
+  } catch {
+    return null
+  }
+}
+
 export async function pingAntigravitySidecar(
   socketPath: string,
   timeoutMs = 1_200
 ): Promise<boolean> {
-  try {
-    const res = await callAntigravitySidecarRpc<{ pid?: number }>(socketPath, 'ping', {}, timeoutMs)
-    return typeof res?.pid === 'number' && res.pid > 0
-  } catch {
-    return false
-  }
+  return (await getAntigravitySidecarPid(socketPath, timeoutMs)) !== null
 }
 
 export function resolveAgyClientRunnerScriptPath(opts?: {
@@ -679,6 +731,26 @@ function readTranscriptLines(transcriptPath: string): string[] {
   }
 }
 
+const WORKER_REPORT_STATUSES = new Set(['ready', 'in_review', 'waiting_human', 'blocked', 'failed'])
+const WORKER_REPORT_BLOCK_RE = /<calcode_worker_report>\s*([\s\S]*?)\s*<\/calcode_worker_report>/gi
+
+function hasValidWorkerReport(text: string): boolean {
+  if (!text.includes('<calcode_worker_report>')) return false
+  for (const match of text.matchAll(WORKER_REPORT_BLOCK_RE)) {
+    const raw = match[1]?.trim()
+    if (!raw) continue
+    try {
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      if (typeof parsed?.status === 'string' && WORKER_REPORT_STATUSES.has(parsed.status)) {
+        return true
+      }
+    } catch {
+      // Ignore malformed JSON blocks or prose examples
+    }
+  }
+  return false
+}
+
 function getConversationDbActivityMs(antigravityAppDataDir: string, conversationId: string): number {
   let latest = 0
   for (const suffix of ['.db', '.db-wal']) {
@@ -687,6 +759,30 @@ function getConversationDbActivityMs(antigravityAppDataDir: string, conversation
     try {
       const st = statSync(p)
       if (suffix === '.db-wal' && st.size === 0) continue
+      if (st.mtimeMs > latest) latest = st.mtimeMs
+    } catch {
+      // Ignore transient stat error
+    }
+  }
+  return latest
+}
+
+function getBackgroundTasksActivityMs(
+  antigravityAppDataDir: string,
+  conversationId: string,
+  activeTaskIds: ReadonlySet<string>
+): number {
+  let latest = 0
+  const prefix = `${conversationId}/`
+  const tasksDir = join(antigravityAppDataDir, 'brain', conversationId, '.system_generated', 'tasks')
+  for (const taskId of activeTaskIds) {
+    if (!taskId.startsWith(prefix)) continue
+    const taskName = taskId.slice(prefix.length)
+    if (!/^[A-Za-z0-9._-]+$/.test(taskName)) continue
+    const logPath = join(tasksDir, `${taskName}.log`)
+    if (!existsSync(logPath)) continue
+    try {
+      const st = statSync(logPath)
       if (st.mtimeMs > latest) latest = st.mtimeMs
     } catch {
       // Ignore transient stat error
@@ -715,6 +811,7 @@ export interface RunAntigravityClientSessionOptions {
   heartbeatIntervalMs?: number
   fallbackSettleMs?: number
   finalDrainDelayMs?: number
+  maxBackgroundIdleWaitMs?: number
   signal?: AbortSignal
   wakeDesktopApp?: (background: boolean) => Promise<void>
   onStdoutLine: (jsonLine: string) => void
@@ -743,14 +840,28 @@ export async function runAntigravityClientSession(
   const homeRoot = opts.homeDir ?? homedir()
   const appDataDir = opts.antigravityAppDataDir ?? join(homeRoot, '.gemini', 'antigravity')
   const wakeApp = opts.wakeDesktopApp ?? defaultWakeAntigravityApp
-  const spec = ensureAntigravityClientSidecar({
+  const sidecarOpts: ResolveAntigravitySidecarOptions = {
     cwd: opts.cwd,
     projectName: opts.projectName,
     extraWritableDirs: opts.extraWritableDirs,
     homeDir: homeRoot,
     sidecarsBaseDir: opts.sidecarsBaseDir,
     bridgeSocketDir: opts.bridgeSocketDir
-  })
+  }
+  const preview = resolveAntigravitySidecarSpec(sidecarOpts)
+  const beforePid = await getAntigravitySidecarPid(preview.socketPath, 500)
+  const spec = ensureAntigravityClientSidecar(sidecarOpts)
+
+  // Updating sidecar.json / bridge.mjs causes Antigravity to restart a live sidecar.
+  // Wait briefly for the new bridge PID so new_conversation does not hit the dying process.
+  if (spec.filesUpdated && beforePid !== null && !opts.signal?.aborted) {
+    const settleDeadline = Date.now() + 2_500
+    while (!opts.signal?.aborted && Date.now() < settleDeadline) {
+      await sleep(120, opts.signal)
+      const nextPid = await getAntigravitySidecarPid(spec.socketPath, 400)
+      if (nextPid !== null && nextPid !== beforePid) break
+    }
+  }
 
   let ready = await pingAntigravitySidecar(spec.socketPath)
   if (!ready) {
@@ -806,17 +917,40 @@ export async function runAntigravityClientSession(
   let conversationId = opts.conversationId?.trim() || ''
   let baselineLineCount = 0
 
+  const isPreConnectBridgeError = (err: unknown): boolean => {
+    const msg = err instanceof Error ? err.message : String(err)
+    return /Bridge socket not found|ECONNREFUSED|ENOENT/i.test(msg)
+  }
+
   try {
     if (opts.purpose === 'launch') {
-      const created = await callAntigravitySidecarRpc<{ conversationId: string }>(
-        spec.socketPath,
-        'new_conversation',
-        {
-          ...(opts.title?.trim() ? { title: opts.title.trim() } : {}),
-          ...(effectiveModel ? { model: effectiveModel } : {}),
-          prompt: effectivePrompt
+      const rpcParams = {
+        ...(opts.title?.trim() ? { title: opts.title.trim() } : {}),
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        prompt: effectivePrompt
+      }
+      let created: { conversationId: string }
+      try {
+        created = await callAntigravitySidecarRpc<{ conversationId: string }>(
+          spec.socketPath,
+          'new_conversation',
+          rpcParams
+        )
+      } catch (firstErr) {
+        if (!isPreConnectBridgeError(firstErr) || opts.signal?.aborted) throw firstErr
+        const retryDeadline = Date.now() + 5_000
+        let recovered = false
+        while (!recovered && !opts.signal?.aborted && Date.now() < retryDeadline) {
+          await sleep(200, opts.signal)
+          recovered = await pingAntigravitySidecar(spec.socketPath, 500)
         }
-      )
+        if (!recovered) throw firstErr
+        created = await callAntigravitySidecarRpc<{ conversationId: string }>(
+          spec.socketPath,
+          'new_conversation',
+          rpcParams
+        )
+      }
       conversationId = created.conversationId
     } else {
       if (!conversationId) {
@@ -863,6 +997,7 @@ export async function runAntigravityClientSession(
   const heartbeatIntervalMs = opts.heartbeatIntervalMs ?? 30_000
   const fallbackSettleMs = opts.fallbackSettleMs ?? 1_200
   const finalDrainDelayMs = opts.finalDrainDelayMs ?? 250
+  const maxBackgroundIdleWaitMs = opts.maxBackgroundIdleWaitMs ?? 10 * 60_000
   const startedAt = Date.now()
   let lastStdoutAt = startedAt
   const emitStdout = (line: string) => {
@@ -884,16 +1019,22 @@ export async function runAntigravityClientSession(
   let processedLines = baselineLineCount
   const emittedStepKeys = new Set<string>()
   const responseParts: string[] = []
+  const activeBackgroundTasks = new Set<string>()
+  let sawWorkerReport = false
+  let awaitingPostSystemReply = false
+  let systemWakeAt = 0
   let latestErrorText = ''
   let sawUserInput = false
   let sawRunning = false
   let sawFinalModelReplyAt = 0
   let lastTranscriptAdvanceAt = startedAt
+  let lastBackgroundActivityAt = startedAt
 
   const drainTranscript = () => {
     const lines = readTranscriptLines(transcriptPath)
     if (lines.length <= processedLines) return
     lastTranscriptAdvanceAt = Date.now()
+    lastBackgroundActivityAt = Math.max(lastBackgroundActivityAt, lastTranscriptAdvanceAt)
     for (let i = processedLines; i < lines.length; i += 1) {
       let entry: Record<string, unknown>
       try {
@@ -908,6 +1049,9 @@ export async function runAntigravityClientSession(
         sawUserInput = true
         sawFinalModelReplyAt = 0
         latestErrorText = ''
+        activeBackgroundTasks.clear()
+        sawWorkerReport = false
+        awaitingPostSystemReply = false
         continue
       }
       if (type === 'ERROR_MESSAGE') {
@@ -915,12 +1059,34 @@ export async function runAntigravityClientSession(
         // Ignore transient `(attempt N)` retry errors that Antigravity automatically retries.
         if (rawErr && !/\(attempt\s+\d+\)/i.test(rawErr)) {
           latestErrorText = rawErr
+          awaitingPostSystemReply = false
+        }
+        continue
+      }
+      if (source === 'SYSTEM' && type === 'SYSTEM_MESSAGE') {
+        const sysText = extractTranscriptContentText(entry.content)
+        let resolvedAny = false
+        for (const match of sysText.matchAll(/\bsender=([^\s\]]+)/g)) {
+          if (match[1] && activeBackgroundTasks.delete(match[1])) resolvedAny = true
+        }
+        for (const match of sysText.matchAll(/Task id "([^"]+)" finished/g)) {
+          if (match[1] && activeBackgroundTasks.delete(match[1])) resolvedAny = true
+        }
+        if (resolvedAny) {
+          awaitingPostSystemReply = true
+          systemWakeAt = Date.now()
+          sawFinalModelReplyAt = 0
         }
         continue
       }
       if (source === 'MODEL' && type === 'PLANNER_RESPONSE' && status === 'DONE') {
         latestErrorText = ''
+        awaitingPostSystemReply = false
         const text = extractTranscriptContentText(entry.content).trim()
+        const toolCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : []
+        if (toolCalls.length === 0 && hasValidWorkerReport(text)) {
+          sawWorkerReport = true
+        }
         const stepKey = `${i}:${String(entry.step_index ?? i)}`
         if (text && !emittedStepKeys.has(stepKey)) {
           emittedStepKeys.add(stepKey)
@@ -938,7 +1104,6 @@ export async function runAntigravityClientSession(
             })
           )
         }
-        const toolCalls = Array.isArray(entry.tool_calls) ? entry.tool_calls : []
         const isAskQuestionOnly =
           toolCalls.length > 0 &&
           toolCalls.every((tc) => {
@@ -954,10 +1119,41 @@ export async function runAntigravityClientSession(
           sawFinalModelReplyAt = 0
         }
       } else if (source === 'MODEL') {
+        if (type === 'GENERIC') {
+          const genericText = extractTranscriptContentText(entry.content)
+          if (status === 'RUNNING') {
+            const bgMatch = /Tool is running as a background task with task id:\s*([^\s\n]+)/i.exec(genericText)
+            const taskId = bgMatch?.[1]
+            if (taskId && taskId.startsWith(`${conversationId}/`)) {
+              activeBackgroundTasks.add(taskId)
+            }
+          }
+          for (const match of genericText.matchAll(
+            /Task(?:\s+id)?\s+"?([^\s"]+)"?\s+(?:killed|stopped|cancelled|terminated|finished)/gi
+          )) {
+            if (match[1]) activeBackgroundTasks.delete(match[1])
+          }
+        }
         sawFinalModelReplyAt = 0
       }
     }
     processedLines = lines.length
+  }
+
+  const isWaitingForBackgroundWork = () => {
+    if (sawWorkerReport) return false
+    const now = Date.now()
+    if (activeBackgroundTasks.size > 0) {
+      const dbMtime = getConversationDbActivityMs(appDataDir, conversationId)
+      const taskLogMtime = getBackgroundTasksActivityMs(appDataDir, conversationId, activeBackgroundTasks)
+      lastBackgroundActivityAt = Math.max(lastBackgroundActivityAt, lastTranscriptAdvanceAt, dbMtime, taskLogMtime)
+      if (maxBackgroundIdleWaitMs > 0 && now - lastBackgroundActivityAt >= maxBackgroundIdleWaitMs) {
+        return false
+      }
+      return true
+    }
+    if (awaitingPostSystemReply && now - systemWakeAt < 10_000) return true
+    return false
   }
 
   while (!opts.signal?.aborted) {
@@ -981,21 +1177,34 @@ export async function runAntigravityClientSession(
 
     if (runState === 'RUN_STATE_RUNNING' || runState === 'RUN_STATE_CANCELLING') {
       sawRunning = true
+      lastBackgroundActivityAt = Date.now()
       maybeEmitHeartbeat(runState)
       continue
     }
 
     if (runState === 'RUN_STATE_IDLE') {
+      if (isWaitingForBackgroundWork()) {
+        maybeEmitHeartbeat('WAITING_BACKGROUND_TASK')
+        continue
+      }
       const elapsed = Date.now() - startedAt
       if (sawRunning || sawUserInput || responseParts.length > 0 || latestErrorText || elapsed >= 2_500) {
         await sleep(finalDrainDelayMs, opts.signal)
         drainTranscript()
+        if (isWaitingForBackgroundWork()) {
+          maybeEmitHeartbeat('WAITING_BACKGROUND_TASK')
+          continue
+        }
         break
       }
       continue
     }
 
     // Fallback when Language Server runState is unavailable: wait for terminal model reply or error + quiet window.
+    if (isWaitingForBackgroundWork()) {
+      maybeEmitHeartbeat('WAITING_BACKGROUND_TASK')
+      continue
+    }
     const now = Date.now()
     const dbMtime = getConversationDbActivityMs(appDataDir, conversationId)
     const lastActivity = Math.max(lastTranscriptAdvanceAt, dbMtime)
@@ -1004,6 +1213,7 @@ export async function runAntigravityClientSession(
     }
     if (sawFinalModelReplyAt > 0 && now - lastActivity >= fallbackSettleMs) {
       drainTranscript()
+      if (isWaitingForBackgroundWork()) continue
       break
     }
     if (latestErrorText && responseParts.length === 0 && now - lastActivity >= fallbackSettleMs) {

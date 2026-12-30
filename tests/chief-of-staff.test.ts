@@ -143,4 +143,28 @@ describe('Task 6: ChiefOfStaffService deterministic briefings & interruption gua
     })
     expect(third.action).toBe('DELIVER')
   })
+
+  it('surfaces pending daily budget holds in briefing waitingCount and topActions', async () => {
+    const tag = db.upsertTag({ name: '示例项目迁移', projectId: null, handoffMode: 'managed' })
+    const budgetedCos = new ChiefOfStaffService({
+      cache: db,
+      listTriageItems: () => [],
+      listDailyBudgetReviews: () => [
+        {
+          tagId: tag.id,
+          key: 'budget-key-1',
+          titles: ['步骤 1', '步骤 2'],
+          reason: '今日总预算已达上限（$20.00 / $15.00），新任务派发已暂停'
+        }
+      ]
+    })
+    const brief = await budgetedCos.buildDeterministicBriefing({ kind: 'morning', nowMs: T_1040 })
+    expect(brief.metrics.waitingCount).toBe(1)
+    expect(brief.topActions[0]).toMatchObject({
+      kind: 'unblock',
+      title: '示例项目迁移',
+      targetKey: `budget:${tag.id}`
+    })
+    expect(brief.topActions[0].reason).toContain('今日总预算已达上限')
+  })
 })
