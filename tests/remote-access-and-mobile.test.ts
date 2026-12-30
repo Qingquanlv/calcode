@@ -541,7 +541,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     const layout = mobileGanttMod.ganttLabelLayout as (
       left: number, width: number, scroll: number, viewport: number
     ) => { visibleWidth: number; labelBefore: boolean; labelWidth: number }
-    for (const width of [320, 360, 411]) {
+    for (const width of [320, 360, 411, 424]) {
       expect(columnWidth('week', width, 1) * 7).toBeCloseTo(width)
       expect(columnWidth('3day', width, 1) * 3).toBeCloseTo(width)
       expect(columnWidth('day', width, 0.65)).toBeGreaterThanOrEqual(44)
@@ -549,6 +549,34 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(layout(50, 300, 300, 360)).toEqual({ visibleWidth: 50, labelBefore: false, labelWidth: 280 })
     expect(layout(600, 300, 300, 360)).toEqual({ visibleWidth: 60, labelBefore: true, labelWidth: 280 })
     expect(layout(100, 900, 300, 360).visibleWidth).toBe(360)
+  })
+
+  it('keeps short and clipped Gantt bars inside the timeline on phones', () => {
+    const bounds = mobileGanttMod.ganttBarBounds as (
+      left: number, duration: number, width: number
+    ) => { barLeft: number; barWidth: number }
+    for (const width of [320, 424, 424.35]) {
+      const last = bounds(width - 1, 1, width)
+      expect(last.barWidth).toBeCloseTo(32)
+      expect(last.barLeft + last.barWidth).toBeCloseTo(width)
+      expect(bounds(width - 70, 100, width).barWidth).toBeCloseTo(70)
+      expect(bounds(10, 60, width)).toEqual({ barLeft: 10, barWidth: 60 })
+    }
+  })
+
+  it('fits whole calendar title lines within the card after padding and time', () => {
+    const layout = mobileCalendarMod.timedLabelLayout as (
+      height: number, compact: boolean, showTime: boolean
+    ) => { titleLines: number; lineHeight: number; timeVisible: boolean }
+    expect(layout(56, true, false).titleLines).toBe(3)
+    expect(layout(56, true, true).titleLines).toBe(2)
+    for (const height of [24, 26, 44, 56, 58, 86]) {
+      for (const compact of [true, false]) {
+        const { titleLines, lineHeight, timeVisible } = layout(height, compact, true)
+        expect(titleLines).toBeGreaterThanOrEqual(1)
+        expect(titleLines * lineHeight + (timeVisible ? 16 : 0) + 6).toBeLessThanOrEqual(height)
+      }
+    }
   })
 
   it('preserves accessible time ranges but gives short calendar cards only a title', () => {
@@ -1372,6 +1400,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
 
     const androidHtml = buildAndroidMod.patchAndroidIndexHtml(desktopHtml)
     expect(androidHtml).toContain('viewport-fit=cover')
+    expect(androidHtml).toContain('interactive-widget=resizes-content')
     expect(androidHtml).toContain("connect-src 'self' https: http: ws://localhost:* http://localhost:*")
 
     // Downlevel Tailwind v4 CSS for older Android WebViews (Chrome < 99 lacks @layer, < 104 lacks translate, < 111 lacks oklch)
@@ -1391,6 +1420,71 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(downleveled).toContain('max-height:88vh')
     expect(downleveled).toMatch(/transform:translate\(var\(--tw-translate-x,\s*0\),\s*var\(--tw-translate-y,\s*0\)\)/)
     expect(downleveled).toContain('.card>span')
+  })
+
+  it('delivers native Android dictation and actionable errors locally without forwarding audio to the host', async () => {
+    const invoke = vi.fn(() => JSON.stringify({ ok: true, result: { ok: true } }))
+    const runtime = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      AndroidCalCodeBridge: { invoke },
+      __calcodeDispatchNativeEvent: vi.fn() as (channel: string, payload: string) => void
+    }
+    vi.stubGlobal('window', runtime)
+    const fetchImpl = vi.fn()
+    const client = new RemoteClientController({ storage: createMemoryStorage(), fetchImpl })
+    const onVoice = vi.fn()
+    const emit = (event: object) => runtime.__calcodeDispatchNativeEvent(IPC_EVENTS.onVoiceInputEvent, JSON.stringify([event]))
+    try {
+      client.api.onVoiceInputEvent(onVoice)
+      await expect(client.api.startVoiceInput('zh-CN')).resolves.toEqual({ ok: true })
+      expect(invoke).toHaveBeenCalledWith('voice:start', '["zh-CN"]')
+      emit({ type: 'partial', text: '测试' })
+      await client.api.stopVoiceInput()
+      expect(invoke).toHaveBeenLastCalledWith('voice:stop', '[]')
+      emit({ type: 'final', text: '测试完成' })
+      expect(onVoice.mock.calls).toEqual([[{ type: 'partial', text: '测试' }], [{ type: 'final', text: '测试完成' }]])
+      for (const [reason, message] of [
+        ['retry-system', '再点一次麦克风'],
+        ['no-match', '靠近麦克风'],
+        ['permission', '系统设置'],
+        ['unavailable', '输入法听写']
+      ]) {
+        emit({ type: 'error', error: reason })
+        expect(onVoice).toHaveBeenLastCalledWith({ type: 'error', error: expect.stringContaining(message) })
+      }
+      expect(fetchImpl).not.toHaveBeenCalled()
+    } finally {
+      client.dispose()
+    }
+  })
+
+  it('keeps the Android recognizer open for final results and recovers partial text on no match', () => {
+    const root = resolve(process.cwd(), 'android/app/src/main')
+    const bridge = readFileSync(resolve(root, 'java/com/calcode/android/CalCodeBridge.kt'), 'utf8')
+    const manifest = readFileSync(resolve(root, 'AndroidManifest.xml'), 'utf8')
+    const endOfSpeech = bridge.slice(bridge.indexOf('override fun onEndOfSpeech'), bridge.indexOf('override fun onError'))
+    expect(endOfSpeech).toContain('waitForProvider()')
+    expect(endOfSpeech).not.toContain('voiceEvent("stopped"')
+    expect(bridge).toContain('SpeechRecognizer.ERROR_NO_MATCH')
+    expect(bridge).toContain('voiceEvent("final", lastPartial)')
+    expect(bridge).toContain('firstOrNull { it.isNotBlank() }')
+    expect(bridge).not.toContain('Speech error (')
+    expect(manifest).toContain('android.speech.action.RECOGNIZE_SPEECH')
+  })
+
+  it('sizes the Android WebView through its parent and handles the IME inset only once', () => {
+    const root = resolve(process.cwd(), 'android/app/src/main')
+    const activity = readFileSync(resolve(root, 'java/com/calcode/android/MainActivity.kt'), 'utf8')
+    const manifest = readFileSync(resolve(root, 'AndroidManifest.xml'), 'utf8')
+    expect(manifest).toContain('android:windowSoftInputMode="adjustResize"')
+    expect(activity).toContain('addView(webView)')
+    expect(activity).not.toContain('setContentView(webView)')
+    expect(activity).toContain('ViewCompat.setOnApplyWindowInsetsListener(viewport)')
+    expect(activity).toContain('insets.getInsets(ime).bottom')
+    expect(activity).toContain('view.setPadding(sysBars.left, 0, sysBars.right, keyboardHeight)')
+    expect(activity).toContain('(sysBars.bottom - keyboardHeight).coerceAtLeast(0)')
+    expect(activity).toContain('setInsets(bars or ime, Insets.NONE)')
   })
 
   it('ships complete Android native shell assets (Deep Link, RECORD_AUDIO permission, Edge-to-Edge Insets, ProGuard, Gradle wrapper)', () => {

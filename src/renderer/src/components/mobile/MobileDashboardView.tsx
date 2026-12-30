@@ -3,8 +3,8 @@ import {
   ArrowLeft,
   BarChart3,
   ChevronDown,
+  ChevronRight,
   RefreshCw,
-  Sparkles,
   Tag,
   X
 } from 'lucide-react'
@@ -16,6 +16,7 @@ import type {
   DashboardSnapshot,
   DashboardSubtaskRow,
   DashboardTaskRow,
+  DeterministicBriefing,
   ToolType
 } from '../../../../shared/types'
 import {
@@ -47,9 +48,20 @@ import {
 import { formatDateTimeShort } from '../../utils/gantt-math'
 import { STATUS_META } from '../../utils/ui-tokens'
 import { TaskMetaBadges } from '../TaskMetaBadges'
+import type { BriefingPeriod } from '../../hooks/useChiefOfStaff'
+import { BriefingControls } from '../BriefingCard'
 import { taskStyles } from './mobile-tasks'
 
+export type MobileDashboardSection = 'overview' | 'briefing'
+
 export interface MobileDashboardViewProps {
+  briefing?: DeterministicBriefing | null
+  briefingPeriod?: BriefingPeriod
+  onBriefingPeriodChange?: (period: BriefingPeriod) => void
+  briefingOpen?: boolean
+  onToggleBriefing?: () => void
+  onOpenMemoryGovernance?: () => void
+  memoryPendingCount?: number
   renderHeader?: (heading?: ReactNode) => ReactNode
   onBack: () => void
   onOpenMainChat?: (draftText?: string) => void
@@ -102,13 +114,74 @@ function MobileKpiCard({
   )
 }
 
-export function MobileDashboardView({
-  renderHeader = (heading) => heading,
-  onBack,
+function DashboardBriefing({
+  briefing,
+  briefingPeriod = 'morning',
+  onBriefingPeriodChange,
+  briefingOpen,
+  onToggleBriefing,
   onOpenMainChat,
-  onSelectSubtask,
-  isReadOnly = false
+  onOpenMemoryGovernance,
+  memoryPendingCount = 0
 }: MobileDashboardViewProps) {
+  if (!briefing) return null
+  const { waitingCount, activeConcurrency } = briefing.metrics
+  return (
+    <section className="sectionwrap briefing" data-mobile-cos-briefing="">
+      <h2>
+        <button type="button" className="briefing-toggle" onClick={onToggleBriefing} aria-expanded={briefingOpen}>
+          {briefing.kind === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}
+          {!briefingOpen && <small>{t('{0} 项待处理', waitingCount)}</small>}
+          <ChevronDown size={16} />
+        </button>
+      </h2>
+      {briefingOpen && (
+        <>
+          <div className="briefing-metrics">
+            {onBriefingPeriodChange && (
+              <BriefingControls briefing={briefing} period={briefingPeriod} onChange={onBriefingPeriodChange} />
+            )}
+            <span>{t('并发 {0}', activeConcurrency)}</span>
+          </div>
+          <p className="briefing-headline">{briefing.headline}</p>
+          {briefing.topActions.length > 0 && (
+            <ol className="briefing-list">
+              {briefing.topActions.slice(0, 3).map((action) => (
+                <li key={action.targetKey}>
+                  <div>{action.title}</div>
+                  <div>{action.reason}</div>
+                </li>
+              ))}
+            </ol>
+          )}
+          <div className="briefing-actions">
+            {onOpenMainChat && (
+              <button type="button" data-mobile-briefing-chat="" className="link" onClick={() => onOpenMainChat()}>
+                {t('进入主会话')}
+                <ChevronRight size={14} />
+              </button>
+            )}
+            {onOpenMemoryGovernance && (
+              <button type="button" data-mobile-briefing-memory="" className="more" onClick={onOpenMemoryGovernance}>
+                {t('记忆治理')}
+                {memoryPendingCount > 0 ? ` · ${memoryPendingCount}` : ''}
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
+export function MobileDashboardView(props: MobileDashboardViewProps) {
+  const {
+    renderHeader = (heading) => heading,
+    onBack,
+    onOpenMainChat,
+    onSelectSubtask,
+    isReadOnly = false
+  } = props
   const locale = getLocale()
   const [range, setRange] = useState<MobileDashboardRange>('today')
   const [dim, setDim] = useState<MobileDashboardDim>('task')
@@ -222,7 +295,7 @@ export function MobileDashboardView({
         <div className="md-tag-top">
           <span className="md-tag-name">
             <Tag size={14} />
-            <span className="truncate">{dashboardTaskGroupLabel(task.name)}</span>
+            <span className="break-words min-w-0">{dashboardTaskGroupLabel(task.name)}</span>
           </span>
           <span className={`md-tag-done ${allDone ? 'is-done' : ''}`}>
             {task.doneSubtasks}/{task.totalSubtasks}
@@ -291,6 +364,8 @@ export function MobileDashboardView({
         className="mw mobile-dashboard flex-1 min-h-0 mobile-scroll-y pb-6"
         data-mobile-dashboard=""
       >
+        {/* The briefing covers the whole workspace, independent of KPI filters and loading. */}
+        <DashboardBriefing {...props} />
         <div className="md-controls">
           <div className="views" data-mobile-dashboard-range="">
             {(
@@ -399,7 +474,7 @@ export function MobileDashboardView({
         ) : snapshot && kpiNotes ? (
           <>
             <section className="sectionwrap">
-              <div className="mt-3 grid grid-cols-2 gap-2">
+              <div className="grid grid-cols-2 gap-x-5">
                 <MobileKpiCard title={t('任务交付')} card={snapshot.subtaskKpis[0]} note={kpiNotes.delivery} />
                 <MobileKpiCard title={t('任务按时率')} card={snapshot.taskKpis[1]} note={kpiNotes.ontime} />
                 <MobileKpiCard title={t('任务平均耗时')} card={snapshot.subtaskKpis[1]} note={kpiNotes.avgDuration} />
@@ -414,8 +489,8 @@ export function MobileDashboardView({
               </div>
             </section>
 
-            <section className="sectionwrap mt-3">
-              <div className="md-card space-y-2.5">
+            <section className="sectionwrap mt-2">
+              <div className="md-card space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="text-sm font-semibold" style={{ color: 'var(--ink)' }}>
@@ -433,7 +508,6 @@ export function MobileDashboardView({
                       onClick={() => onOpenMainChat(buildKpiDiagnosisPrompt(snapshot))}
                       className="md-chat-btn"
                     >
-                      <Sparkles size={13} />
                       <span>{t('去主会话诊断')}</span>
                     </button>
                   )}
@@ -497,7 +571,7 @@ export function MobileDashboardView({
               </div>
 
               {dim === 'task' && (
-                <div className="space-y-2 mt-3" data-mobile-dashboard-tags="">
+                <div className="mt-1" data-mobile-dashboard-tags="">
                   {snapshot.tasks.length === 0 ? (
                     <p className="empty">{t('当前范围暂无标签统计')}</p>
                   ) : (
@@ -553,7 +627,7 @@ export function MobileDashboardView({
                   {filteredSubtasks.length === 0 ? (
                     <p className="empty">{t('当前筛选范围内没有任务')}</p>
                   ) : (
-                    <div className="space-y-2">
+                    <div>
                       {filteredSubtasks.map((s) => {
                         const display = resolveSubtaskDisplay(s, statusFilter)
                         const primaryLabel = formatSubtaskSessionLabel(
@@ -573,7 +647,7 @@ export function MobileDashboardView({
                             <div className="flex items-start justify-between gap-2">
                               <div className="flex items-center gap-1.5 min-w-0">
                                 <TaskMetaBadges priority={s.priority} showSource={false} size="xs" />
-                                <span className="font-semibold text-[14px] truncate" style={{ color: 'var(--ink)' }}>
+                                <span className="font-medium text-[15px] min-w-0 break-words" style={{ color: 'var(--ink)' }}>
                                   {s.title}
                                 </span>
                               </div>
@@ -625,7 +699,7 @@ export function MobileDashboardView({
 
               {dim === 'ai' && (
                 <div className="space-y-2.5 mt-3" data-mobile-dashboard-ai="">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-2 gap-x-5">
                     <div className="md-mini-stat">
                       <span>{t('Prompt Cache 命中率')}</span>
                       <b className="tabular-nums" style={{ color: 'var(--teal)' }}>

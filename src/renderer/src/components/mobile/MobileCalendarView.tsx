@@ -43,21 +43,33 @@ function colorForEvent(ev: CalendarEventItem): string {
   return PALETTE[Math.abs(hash) % PALETTE.length]
 }
 
+export function timedLabelLayout(height: number, compact: boolean, showTime: boolean) {
+  // Reserve the card's two 3px insets and one full time row when visible.
+  const timeVisible = showTime && height >= (compact ? 56 : 58)
+  const lineHeight = compact ? 16 : 18
+  const titleLines = Math.max(1, Math.floor((height - 6 - (timeVisible ? 16 : 0)) / lineHeight))
+  return { timeVisible, lineHeight, titleLines }
+}
+
 function TimedEventLabel({ event, height, compact = false, showTime = true }: {
   event: CalendarEventItem
   height: number
   compact?: boolean
   showTime?: boolean
 }) {
+  const { timeVisible, lineHeight, titleLines } = timedLabelLayout(height, compact, showTime)
   return (
     <>
       {/* Keep the grid and current-time line behind an opaque card, including in dark mode. */}
       <span aria-hidden className="absolute inset-0 opacity-[0.13] pointer-events-none" style={{ backgroundColor: colorForEvent(event) }} />
       <span className="sticky top-[3px] w-full shrink-0">
-        <span className={`w-full font-semibold [overflow-wrap:anywhere] ${compact ? 'text-mobile-meta leading-[17px]' : 'text-sm leading-[18px]'} ${height < 44 ? 'block truncate' : 'line-clamp-2'}`}>
+        <span
+          className={`w-full font-medium [overflow-wrap:anywhere] overflow-hidden ${compact ? 'text-xs' : 'text-sm'}`}
+          style={{ display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: titleLines, lineHeight: `${lineHeight}px` }}
+        >
           {event.title}
         </span>
-        {showTime && height >= (compact ? 56 : 58) && (
+        {timeVisible && (
           // Fit whole time fields on one line. On narrow cards the end time wraps out of view.
           <span className="flex flex-wrap h-4 overflow-hidden text-xs leading-4 tabular-nums whitespace-nowrap text-[var(--m-text-secondary)]">
             <span>{clock(event.startAt)}</span>
@@ -234,7 +246,7 @@ export function MobileCalendarView({
   const [gridWidth, setGridWidth] = useState(0)
   useEffect(() => {
     const grid = gridRef.current
-    if (!grid || singleDay) return
+    if (!grid) return
     const observer = new ResizeObserver(() => setGridWidth(grid.clientWidth))
     observer.observe(grid)
     return () => observer.disconnect()
@@ -463,8 +475,7 @@ export function MobileCalendarView({
             <div
               className="py-14 text-center rounded-3xl space-y-2"
               style={{
-                backgroundColor: 'var(--m-surface)',
-                border: '1px solid var(--m-border)'
+                backgroundColor: 'var(--m-surface)'
               }}
             >
               <CalendarIcon className="w-9 h-9 mx-auto opacity-45" />
@@ -473,7 +484,7 @@ export function MobileCalendarView({
                 <button
                   type="button"
                   onClick={() => onCreateAtSlot(anchorMs + 9 * 3600_000)}
-                  className="min-h-[40px] px-4 rounded-full text-sm font-medium text-white inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                  className="min-h-11 px-4 rounded-lg text-sm font-medium text-white inline-flex items-center gap-1 cursor-pointer touch-manipulation"
                   style={{ backgroundColor: 'var(--m-solid)' }}
                 >
                   <Plus className="w-4 h-4" />
@@ -505,15 +516,14 @@ export function MobileCalendarView({
                         key={ev.eventId}
                         type="button"
                         onClick={() => openEvent(ev)}
-                        className="w-full text-left px-3 py-1.5 rounded-xl flex items-start gap-2.5 cursor-pointer touch-manipulation"
+                        className="w-full text-left px-2.5 py-1.5 rounded-lg flex items-start gap-2.5 cursor-pointer touch-manipulation"
                         style={{
-                          backgroundColor: 'var(--m-surface)',
-                          border: '1px solid var(--m-border)'
+                          backgroundColor: 'var(--m-surface)'
                         }}
                       >
                         <div className="w-1 self-stretch rounded-full shrink-0" style={{ backgroundColor: color }} />
                         <div className="min-w-0 flex-1">
-                          <div className="text-base font-semibold truncate">{ev.title}</div>
+                          <div className="text-mobile-body font-medium [overflow-wrap:anywhere]">{ev.title}</div>
                           <div className="text-mobile-meta flex items-center gap-2" style={{ color: 'var(--m-text-secondary)' }}>
                             <span className="shrink-0">
                               {ev.allDay
@@ -556,7 +566,7 @@ export function MobileCalendarView({
                     type="button"
                     onClick={() => setAnchorMs(dMs)}
                     aria-pressed={selected}
-                    className="h-11 rounded-xl flex flex-col items-center justify-center cursor-pointer touch-manipulation"
+                    className="h-11 rounded-lg flex flex-col items-center justify-center cursor-pointer touch-manipulation"
                     style={
                       selected
                         ? { backgroundColor: 'var(--m-solid)', color: '#FFFFFF' }
@@ -618,7 +628,7 @@ export function MobileCalendarView({
                       {d.toLocaleDateString(getLocale(), { weekday: 'short' })}
                     </div>
                     <div
-                      className="flex items-center justify-center gap-0.5 text-[18px] font-bold leading-tight tabular-nums"
+                      className="flex items-center justify-center gap-0.5 text-base font-semibold leading-tight tabular-nums"
                       style={{ color: today ? 'var(--m-primary)' : 'var(--m-text-primary)' }}
                     >
                       {d.getDate()}
@@ -746,7 +756,8 @@ export function MobileCalendarView({
                         const color = colorForEvent(event)
                         const widthPct = 100 / colCount
                         const laneWidth = gridWidth / timelineDays.length / colCount
-                        const narrow = !singleDay && laneWidth < 44
+                        const narrow = gridWidth > 0 && laneWidth < 44
+                        const compact = !singleDay || (gridWidth > 0 && laneWidth < 150)
                         const gap = singleDay ? 4 : 3
                         const height = singleDay ? heightPx : Math.max(24, heightPx - 2)
                         return (
@@ -765,7 +776,7 @@ export function MobileCalendarView({
                               setDragState(null)
                             }}
                             className={`absolute py-[3px] text-left flex flex-col overflow-clip cursor-pointer select-none ${
-                              singleDay ? 'rounded-xl px-1.5 shadow-xs' : narrow ? 'rounded items-center' : 'rounded-lg px-1 shadow-2xs'
+                              narrow ? 'rounded items-center' : compact ? 'rounded px-0.5' : 'rounded-md px-1.5'
                             }`}
                             style={{
                               top: singleDay ? topPx : topPx + 1,
@@ -773,7 +784,7 @@ export function MobileCalendarView({
                               left: `calc(${col * widthPct}% + ${gap / 2}px)`,
                               width: `calc(${widthPct}% - ${gap}px)`,
                               backgroundColor: 'var(--m-surface)',
-                              borderLeft: `3px solid ${color}`,
+                              borderLeft: `2px solid ${color}`,
                               color: 'var(--m-text-primary)',
                               zIndex: isDragging ? 30 : 10,
                               opacity: isDragging ? 0.92 : 1,
@@ -785,14 +796,19 @@ export function MobileCalendarView({
                             {narrow ? (
                               <>
                                 <span className="absolute inset-0 opacity-20" style={{ backgroundColor: color }} />
-                                {laneWidth >= 23 && heightPx >= 48 && (
+                                {laneWidth >= 23 && height >= 48 && (
                                   <span className="sticky top-1 text-xs font-semibold tabular-nums [writing-mode:vertical-rl]">
                                     {clock(event.startAt)}
                                   </span>
                                 )}
                               </>
                             ) : (
-                              <TimedEventLabel event={event} height={height} compact={!singleDay} showTime={singleDay || laneWidth >= 58} />
+                              <TimedEventLabel
+                                event={event}
+                                height={height}
+                                compact={compact}
+                                showTime={gridWidth ? laneWidth >= 58 : singleDay}
+                              />
                             )}
                           </button>
                         )
@@ -830,7 +846,7 @@ export function MobileCalendarView({
                     key={cell.ms}
                     type="button"
                     onClick={() => setAnchorMs(cell.ms)}
-                    className="h-10 rounded-xl flex flex-col items-center justify-center gap-0.5 cursor-pointer touch-manipulation"
+                    className="h-10 rounded-lg flex flex-col items-center justify-center gap-0.5 cursor-pointer touch-manipulation"
                     style={{
                       backgroundColor: selected
                         ? 'var(--m-solid)'
@@ -870,7 +886,7 @@ export function MobileCalendarView({
                 <button
                   type="button"
                   onClick={() => onCreateAtSlot(anchorMs + 9 * 3600_000)}
-                  className="min-h-[34px] px-3 rounded-full text-mobile-meta font-medium inline-flex items-center gap-1 cursor-pointer touch-manipulation"
+                  className="min-h-10 px-3 rounded-lg text-mobile-meta font-medium inline-flex items-center gap-1 cursor-pointer touch-manipulation"
                   style={{
                     backgroundColor: 'var(--m-primary-container)',
                     color: 'var(--m-on-primary-container)'
@@ -887,7 +903,6 @@ export function MobileCalendarView({
                 className="py-8 text-center rounded-2xl text-sm"
                 style={{
                   backgroundColor: 'var(--m-surface)',
-                  border: '1px solid var(--m-border)',
                   color: 'var(--m-text-muted)'
                 }}
               >
@@ -901,15 +916,14 @@ export function MobileCalendarView({
                     key={ev.eventId}
                     type="button"
                     onClick={() => openEvent(ev)}
-                    className="w-full text-left px-3 py-1.5 rounded-xl flex items-center gap-2.5 cursor-pointer touch-manipulation"
+                    className="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 cursor-pointer touch-manipulation"
                     style={{
-                      backgroundColor: 'var(--m-surface)',
-                      border: '1px solid var(--m-border)'
+                      backgroundColor: 'var(--m-surface)'
                     }}
                   >
                     <div className="w-1 h-8 rounded-full shrink-0" style={{ backgroundColor: color }} />
                     <div className="min-w-0 flex-1">
-                      <div className="text-base font-semibold truncate">{ev.title}</div>
+                      <div className="text-mobile-body font-medium [overflow-wrap:anywhere]">{ev.title}</div>
                       <div className="text-mobile-meta truncate" style={{ color: 'var(--m-text-secondary)' }}>
                         {ev.allDay ? t('全天') : `${clock(ev.startAt)} - ${clock(ev.endAt)}`}
                         {ev.projectName ? ` · ${ev.projectName}` : ''}

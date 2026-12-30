@@ -10,6 +10,7 @@ export default {
   '配额记录已过期': 'Quota record expired',
   '数据已过期': 'Out of date',
   '已用 {0}%': '{0}% used',
+  '{0} 已用 {1}': '{0} · {1} used',
   '已用尽': 'Exhausted',
   '距重置还有 {0}': 'Resets in {0}',
   '重置于 {0}': 'Resets at {0}',
@@ -682,8 +683,6 @@ export default {
   '进入主会话': 'Open main chat',
   '去主会话诊断': 'Diagnose in chat',
   '已收口标签 ({0})': 'Closed tags ({0})',
-  '展开其余 {0} 个标签': 'Show {0} more tags',
-  '收起更多标签': 'Show fewer tags',
   '交付、流效率、Token 与花费': 'Delivery, flow efficiency, tokens and cost',
   '当前范围暂无标签统计': 'No tag metrics in this range',
   '当前范围暂无活跃智能体': 'No active agents in this range'
