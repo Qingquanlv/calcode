@@ -3,8 +3,6 @@ import { rollingDays } from '../../../shared/day-range'
 import { TimeRangePicker } from './TimeRangePicker'
 import { customTimeWindow } from '../utils/time-range'
 import { getLocale, t } from '../../../shared/i18n'
-import { DASHBOARD_TOOLS, TOOL_LABELS } from '../../../shared/agents'
-import { UNAVAILABLE_SESSION_LABEL } from '../../../shared/session-status'
 import {
   formatSubtaskSessionLabel
 } from '../../../shared/dashboard-completion'
@@ -20,9 +18,7 @@ import type {
   DashboardRange,
   DashboardSnapshot,
   DashboardSubtaskRow,
-  DashboardSubtaskSession,
   GanttRow,
-  SessionStatus,
   ToolType
 } from '../../../shared/types'
 import { buildKpiDiagnosisPrompt, scopeDashboard } from '../utils/dashboard-review'
@@ -33,6 +29,16 @@ import {
   resolveSubtaskDisplay,
   type DashboardSubtaskStatusFilter
 } from '../utils/dashboard-subtasks'
+import {
+  buildDashboardFlowSlices,
+  buildDashboardStatusDistribution,
+  DASHBOARD_TOOL_OPTIONS,
+  dashboardSubtaskStatusLabel,
+  dashboardTaskGroupLabel,
+  formatDashboardPeriodLabel,
+  formatDashboardSubtaskRisk,
+  sortDashboardTagCandidates
+} from '../utils/dashboard-view-model'
 import { DashboardTasks } from './DashboardTasks'
 import { DashboardMetrics, MetricHelp } from './DashboardMetrics'
 import { CostEstimateTip } from './CostEstimateTip'
@@ -54,25 +60,6 @@ export interface DashboardViewProps {
 }
 
 type DashboardDim = 'task' | 'subtask' | 'ai'
-
-const TOOL_OPTIONS: ReadonlyArray<{ value: ToolType | 'all'; label: string }> = [
-  { value: 'all', get label() { return t('全部智能体') } },
-  ...DASHBOARD_TOOLS.map(value => ({ value, label: TOOL_LABELS[value] }))
-]
-
-const SUBTASK_STATUS_ORDER: readonly SessionStatus[] = [
-  'completed', 'answering', 'answered', 'questioning', 'error', 'cancelled', 'unlinked'
-]
-
-function taskGroupLabel(name: string): string {
-  return name || t('无标签')
-}
-
-function subtaskStatusLabel(session: DashboardSubtaskSession): string {
-  return session.bindingSource === 'unavailable' && session.status === 'unlinked'
-    ? t(UNAVAILABLE_SESSION_LABEL)
-    : STATUS_META[session.status].label
-}
 
 export interface DashboardSubtaskTableProps {
   subtasks: DashboardSubtaskRow[]
@@ -138,8 +125,8 @@ export function DashboardSubtaskTable({
                   </div>
                   <div className="text-[11px] text-text-secondary mt-0.5 wrap-anywhere">
                     {display.isMultiSession
-                      ? `${taskGroupLabel(s.taskGroupName)} · ${t('共 {0} 条会话', display.visibleSessions.length)}`
-                      : `${taskGroupLabel(s.taskGroupName)} · ${primaryToolLabel}`}
+                      ? `${dashboardTaskGroupLabel(s.taskGroupName)} · ${t('共 {0} 条会话', display.visibleSessions.length)}`
+                      : `${dashboardTaskGroupLabel(s.taskGroupName)} · ${primaryToolLabel}`}
                   </div>
                 </td>
                 <td className="py-2.5 px-3">
@@ -151,7 +138,7 @@ export function DashboardSubtaskTable({
                           sess,
                           display.visibleSessions
                         )
-                        const pillLabel = `${sessToolLabel} · ${subtaskStatusLabel(sess)}`
+                        const pillLabel = `${sessToolLabel} · ${dashboardSubtaskStatusLabel(sess)}`
                         if (onJumpToSubtask) {
                           return (
                             <button
@@ -200,20 +187,12 @@ export function DashboardSubtaskTable({
                           display.primary.status === 'unlinked' ? 'border-[1.5px] border-current bg-transparent' : 'bg-current'
                         }`}
                       />
-                      <span>{subtaskStatusLabel(display.primary)}</span>
+                      <span>{dashboardSubtaskStatusLabel(display.primary)}</span>
                     </span>
                   )}
                 </td>
                 <td className="py-2.5 px-3 tabular-nums whitespace-nowrap text-[#B45309]">
-                  {s.overdueMs > 0
-                    ? s.status === 'completed'
-                      ? t('逾期交付 {0}', formatDurationCompact(s.overdueMs))
-                      : t('超期 {0}', formatDurationCompact(s.overdueMs))
-                    : s.turns >= 8
-                      ? t('高轮次 {0} 轮', s.turns)
-                      : s.waitMs + s.askMs > 0
-                        ? t('累计等待 {0}', formatDurationCompact(s.waitMs + s.askMs))
-                        : '—'}
+                  {formatDashboardSubtaskRisk(s) ?? '—'}
                 </td>
                 <td className="py-2.5 px-3 tabular-nums whitespace-nowrap text-[#646A73]">
                   {t('AI {0} / 等 {1} / {2} 轮', formatDurationCompact(s.aiMs), formatDurationCompact(s.waitMs + s.askMs), s.turns)}
@@ -247,14 +226,6 @@ export function DashboardSubtaskTable({
       </table>
     </div>
   )
-}
-
-function periodLabel(start: number, end: number) {
-  const dates = new Intl.DateTimeFormat(getLocale(), { month: 'numeric', day: 'numeric',
-    ...(new Date(start).getFullYear() !== new Date(end).getFullYear() ? { year: 'numeric' } : {}) })
-  const from = dates.format(start)
-  const to = dates.format(end)
-  return from === to ? from : from + ' – ' + to
 }
 
 export function DashboardView({
@@ -346,26 +317,16 @@ export function DashboardView({
     })
   }
 
-  const distribution = useMemo(() => {
-    if (dim !== 'subtask') return []
-    const counts = new Map<SessionStatus, number>()
-    for (const row of snapshot?.subtasks ?? []) {
-      counts.set(row.status, (counts.get(row.status) ?? 0) + 1)
-    }
-    return SUBTASK_STATUS_ORDER.map(status => ({
-      status, label: STATUS_META[status].label, color: STATUS_META[status].text, count: counts.get(status) ?? 0
-    }))
-  }, [dim, snapshot, locale])
+  const distribution = useMemo(
+    () => (dim === 'subtask' ? buildDashboardStatusDistribution(snapshot?.subtasks) : []),
+    [dim, snapshot, locale]
+  )
 
   const candidates = useMemo(
-    () =>
-      [...(data?.tasks ?? [])].sort((a, b) => {
-        if (Boolean(a.name) !== Boolean(b.name)) return a.name ? -1 : 1
-        return b.totalSubtasks - a.totalSubtasks || b.totalTokens - a.totalTokens || a.name.localeCompare(b.name, locale)
-      }),
+    () => sortDashboardTagCandidates(data?.tasks, locale),
     [data?.tasks, locale]
   )
-  const selectedLabel = selectedTaskGroup === null ? t('全部标签') : taskGroupLabel(selectedTaskGroup)
+  const selectedLabel = selectedTaskGroup === null ? t('全部标签') : dashboardTaskGroupLabel(selectedTaskGroup)
   const period = { today: t('今日'), week: t('本周'), month: t('本月'), custom: customTimeWindow(customRange).label }
 
   return (
@@ -376,12 +337,12 @@ export function DashboardView({
             <h1 className="text-[15px] tracking-tight font-semibold text-text-primary">{t('效能看板')}</h1>
             {snapshot && (
               <span
-                title={`${snapshot.prevLabel} ${periodLabel(snapshot.summary.prevStartAt, snapshot.summary.prevEndAt)}`}
+                title={`${snapshot.prevLabel} ${formatDashboardPeriodLabel(snapshot.summary.prevStartAt, snapshot.summary.prevEndAt)}`}
                 className="inline-flex items-center gap-2 text-xs text-text-secondary tabular-nums"
               >
-                <span>{periodLabel(snapshot.startAt, snapshot.endAt)}</span>
+                <span>{formatDashboardPeriodLabel(snapshot.startAt, snapshot.endAt)}</span>
                 <span className="border-l border-border pl-2 @max-[680px]:sr-only">
-                  {snapshot.prevLabel} {periodLabel(snapshot.summary.prevStartAt, snapshot.summary.prevEndAt)}
+                  {snapshot.prevLabel} {formatDashboardPeriodLabel(snapshot.summary.prevStartAt, snapshot.summary.prevEndAt)}
                 </span>
               </span>
             )}
@@ -417,7 +378,7 @@ export function DashboardView({
                 )}
                 {candidates.map(task => (
                   <option key={task.name} value={':' + task.name}>
-                    {taskGroupLabel(task.name)} ({task.totalSubtasks})
+                    {dashboardTaskGroupLabel(task.name)} ({task.totalSubtasks})
                   </option>
                 ))}
               </select>
@@ -425,7 +386,7 @@ export function DashboardView({
             </label>
             <label className="dashboard-select">
               <select aria-label={t('筛选智能体')} value={toolFilter} onChange={e => setToolFilter(e.target.value as ToolType | 'all')}>
-                {TOOL_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                {DASHBOARD_TOOL_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
               </select>
               <ChevronDown className="size-3.5" />
             </label>
@@ -579,35 +540,8 @@ export function DashboardView({
                     </div>
 
                     {(() => {
-                      const rawTotal =
-                        snapshot.flow.aiMs + snapshot.flow.waitMs + snapshot.flow.askMs
+                      const { totalMs: rawTotal, slices } = buildDashboardFlowSlices(snapshot.flow)
                       if (!rawTotal) return <p className="py-6 text-center text-xs text-text-secondary">{t('暂无协作时长记录')}</p>
-                      const slices = [
-                        {
-                          key: 'ai',
-                          label: t('AI 有效执行'),
-                          ms: snapshot.flow.aiMs,
-                          pct: Math.round((snapshot.flow.aiMs / rawTotal) * 100),
-                          color: '#3370FF',
-                          valueClass: 'text-[#1F2329]'
-                        },
-                        {
-                          key: 'wait',
-                          label: t('人工 Review 等待'),
-                          ms: snapshot.flow.waitMs,
-                          pct: Math.round((snapshot.flow.waitMs / rawTotal) * 100),
-                          color: '#EAB308',
-                          valueClass: 'text-[#B45309]'
-                        },
-                        {
-                          key: 'ask',
-                          label: t('反问澄清阻塞'),
-                          ms: snapshot.flow.askMs,
-                          pct: Math.round((snapshot.flow.askMs / rawTotal) * 100),
-                          color: '#E53935',
-                          valueClass: 'text-[#B42318]'
-                        }
-                      ]
                       const radius = 44
                       const circumference = 2 * Math.PI * radius
                       let offsetRatio = 0
