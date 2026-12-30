@@ -49,6 +49,7 @@ export function bindingDraft(binding?: GithubTriggerBinding, defaultProjectId?: 
     autoCreateSession: binding?.autoCreateSession ?? true,
     createWorktree: binding?.createWorktree ?? true,
     preRunPrompt: binding?.preRunPrompt ?? '',
+    executionSkill: binding?.executionSkill === '' ? '' : (binding?.executionSkill?.trim() || null),
     deliveryMode: binding?.deliveryMode ?? 'local_only',
     defaultDurationMin: binding?.defaultDurationMin ?? 45,
     ciUrgent: binding?.ciUrgent ?? true,
@@ -88,7 +89,7 @@ export function bindingInput(
   projects: ProjectRecord[],
   options?: { allowDuplicateRepo?: boolean }
 ): GithubTriggerBindingInput {
-  const { name, projectId, labelsText, allowedHumansText, allowedBotsText, agentSelection, host, preRunPrompt, deliveryMode, ...fields } = draft
+  const { name, projectId, labelsText, allowedHumansText, allowedBotsText, agentSelection, host, preRunPrompt, executionSkill, deliveryMode, ...fields } = draft
   const repo = draft.repo.trim()
   const source = draft.provider === 'gitlab' ? { host: normalizeGitlabHost(host) } : {}
   const key = repositoryKey({ ...source, provider: draft.provider, repo }).toLowerCase()
@@ -118,6 +119,10 @@ export function bindingInput(
     trustMode: enabled ? 'auto' : 'off',
     createWorktree: deliveryModeRequiresWorktree(deliveryMode) ? true : fields.createWorktree,
     preRunPrompt: preRunPrompt.trim() || null,
+    executionSkill:
+      executionSkill === ''
+        ? (selectedProject?.executionSkill?.trim() ? '' : null)
+        : (executionSkill?.trim() || null),
     deliveryMode,
     repo,
     defaultBranch: draft.defaultBranch.trim() || 'main',

@@ -19,6 +19,7 @@ import {
   isSubtaskClosed
 } from '../../shared/calendar-events'
 import { normalizeDependsOnEventIds, wouldCreateDependencyCycle } from '../../shared/task-dependencies'
+import { resolveEffectiveExecutionSkill } from '../../shared/execution-skill'
 import {
   isProjectDeliveryMode,
   isTaskPriority,
@@ -89,7 +90,6 @@ interface AutomationRow {
   agent_effort: string | null
   auto_create_session: number
   allow_early_start?: number | null
-  handoff_gate?: 'auto' | 'human' | null
   depends_on_event_ids_json?: string | null
   create_worktree: number
   base_branch: string | null
@@ -99,6 +99,7 @@ interface AutomationRow {
   run_state?: string | null
   binding_id?: string | null
   pre_run_prompt?: string | null
+  execution_skill?: string | null
   delivery_mode?: string | null
   worker_summary?: string | null
   exit_code?: number | null
@@ -452,7 +453,6 @@ export class CalendarCacheRepository {
       agentEffort: (row.agent_effort as AgentEffortLevel | null) ?? null,
       autoCreateSession: Boolean(row.auto_create_session),
       allowEarlyStart: Boolean(row.allow_early_start),
-      handoffGate: row.handoff_gate ?? null,
       dependsOnEventIds: this.parseDependsOnEventIds(row.event_id, row.depends_on_event_ids_json),
       createWorktree: Boolean(row.create_worktree),
       baseBranch: row.base_branch,
@@ -462,6 +462,7 @@ export class CalendarCacheRepository {
       runState: (row.run_state as SubtaskRunState | null) ?? null,
       bindingId: row.binding_id ?? null,
       preRunPrompt: row.pre_run_prompt?.trim() || null,
+      executionSkill: row.execution_skill?.trim() || null,
       deliveryMode: isProjectDeliveryMode(row.delivery_mode) ? row.delivery_mode : null,
       workerSummary: row.worker_summary ?? null,
       exitCode: row.exit_code ?? null,
@@ -607,16 +608,14 @@ export class CalendarCacheRepository {
   /** Upserts user-editable automation settings for a calendar event while preserving execution history unless reset. */
   upsertCalendarAutomation(
     eventId: string,
-    input: CalendarEventAutomationInput,
-    gate?: CalendarEventAutomation['handoffGate']
+    input: CalendarEventAutomationInput
   ): CalendarEventAutomation {
-    return this.deps.runInTransaction(() => this.saveCalendarAutomation(eventId, input, gate))
+    return this.deps.runInTransaction(() => this.saveCalendarAutomation(eventId, input))
   }
 
   private saveCalendarAutomation(
     eventId: string,
-    input: CalendarEventAutomationInput,
-    gate?: CalendarEventAutomation['handoffGate']
+    input: CalendarEventAutomationInput
   ): CalendarEventAutomation {
     if (input.priority !== undefined && input.priority !== null) {
       assertTaskPriority(input.priority)
@@ -677,6 +676,15 @@ export class CalendarCacheRepository {
         : existing
           ? (existing.preRunPrompt ?? null)
           : ((boundListener ? boundListener.preRunPrompt : project?.preRunPrompt) ?? null)
+    const nextExecutionSkill: string | null =
+      input.executionSkill !== undefined
+        ? (input.executionSkill ?? '').trim() || null
+        : existing
+          ? (existing.executionSkill ?? null)
+          : resolveEffectiveExecutionSkill({
+              bindingSkill: boundListener?.executionSkill,
+              projectSkill: project?.executionSkill
+            })
     const nextDeliveryMode: ProjectDeliveryMode | null =
       input.deliveryMode !== undefined
         ? isProjectDeliveryMode(input.deliveryMode)
@@ -716,9 +724,9 @@ export class CalendarCacheRepository {
           event_id, project_id, project_name, project_path,
           tag_id, tag_name, priority, source_kind, source_ref, source_url, description,
           agent_tool, agent_model, agent_effort,
-          auto_create_session, allow_early_start, handoff_gate, depends_on_event_ids_json, create_worktree, base_branch,
+          auto_create_session, allow_early_start, depends_on_event_ids_json, create_worktree, base_branch,
           worktree_path, worktree_branch, launch_mode,
-          binding_id, pre_run_prompt, delivery_mode, status,
+          binding_id, pre_run_prompt, execution_skill, delivery_mode, status,
           created_session_id, last_error, triggered_at, updated_at
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -738,8 +746,6 @@ export class CalendarCacheRepository {
           agent_effort = excluded.agent_effort,
           auto_create_session = excluded.auto_create_session,
           allow_early_start = excluded.allow_early_start,
-          handoff_gate = CASE WHEN tag_id IS excluded.tag_id AND project_id IS excluded.project_id
-            THEN handoff_gate ELSE NULL END,
           depends_on_event_ids_json = excluded.depends_on_event_ids_json,
           create_worktree = excluded.create_worktree,
           base_branch = excluded.base_branch,
@@ -748,6 +754,7 @@ export class CalendarCacheRepository {
           launch_mode = excluded.launch_mode,
           binding_id = excluded.binding_id,
           pre_run_prompt = excluded.pre_run_prompt,
+          execution_skill = excluded.execution_skill,
           delivery_mode = excluded.delivery_mode,
           status = excluded.status,
           created_session_id = excluded.created_session_id,
@@ -773,7 +780,6 @@ export class CalendarCacheRepository {
         agent.agentEffort ?? null,
         input.autoCreateSession ? 1 : 0,
         nextAllowEarlyStart ? 1 : 0,
-        tagId ? gate ?? null : null,
         JSON.stringify(nextDependsOnEventIds),
         input.createWorktree ? 1 : 0,
         input.baseBranch ?? null,
@@ -782,6 +788,7 @@ export class CalendarCacheRepository {
         nextLaunchMode,
         nextBindingId,
         nextPreRunPrompt,
+        nextExecutionSkill,
         nextDeliveryMode,
         nextStatus,
         nextSessionId,

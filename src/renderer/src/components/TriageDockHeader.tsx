@@ -17,7 +17,6 @@ export interface TriageDockBinding {
   onSelectItem?: (item: TriageQueueItem) => void
   reviewWindowLabel?: string | null
   etrByItemId?: ReadonlyMap<string, string>
-  onOpenTagChat?: (tagId: string) => void
   onResolved?: (item: TriageQueueItem, action: string, receipt: { ok: boolean }) => void
 }
 

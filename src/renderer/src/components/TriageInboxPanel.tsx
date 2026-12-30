@@ -152,7 +152,6 @@ export function TriageInboxPanel({
     onSelectItem,
     reviewWindowLabel,
     etrByItemId,
-    onOpenTagChat,
     onResolved
   } = dock ?? {}
   const [internalCollapsed, setInternalCollapsed] = useState(false)
@@ -1088,18 +1087,7 @@ export function TriageInboxPanel({
                       {scopeBadgeLabel && !filterTagId && (
                         <>
                           <span className="text-[#D0D3D8]">·</span>
-                          {activeItem.tagId && onOpenTagChat ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenTagChat(activeItem.tagId!)}
-                              title={t('打开标签主会话')}
-                              className="truncate max-w-[130px] text-[#4E5969] hover:text-[#245BDB] hover:underline cursor-pointer"
-                            >
-                              {scopeBadgeLabel}
-                            </button>
-                          ) : (
-                            <span className="truncate max-w-[130px] text-[#4E5969]">{scopeBadgeLabel}</span>
-                          )}
+                          <span className="truncate max-w-[130px] text-[#4E5969]">{scopeBadgeLabel}</span>
                         </>
                       )}
                       {activeItem.reasons

@@ -431,6 +431,7 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
   let publish!: (auto: { eventId: string; runState: string }) => void
   const unsubscribe = vi.fn()
   const onToast = vi.fn()
+  const onOpenSubsession = vi.fn()
   const listProjects = vi.fn().mockResolvedValueOnce([project]).mockResolvedValue([{ ...project, isGitRepo: true }])
   vi.stubGlobal('api', {
     getCalendarCache: async () => ({ events, calendars: [], pendingOps: [] }),
@@ -441,7 +442,7 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
   const labels = vi.spyOn(await import('../src/renderer/src/utils/calendar-task-status'), 'calendarTaskStatusLabel')
   try {
     await render('CalendarView', {
-      range, nowMs, anchorMs: nowMs, calendarPullDecision: 'skipped', onToast, onBoardChanged: vi.fn()
+      range, nowMs, anchorMs: nowMs, calendarPullDecision: 'skipped', onToast, onBoardChanged: vi.fn(), onOpenSubsession
     })
     const search = document.querySelector<HTMLInputElement>('input[aria-label="搜索日程或项目"]')!
     const cards = () => [...document.querySelectorAll<HTMLElement>('[data-calendar-event]')]
@@ -465,6 +466,7 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
     expect(first.style.visibility).toBe('hidden')
     expect(first.hasAttribute('data-calendar-event')).toBe(false)
     act(() => { first.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })) })
+    expect(onOpenSubsession).not.toHaveBeenCalled()
     expect(document.querySelector('[aria-label="日程标题"]')).toBeNull()
     query('special')
     expect(cards()[0]).toBe(first)
@@ -486,9 +488,22 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
     expect(listProjects).toHaveBeenCalledOnce()
     expect(listProjects).toHaveBeenCalledWith({ metadataOnly: true })
     labels.mockClear()
+    const openEditViaContextMenu = async () => {
+      act(() => { first.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, clientX: 40, clientY: 40 })) })
+      const editBtn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('编辑日程'))
+      expect(editBtn).toBeTruthy()
+      await act(async () => { editBtn!.click() })
+    }
     await act(async () => { first.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })) })
-    expect(listProjects).toHaveBeenLastCalledWith({ includeRemote: false })
+    expect(onOpenSubsession).toHaveBeenCalledTimes(1)
+    expect(onOpenSubsession).toHaveBeenCalledWith(
+      expect.objectContaining({ eventId: 'plan-0', title: 'Task 0' }),
+      expect.objectContaining({ eventId: 'plan-0', runState: 'completed' })
+    )
     const title = () => document.querySelector<HTMLInputElement>('[aria-label="日程标题"]')
+    expect(title()).toBeNull()
+    await openEditViaContextMenu()
+    expect(listProjects).toHaveBeenLastCalledWith({ includeRemote: false })
     expect(title()?.value).toBe('Task 0')
     expect(search.closest('[aria-hidden="true"]')).toBeTruthy()
     act(() => {
@@ -512,9 +527,16 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
     expect(title()).toBeNull()
     expect(search.closest('[aria-hidden="true"]')).toBeNull()
     expect(labels).not.toHaveBeenCalled()
-    act(() => { first.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })) })
+    await openEditViaContextMenu()
     expect(document.querySelector('[data-prerequisite-chip="plan-1"]')).toBeNull()
     expect(listProjects).toHaveBeenCalledTimes(2)
+    act(() => document.querySelector<HTMLButtonElement>('[aria-label="关闭日程弹框"]')!.click())
+    // Plain event without project or automation falls back to edit modal on double-click
+    query('')
+    const plainCard = cards().find(card => card.getAttribute('aria-label') === 'Task 2')!
+    await act(async () => { plainCard.dispatchEvent(new window.MouseEvent('dblclick', { bubbles: true })) })
+    expect(onOpenSubsession).toHaveBeenCalledTimes(1)
+    expect(title()?.value).toBe('Task 2')
     act(() => root.render(null))
     expect(unsubscribe).toHaveBeenCalledOnce()
   } finally {

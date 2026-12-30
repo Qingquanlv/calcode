@@ -124,7 +124,7 @@ export interface CalendarTimeGridProps {
   onOpenSlotContextMenu: (menu: Extract<CalendarContextMenuState, { kind: 'slot' }>) => void
   onOpenNewEventModal: () => void
   onCreateEventAtSlot: (slot: { startAt: number; endAt: number; allDay?: boolean }) => void
-  onOpenEditEvent: (event: CalendarEventItem) => void
+  onOpenEventSubsession?: (event: CalendarEventItem) => void
   onOpenDay: (day: Date) => void
   onSelectEvent: (id: string, additive?: boolean) => void
   onApplyRangeSelection: (ev: CalendarEventItem) => void
@@ -186,7 +186,7 @@ export function CalendarTimeGrid({
   onOpenSlotContextMenu,
   onOpenNewEventModal,
   onCreateEventAtSlot,
-  onOpenEditEvent,
+  onOpenEventSubsession,
   onOpenDay,
   onSelectEvent,
   onApplyRangeSelection,
@@ -585,7 +585,7 @@ export function CalendarTimeGrid({
                         const wasSelected = selectedEventIdSet.has(ev.eventId)
                         onSelectEvent(ev.eventId, additive)
                         if (!e.detail) {
-                          onOpenEditEvent(ev)
+                          onOpenEventSubsession?.(ev)
                         } else if (e.detail === 1) {
                           onSyncChatAttachmentForEventClick(ev, additive, wasSelected)
                         }
@@ -877,10 +877,10 @@ const TimedEventCard = memo(function TimedEventCard({
       {...(hidden ? {} : eventHandlers(event))}
       title={`${event.title} · ${formatTimeHM(previewStartAt)}–${formatTimeHM(previewEndAt)}\n${
         event.isReadOnly
-          ? t('双击查看')
+          ? t('双击打开子会话，右键查看')
           : isMacPlatform()
-            ? t('按住 ⌥ 拖拽可复制，双击编辑')
-            : t('按住 Alt 拖拽可复制，双击编辑')
+            ? t('按住 ⌥ 拖拽可复制，双击打开子会话，右键编辑')
+            : t('按住 Alt 拖拽可复制，双击打开子会话，右键编辑')
       }`}
       style={{
         contentVisibility: hidden ? 'hidden' : undefined,
@@ -1042,7 +1042,7 @@ const TimedCardContent = memo(function TimedCardContent({
                   : taskStatus.detail === 'queued' && auto
                     ? calendarError(auto) || t('排队中，等待自动启动')
                     : taskStatus.detail === 'missed'
-                      ? t('已错过自动启动时间，双击可手动启动')
+                      ? t('已错过自动启动时间，右键编辑可手动启动')
                       : auto?.agentTool
                         ? `${statusLabel} · ${auto.agentTool}`
                         : statusLabel

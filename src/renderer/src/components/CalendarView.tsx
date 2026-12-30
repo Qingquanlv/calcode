@@ -1633,6 +1633,7 @@ export const CalendarView = memo(function CalendarView({
   })
 
   const reviews = useMemo(() => new Map(reviewWindows?.map(slot => [slot.eventId, slot])), [reviewWindows])
+  const recentAutoAttachedRef = useRef<{ eventId: string; at: number } | null>(null)
   function syncChatAttachmentForEventClick(ev: CalendarEventItem, additive: boolean, wasSelected: boolean) {
     if (!additive && reviews.has(ev.eventId) && onReviewWindow) return onReviewWindow(ev.eventId)
     if (!autoAttachOnClick) {
@@ -1641,12 +1642,19 @@ export const CalendarView = memo(function CalendarView({
     }
     if (!onAttachEventToChat) return
     if (additive && wasSelected) {
+      recentAutoAttachedRef.current = null
       if (attachedEventIds?.has(ev.eventId)) {
         onAttachEventToChat(ev, { toggle: true })
       }
       return
     }
+    const wasAttached = Boolean(attachedEventIds?.has(ev.eventId))
     onAttachEventToChat(ev)
+    if (!additive && !wasAttached) {
+      recentAutoAttachedRef.current = { eventId: ev.eventId, at: Date.now() }
+    } else {
+      recentAutoAttachedRef.current = null
+    }
   }
 
   function applyRangeSelection(ev: CalendarEventItem) {
@@ -1744,9 +1752,19 @@ export const CalendarView = memo(function CalendarView({
     )
   }
 
-  const openEditEvent = useCallback((event: CalendarEventItem) => {
+  const openSubsessionForEvent = useCallback((event: CalendarEventItem) => {
+    if (reviews.has(event.eventId) && onReviewWindow) {
+      onReviewWindow(event.eventId)
+      return
+    }
+    const auto = automationsMap[event.eventId] ?? null
+    const hasSubsessionLink = Boolean(event.projectName || auto)
+    if (hasSubsessionLink && onOpenSubsession) {
+      onOpenSubsession(event, auto)
+      return
+    }
     setModalState({ isOpen: true, mode: 'edit', event })
-  }, [])
+  }, [automationsMap, onOpenSubsession, onReviewWindow, reviews])
 
   const eventHandlers = useCallback((event: CalendarEventItem) => {
     return {
@@ -1754,7 +1772,17 @@ export const CalendarView = memo(function CalendarView({
       'aria-label': event.title,
       onDoubleClick(e: React.MouseEvent) {
         e.stopPropagation()
-        openEditEvent(event)
+        const recent = recentAutoAttachedRef.current
+        recentAutoAttachedRef.current = null
+        if (
+          recent &&
+          recent.eventId === event.eventId &&
+          Date.now() - recent.at <= 1500 &&
+          attachedEventIds?.has(event.eventId)
+        ) {
+          onAttachEventToChat?.(event, { toggle: true })
+        }
+        openSubsessionForEvent(event)
       },
       onContextMenu(e: React.MouseEvent) {
         e.preventDefault()
@@ -1765,7 +1793,7 @@ export const CalendarView = memo(function CalendarView({
         setContextMenu({ kind: 'event', x: e.clientX, y: e.clientY, event })
       }
     }
-  }, [openEditEvent, selectEvent, selectedEventIdSet])
+  }, [attachedEventIds, onAttachEventToChat, openSubsessionForEvent, selectEvent, selectedEventIdSet])
 
   const todayDate = useMemo(() => startOfDay(nowMs), [nowMs])
 
@@ -1983,7 +2011,7 @@ export const CalendarView = memo(function CalendarView({
             onOpenDay={openDay}
             onSelectEvent={selectEvent}
             onApplyRangeSelection={applyRangeSelection}
-            onOpenEditEvent={openEditEvent}
+            onOpenEventSubsession={openSubsessionForEvent}
             onSyncChatAttachmentForEventClick={syncChatAttachmentForEventClick}
           />
         ) : (
@@ -2030,7 +2058,7 @@ export const CalendarView = memo(function CalendarView({
             onCreateEventAtSlot={({ startAt, endAt, allDay }) =>
               setModalState({ isOpen: true, mode: 'create', startAt, endAt, allDay })
             }
-            onOpenEditEvent={openEditEvent}
+            onOpenEventSubsession={openSubsessionForEvent}
             onOpenDay={openDay}
             onSelectEvent={selectEvent}
             onApplyRangeSelection={applyRangeSelection}

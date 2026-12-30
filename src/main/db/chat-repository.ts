@@ -604,7 +604,7 @@ export class ChatRepository {
   /** Find literal matches, or expand one match to the same turn in the same session. */
   searchChatTranscript(
     query: string,
-    opts?: { limit?: number; includeTools?: boolean; excludeSessionId?: string; turnOfSeq?: number; tagId?:string }
+    opts?: { limit?: number; includeTools?: boolean; excludeSessionId?: string; turnOfSeq?: number }
   ): ChatHistorySearchHit[] {
     const clean = query.trim()
     const limit = Math.max(1, Math.min(30, Math.trunc(opts?.limit ?? 10)))
@@ -625,7 +625,7 @@ export class ChatRepository {
         ORDER BY ${turn === undefined ? 'e.created_at DESC, e.seq DESC' : 'e.seq ASC'}
         LIMIT ?
       `)
-        .all(opts?.tagId ? `tag:${opts.tagId}` : 'main', ...params, opts?.includeTools ? 1 : 0, exclude, exclude, limit) as unknown as Array<{
+        .all('main', ...params, opts?.includeTools ? 1 : 0, exclude, exclude, limit) as unknown as Array<{
         seq: number
         session_id: string
         day_bucket: string | null

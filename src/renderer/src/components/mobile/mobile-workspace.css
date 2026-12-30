@@ -2271,21 +2271,6 @@ html[data-theme='dark'] .mobile-chat-surface .chat-markdown blockquote {
 .mw .tools .create-btn:disabled {
   opacity: 0.45;
 }
-.mw .closed-tags-toggle {
-  width: 100%;
-  min-height: 44px;
-  border-top: 1px solid var(--line);
-  color: var(--sub);
-  font-size: 13px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  cursor: pointer;
-}
-.mw .closed-tags-group .thread {
-  opacity: 0.76;
-}
 
 /* Mobile Efficiency Dashboard */
 .mw.mobile-dashboard .md-controls {

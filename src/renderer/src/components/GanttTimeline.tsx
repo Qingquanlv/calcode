@@ -327,7 +327,7 @@ export function GanttTimeline({
               {beforeRows > 0 && <div style={{ height: beforeRows }} />}
               {!isGroupCollapsed &&
                 rows.map((row) => {
-                  const isSelected = selectedRowId === row.rowId || (workbench?.panel==='review' && workbench.selected?.item?.rowId===row.rowId)
+                  const isSelected = selectedRowId === row.rowId
                   const isAttached = Boolean(attachedRowIds?.has(row.rowId))
                   const offscreen = computeRowOffscreenState(row, visibleStart, visibleEnd, nowMs)
                   const lastTurnIdx = row.turns.length - 1
@@ -351,7 +351,7 @@ export function GanttTimeline({
                         locatedRows?.has(row.rowId)
                           ? 'bg-[#78A6FF]/90'
                           : isSelected
-                            ? 'bg-[#EDF3FF]'
+                            ? 'bg-[#93B8FF]/85'
                             : isAttached
                               ? 'bg-[#E2ECFF]/80'
                               : hoveredRowId === row.rowId

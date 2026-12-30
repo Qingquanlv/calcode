@@ -32,8 +32,6 @@ import type { TriageQueueService } from '../triage-queue-service'
 import type { WorkTaskService } from '../work-task-service'
 
 export interface ToolExecutionContext {
-  tagId?: string
-  previewOnly?: boolean
   cache: AppCacheDb
   settingsStore: SettingsStore
   memoryStore?: MemoryStore
@@ -63,7 +61,6 @@ export interface ToolExecutionContext {
   loadedSkill: TaskChatActiveSkill | null
   onSkillLoaded?: (skill: TaskChatActiveSkill) => void
   onAutomationSaved?: () => void
-  onTagPlanChanged?: (tagId: string) => void
   createdCalendarEventIds?: string[]
   delegationResults?: Array<{ request: unknown; result: unknown }>
   onboardingExample?: number

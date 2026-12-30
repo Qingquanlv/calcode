@@ -1,6 +1,7 @@
 import { t } from '../../../shared/i18n'
 import { CHAT_SKILLS } from '../../../shared/chat-commands'
 import { getSkillDefinition } from '../calcode-skills'
+import { discoverExecutionSkills, stripExecutionSkillPaths } from '../execution-skill-discovery'
 import type { MemoryStore } from '../memory-store'
 import type { OpenAiToolDefinition } from '../openai-client'
 import { clipText, type ToolExecutionContext } from './tool-context'
@@ -22,6 +23,27 @@ export const MEMORY_AND_SKILL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
           }
         },
         required: ['skill']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_execution_skills',
+      description:
+        '查询本机与指定项目已安装的执行技能（如 superpowers:brainstorming、tdd）。仅在用户明确提到要使用特定技能/Playbook 或询问可用技能时调用；用户未提技能名时，建单请省略 executionSkill 以继承项目默认。',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: {
+            type: 'string',
+            description: '可选，本地项目 ID（用于一并扫描该项目目录下的 .agents/skills 与 .claude/skills）'
+          },
+          query: {
+            type: 'string',
+            description: '可选，按技能 ID/名称/描述关键词过滤'
+          }
+        }
       }
     }
   },
@@ -110,6 +132,10 @@ export function formatMemoryAndSkillToolLabel(name: string, args: Record<string,
       const def = getSkillDefinition(readSkillId(args))
       return def ? t('加载 Skill「{0}」', t(def.label)) : t('加载专业 Skill')
     }
+    case 'list_execution_skills':
+      return args.query
+        ? t('查询执行技能「{0}」', clipText(String(args.query), 16))
+        : t('查询可用执行技能')
     case 'memory_search':
       return args.query ? t('检索长期记忆「{0}」', clipText(String(args.query), 16)) : t('浏览长期记忆')
     case 'memory_get':
@@ -224,6 +250,31 @@ export function executeMemoryAndSkillTool(
         label: def.label,
         slash: def.slash,
         instructions: def.instructions
+      }
+    }
+  }
+
+  if (name === 'list_execution_skills') {
+    const projectId = typeof rawArgs.projectId === 'string' && rawArgs.projectId.trim()
+      ? rawArgs.projectId.trim()
+      : null
+    const project = projectId ? ctx.cache.getProjectById(projectId) : null
+    const query = typeof rawArgs.query === 'string' ? rawArgs.query.trim().toLowerCase() : ''
+    const all = discoverExecutionSkills({ projectRootPath: project?.rootPath ?? null }).map(
+      stripExecutionSkillPaths
+    )
+    const filtered = query
+      ? all.filter((s) =>
+          `${s.id} ${s.name} ${s.description}`.toLowerCase().includes(query)
+        )
+      : all
+    return {
+      ok: true,
+      result: {
+        projectId,
+        projectDefaultSkill: project?.executionSkill ?? null,
+        total: filtered.length,
+        skills: filtered.slice(0, 60)
       }
     }
   }

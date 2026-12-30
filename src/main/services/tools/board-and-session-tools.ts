@@ -416,7 +416,6 @@ export async function executeBoardAndSessionTool(
       return { ok: false, result: { error: '请提供检索关键词或要展开的 turnOfSeq' } }
     }
     const hits = ctx.cache.searchChatTranscript(query, {
-      tagId: ctx.tagId,
       turnOfSeq,
       limit: Math.min(25, Number(rawArgs.limit) || 10),
       includeTools: rawArgs.includeTools === true

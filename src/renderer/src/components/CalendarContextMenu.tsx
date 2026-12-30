@@ -162,7 +162,7 @@ export function CalendarContextMenu({
           >
             <span className="inline-flex items-center gap-2">
               <Pencil className="w-3.5 h-3.5 text-[#646A73]" />
-              <span>{t('编辑日程')}</span>
+              <span>{contextMenu.event.isReadOnly ? t('查看日程') : t('编辑日程')}</span>
             </span>
           </button>
 

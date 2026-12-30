@@ -5,7 +5,7 @@ type States = Record<string, TaskChatState>
 const states = createBoundStore<{ all: States; attention: States }>(() => ({ all: {}, attention: {} }))
 
 function requiresInput(state: TaskChatState) {
-  return state === 'plan' || state === 'question' || state === 'error'
+  return state === 'question' || state === 'error'
 }
 
 // Streaming and intermediate tool phases must not rebuild every calendar window.

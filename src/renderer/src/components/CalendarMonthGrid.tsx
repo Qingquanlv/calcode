@@ -48,7 +48,7 @@ export interface CalendarMonthGridProps {
   onOpenDay: (day: Date) => void
   onSelectEvent: (id: string, additive?: boolean) => void
   onApplyRangeSelection: (ev: CalendarEventItem) => void
-  onOpenEditEvent: (ev: CalendarEventItem) => void
+  onOpenEventSubsession?: (ev: CalendarEventItem) => void
   onSyncChatAttachmentForEventClick: (
     ev: CalendarEventItem,
     additive: boolean,
@@ -81,7 +81,7 @@ export function CalendarMonthGrid({
   onOpenDay,
   onSelectEvent,
   onApplyRangeSelection,
-  onOpenEditEvent,
+  onOpenEventSubsession,
   onSyncChatAttachmentForEventClick
 }: CalendarMonthGridProps) {
   return (
@@ -210,7 +210,7 @@ export function CalendarMonthGrid({
                           const wasSelected = selectedEventIdSet.has(ev.eventId)
                           onSelectEvent(ev.eventId, additive)
                           if (!e.detail) {
-                            onOpenEditEvent(ev)
+                            onOpenEventSubsession?.(ev)
                           } else if (e.detail === 1) {
                             onSyncChatAttachmentForEventClick(ev, additive, wasSelected)
                           }

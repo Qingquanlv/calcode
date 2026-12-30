@@ -110,7 +110,7 @@ export function QuotaBar() {
           className="shrink-0 rounded px-1 py-0.5 text-[11px] text-slate-400 transition-colors hover:bg-slate-200/70 hover:text-slate-700"
           onClick={e => togglePopover(e.currentTarget)}
         >
-          {t('已用')}
+          {t('剩余')}
         </button>
       )}
       <div

@@ -9,9 +9,7 @@ import {
   reviewReason,
   type ReviewEntry,
   type ReviewSubmitResult,
-  type WorkSnapshot,
-  type WorkScope,
-  type WorkProfile
+  type WorkSnapshot
 } from '../../../shared/workbench'
 import { computeBarGeometry } from '../utils/gantt-math'
 import { resolveTriageEntryKey } from '../utils/task-card-lifecycle'
@@ -19,7 +17,7 @@ import { connectChatStates, useChatAttention } from '../stores/chat-state'
 import type { ProjectGroup } from '../utils/gantt-math'
 import type { TriageDockBinding } from './TriageDockHeader'
 
-type Panel = 'main' | 'review' | `tag:${string}`
+type Panel = 'main' | 'review'
 export const ALL_REVIEWS = 'all-reviews'
 type Toast = (message: string, type?: 'info' | 'success' | 'error') => void
 export type Workbench = ReturnType<typeof useWorkbench>
@@ -35,31 +33,19 @@ export function useWorkbench(
 ) {
   useEffect(() => connectChatStates(window.api), [])
   const chats = useChatAttention()
-  const [snapshot, setSnapshot] = useState<WorkSnapshot>({ tasks: [], tags: [], profiles: {}, events: [] })
-  const [panel, setPanel] = useState<Panel>('main')
+  const [snapshot, setSnapshot] = useState<WorkSnapshot>({ tasks: [], tags: [], events: [] })
   const [windowId, setWindowId] = useState('')
   const [entryId, setEntryId] = useState('')
-  const [opened, setOpened] = useState<string[]>([])
   const [triageExpanded, setTriageExpanded] = useState(true)
   const [triageTagId, setTriageTagId] = useState<string | null>(null)
   const open = useCallback(
     (next: Panel, id?: string, key?: string) => {
-      if (next.startsWith('tag:')) {
-        setOpened((prev) => (prev.includes(next) ? prev : [...prev, next]))
-        setPanel(next)
-        show()
-        return
-      }
       if (next === 'review') {
         if (id) setWindowId(id)
         if (key !== undefined) setEntryId(key)
         setTriageTagId(null)
         setTriageExpanded(true)
-        setPanel('main')
-        show()
-        return
       }
-      setPanel(next)
       show()
     },
     [show]
@@ -70,26 +56,9 @@ export function useWorkbench(
       if (options?.itemKey !== undefined) setEntryId(options.itemKey ?? '')
       setTriageTagId(options?.tagId ?? null)
       setTriageExpanded(true)
-      setPanel('main')
       show()
     },
     [show]
-  )
-  const closeTag = useCallback((tagId: string) => {
-    const key = `tag:${tagId}`
-    setOpened((prev) => prev.filter((item) => item !== key))
-    setPanel((prev) => (prev === key ? 'main' : prev))
-  }, [])
-  const addTag = useCallback(
-    async (name: string, projectId: string | null) => {
-      const tag = await window.api.upsertTag({ name, projectId })
-      setSnapshot((previous) => ({
-        ...previous,
-        tags: [tag, ...previous.tags.filter((t) => t.id !== tag.id)]
-      }))
-      open(`tag:${tag.id}`)
-    },
-    [open]
   )
   const refresh = useRef(0)
   useEffect(() => {
@@ -99,20 +68,12 @@ export function useWorkbench(
       .then((data) => {
         if (current !== refresh.current) return
         setSnapshot(data)
-        setOpened((prev) => prev.filter((id) => data.tags.some((tag) => id === `tag:${tag.id}`)))
-        setPanel((prev) =>
-          prev.startsWith('tag:') && !data.tags.some((tag) => prev === `tag:${tag.id}`) ? 'main' : prev
-        )
       })
       .catch((err) => toast(String(err), 'error'))
     return () => {
       refresh.current++
     }
   }, [revision, tick, toast])
-  const save = useCallback(async (scope: WorkScope, patch: WorkProfile) => {
-    const profile = await window.api.saveWorkProfile(scope, patch)
-    setSnapshot((old) => ({ ...old, profiles: { ...old.profiles, [scope]: profile } }))
-  }, [])
   const agenda = useMemo(() => buildReviewAgenda(snapshot, items, now, chats), [snapshot, items, now, chats])
   const index = useMemo(() => indexAttention(agenda.attention, rows), [agenda, rows])
   const all = windowId === ALL_REVIEWS || !agenda.windows.length
@@ -127,10 +88,10 @@ export function useWorkbench(
     () =>
       new Set(
         snapshot.tasks
-          .filter((task) => panel === 'main' && triageExpanded && selected && task.dependsOnEventIds?.includes(selected.key))
+          .filter((task) => triageExpanded && selected && task.dependsOnEventIds?.includes(selected.key))
           .map((task) => task.eventId)
       ),
-    [snapshot, selected, panel, triageExpanded]
+    [snapshot, selected, triageExpanded]
   )
   const marks = useMemo(
     () =>
@@ -168,11 +129,6 @@ export function useWorkbench(
       snapshot,
       open,
       openTriage,
-      closeTag,
-      addTag,
-      save,
-      panel,
-      opened,
       triageExpanded,
       setTriageExpanded,
       triageTagId,
@@ -197,11 +153,6 @@ export function useWorkbench(
       snapshot,
       open,
       openTriage,
-      closeTag,
-      addTag,
-      save,
-      panel,
-      opened,
       triageExpanded,
       triageTagId,
       agenda,
@@ -248,7 +199,6 @@ export function useTriageDockBinding(
       },
       reviewWindowLabel: slot ? clockTime(slot.startAt) : null,
       etrByItemId,
-      onOpenTagChat: (tagId) => workbench.open(`tag:${tagId}`),
       onResolved: (item, action, receipt) => {
         const resolvedKey = item.eventId ?? item.rowId ?? item.itemId
         workbench.advanceAfterReceipt(resolvedKey, action, receipt)

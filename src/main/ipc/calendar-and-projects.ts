@@ -1,5 +1,4 @@
-import { workSnapshot, saveProfile } from '../services/workbench'
-import { confirmPlan, getPlan } from '../services/tag-plan'
+import { workSnapshot } from '../services/workbench'
 import { resolveReopenedRunState } from '../../shared/calendar-events'
 import { isSubtaskSessionAcceptable, isSubtaskSessionUnfinished } from '../../shared/dashboard-completion'
 import { t } from '../../shared/i18n'
@@ -12,6 +11,10 @@ import type {
 } from '../../shared/types'
 import type { AppCacheDb } from '../db/app-cache'
 import { getAgentLaunchOptions } from '../services/agent-launcher-service'
+import {
+  discoverExecutionSkills,
+  stripExecutionSkillPaths
+} from '../services/execution-skill-discovery'
 import { ensureAntigravityClientSidecar } from '../services/antigravity-client-bridge'
 import { isDesktopAppInstalled } from '../services/cli-runtime'
 import {
@@ -223,6 +226,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       name: input.name,
       rootPath: input.rootPath,
       preRunPrompt: input.preRunPrompt,
+      executionSkill: input.executionSkill,
       deliveryMode: input.deliveryMode
     })
     if (!updated) return null
@@ -243,6 +247,14 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       return { isGitRepo: false, defaultBranch: null, branches: [] }
     }
     return listGitBranches(project.rootPath)
+  })
+
+  handle('listExecutionSkills', (projectId) => {
+    const cleanId = typeof projectId === 'string' ? projectId.trim() : ''
+    const project = cleanId ? cache.getProjectById(cleanId) : null
+    return discoverExecutionSkills({ projectRootPath: project?.rootPath ?? null }).map(
+      stripExecutionSkillPaths
+    )
   })
 
   handle('getAgentLaunchOptions', () => getAgentLaunchOptions(settingsStore))
@@ -645,46 +657,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     triageQueueService?.notifyBoardUpdated()
     return res
   })
-  handle('getWorkbench', () => ({
-    ...workSnapshot(cache),
-    dailyBudgetReviews: calendarSessionScheduler?.dailyBudgetReviews?.() ?? []
-  }))
-  handle('approveDailyBudgetOnce', input => calendarSessionScheduler?.approveDailyBudgetOnce(input) ?? false)
-  handle('saveWorkProfile', (scope,patch) => saveProfile(cache,scope,patch))
-  handle('getTagPlan', tagId => getPlan(cache,tagId))
-  handle('confirmTagPlan', async input => {
-    const plan = getPlan(cache,input.tagId)
-    const project = plan?.projectId && plan.id===input.id && input.action!=='discard' && plan.steps.some(step=>step.agentTool)
-      ? cache.getProjectById(plan.projectId) : null
-    const baseBranch = project ? (await listGitBranches(project.rootPath)).defaultBranch : null
-    const settings = settingsStore.getSettings()
-    const ids = confirmPlan(cache, input, settingsStore.getDefaultWriteCalendar(), Date.now(), baseBranch, {
-      activeLlmProviderId: settings.activeLlmProviderId,
-      activeLlmModel: settings.activeLlmModel,
-      activeLlmEffort: settings.activeLlmEffort
-    })
-    deps.taskChatService.planResolved(input.tagId)
-    if (ids.length) {
-      calendarSessionScheduler?.requestTick?.()
-      triageQueueService?.notifyBoardUpdated()
-    }
-    return ids
-  })
-  handle('previewCloseTagGoal', async tagId => {
-    if (!workTaskService) {
-      return { tagId, unfinishedTaskIds: [], cleanWorktrees: [], dirtyWorktrees: [], sharedFileCount: 0 }
-    }
-    return workTaskService.previewCloseTagGoal(tagId)
-  })
-  handle('closeTagGoal', async input => {
-    if (!workTaskService) {
-      return { ok: false, cleanedWorktrees: 0, preservedDirtyWorktrees: 0, error: t('任务生命周期服务未初始化') }
-    }
-    const res = await workTaskService.closeTagGoal(input)
-    if (res.ok) deps.taskChatService.planResolved(input.tagId)
-    triageQueueService?.notifyBoardUpdated()
-    return res
-  })
+  handle('getWorkbench', () => workSnapshot(cache))
   handle('openTagSharedDir', async tagId => {
     const cleanId = typeof tagId === 'string' ? tagId.trim() : ''
     if (!cleanId || !cache.getTag(cleanId)) {
@@ -722,7 +695,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   })
   handle('createScheduledTask', input => {
     if (!workTaskService) throw new Error(t('任务生命周期服务未初始化'))
-    const res = workTaskService.createScheduledTask(input, null)
+    const res = workTaskService.createScheduledTask(input)
     deps.onBoardChanged?.()
     triageQueueService?.notifyBoardUpdated()
     return res

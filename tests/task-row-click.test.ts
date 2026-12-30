@@ -553,4 +553,82 @@ describe('createTaskRowClickController edge cases', () => {
     expect(harness.selected).toEqual(['detail-only'])
     expect(harness.attached.size).toBe(0)
   })
+
+  it('uses deep-blue highlight for double-clicked selected rows and lighter blue for single-clicked attached rows across table and timeline', async () => {
+    const selectedRow = makeRow('row-selected', 'Selected task')
+    const attachedRow = makeRow('row-attached', 'Attached task')
+    const groups = groupRowsByMode([selectedRow, attachedRow])
+
+    const tableNodes = await captureProjectGroupTable({
+      groups,
+      width: 440,
+      isCollapsed: false,
+      collapsedProjects: new Set<string>(),
+      selectedRowId: 'row-selected',
+      hoveredRowId: null,
+      onHoverRow: vi.fn(),
+      onJumpToTimestamp: vi.fn(),
+      onToggleExpandPanel: vi.fn(),
+      onToggleProject: vi.fn(),
+      onSelectRow: vi.fn(),
+      attachedRowIds: new Set(['row-attached']),
+      autoAttachOnClick: true,
+      onAttachRowToChat: vi.fn(),
+      onToggleCompletion: vi.fn(),
+      pendingCompletionId: null,
+      onOpenNative: vi.fn(),
+      onOpenBindModal: vi.fn()
+    })
+
+    const selectedTitle = findTitleButton(tableNodes, 'Selected task')
+    const attachedTitle = findTitleButton(tableNodes, 'Attached task')
+    const rowClass = (node: ElementNode): string => {
+      let cur: ElementNode | null = node
+      while (cur) {
+        if (typeof cur.element.props.onDoubleClick === 'function') {
+          return String(cur.element.props.className ?? '')
+        }
+        cur = cur.parent
+      }
+      return ''
+    }
+    expect(rowClass(selectedTitle)).toContain('bg-[#93B8FF]')
+    expect(rowClass(selectedTitle)).toContain('shadow-[inset_4px_0_0_#1E40AF]')
+    expect(rowClass(attachedTitle)).toContain('bg-[#E2ECFF]')
+    expect(rowClass(attachedTitle)).toContain('shadow-[inset_2px_0_0_#60A5FA]')
+
+    const timelineNodes = await captureGanttTimeline({
+      groups,
+      listCollapsed: false,
+      onToggleProject: vi.fn(),
+      columns: [],
+      totalWidthPx: 500,
+      viewportWidth: 500,
+      scrollLeft: 0,
+      rangeStart: 0,
+      rangeEnd: 5000,
+      nowMs: 3000,
+      collapsedProjects: new Set<string>(),
+      selectedRowId: 'row-selected',
+      hoveredRowId: null,
+      onHoverRow: vi.fn(),
+      bodyScrollRef: { current: null },
+      onHorizontalScroll: vi.fn(),
+      onSelectRow: vi.fn(),
+      attachedRowIds: new Set(['row-attached']),
+      autoAttachOnClick: true,
+      onAttachRowToChat: vi.fn(),
+      onJumpToTimestamp: vi.fn()
+    })
+    const selectedTimeline = timelineNodes.find(
+      (n) => n.element.props['data-gantt-selected'] === true
+    )
+    const attachedTimeline = timelineNodes.find(
+      (n) =>
+        typeof n.element.props.onDoubleClick === 'function' &&
+        !n.element.props['data-gantt-selected']
+    )
+    expect(String(selectedTimeline?.element.props.className ?? '')).toContain('bg-[#93B8FF]/85')
+    expect(String(attachedTimeline?.element.props.className ?? '')).toContain('bg-[#E2ECFF]/80')
+  })
 })

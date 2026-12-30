@@ -20,11 +20,11 @@ export const reference = 'https://example.invalid/reference'
 export const step = {
   title: '重新设计项目首页',
   criteria: '只记录测试需求，保留既有风格，不执行开发。' + reference,
-  agentTool: 'codex', durationMin: 15, gate: 'human', after: []
+  agentTool: 'codex', durationMin: 15, after: []
 }
 export const goal = {
   projectName: 'Demo', tagName, goal: step.title, criteria: step.criteria,
-  handoffMode: 'managed', autoLaunch: true, steps: [step]
+  steps: [step]
 }
 
 // No login, model, native sessions, system calendar, real Git checkout, or outside service.
@@ -92,7 +92,7 @@ export function useFixture() {
       { finish_reason: 'tool_calls', message: { content: null, tool_calls } }
     ] })).mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'End of test' } }] }))
   }
-  function triage(question = '是否继续运行已约定的单元测试？', overrides: Partial<GanttRow> = {}, background = false) {
+  function triage(question = '是否继续运行已约定的单元测试？', overrides: Partial<GanttRow> = {}) {
     const row: GanttRow = {
       rowId: 'row-synthetic', taskKey: 'task-synthetic', taskTitle: step.title,
       projectId: null, projectName: 'Manual', tool: 'codex', sessionId: 'synthetic',
@@ -108,7 +108,7 @@ export function useFixture() {
     return new TriageQueueService({
       cache: db, settingsStore: settings, getBoardRows: () => [row],
       getSessionDetail: board.getSessionDetail, sendSessionMessage: send, now: () => now,
-      enableBackgroundAutoAdvance: background, fetchFn
+      fetchFn
     })
   }
   return {

@@ -54,6 +54,7 @@ export function automationToSnapshot(
     launchMode: auto.launchMode ?? 'scheduled',
     bindingId: auto.bindingId ?? null,
     preRunPrompt: auto.preRunPrompt ?? null,
+    executionSkill: auto.executionSkill ?? null,
     ...(auto.deliveryMode ? { deliveryMode: auto.deliveryMode } : {}),
     ...(isUntriggeredStatus(auto.status) ? { status: auto.status } : {})
   }
@@ -108,6 +109,10 @@ export function automationInputToSnapshot(
       input.preRunPrompt !== undefined
         ? input.preRunPrompt ?? null
         : existing?.preRunPrompt ?? null,
+    executionSkill:
+      input.executionSkill !== undefined
+        ? input.executionSkill ?? null
+        : existing?.executionSkill ?? null,
     ...(input.deliveryMode !== undefined
       ? { deliveryMode: input.deliveryMode }
       : existing?.deliveryMode
@@ -148,6 +153,7 @@ export function areAutomationSnapshotsEqual(
     (a.launchMode ?? 'scheduled') === (b.launchMode ?? 'scheduled') &&
     (a.bindingId ?? null) === (b.bindingId ?? null) &&
     (a.preRunPrompt ?? null) === (b.preRunPrompt ?? null) &&
+    (a.executionSkill ?? null) === (b.executionSkill ?? null) &&
     (a.deliveryMode ?? null) === (b.deliveryMode ?? null) &&
     (a.status ?? 'pending') === (b.status ?? 'pending')
   )

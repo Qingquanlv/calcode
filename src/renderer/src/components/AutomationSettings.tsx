@@ -18,6 +18,8 @@ import type {
   RepositoryProvider
 } from '../../../shared/types'
 import { AgentLauncherPicker } from './AgentLauncherPicker'
+import { ExecutionSkillPicker } from './ExecutionSkillPicker'
+import { useExecutionSkills } from '../hooks/useExecutionSkills'
 import { gitlabLoginCommand, normalizeGitlabHost, providerName, repositoryLabel } from '../../../shared/github'
 import { automationConnections, bindingDraft, bindingInput, changeBindingSource, type BindingDraft } from '../utils/automation-binding'
 import { deliveryModeLabel, deliveryModeRequiresWorktree } from '../utils/project-workflow'
@@ -359,6 +361,7 @@ export function BindingEditor({
   }, [binding?.id, binding?.enabled, binding?.trustMode])
   const [projects, setProjects] = useState<ProjectRecord[]>(initialProjects)
   const [agentOptions, setAgentOptions] = useState<AgentLaunchOption[]>([])
+  const { skills, loading: loadingSkills } = useExecutionSkills(editingBinding.projectId ?? null, true)
   const [repos, setRepos] = useState<GithubRepoSummary[]>([])
   const [loadingRepos, setLoadingRepos] = useState(false)
   const savingBinding = pendingActions.has('save-binding')
@@ -387,6 +390,12 @@ export function BindingEditor({
       active = false
     }
   }, [settingsRevision, onToast])
+
+  const selectedBindingProject = editingBinding.projectId
+    ? projects.find((p) => p.id === editingBinding.projectId) ?? null
+    : null
+  const bindingProjectDefaultSkill = selectedBindingProject?.executionSkill?.trim() || null
+  const inheritingBindingSkill = Boolean(bindingProjectDefaultSkill && editingBinding.executionSkill === null)
 
   const { provider, host } = editingBinding
   const worktreeLockedByDelivery = deliveryModeRequiresWorktree(editingBinding.deliveryMode)
@@ -450,7 +459,18 @@ export function BindingEditor({
       const picked = await window.api.pickProjectFolder()
       if (!picked) return
       setProjects((prev) => [picked, ...prev.filter((p) => p.id !== picked.id)])
-      setEditingBinding((prev) => (prev === editingBinding ? { ...prev, projectId: picked.id } : prev))
+      setEditingBinding((prev) =>
+        prev === editingBinding
+          ? {
+              ...prev,
+              projectId: picked.id,
+              executionSkill:
+                prev.executionSkill === '' && !picked.executionSkill?.trim()
+                  ? null
+                  : prev.executionSkill
+            }
+          : prev
+      )
     } catch (err) {
       onToast(t('选择项目失败：{0}', err instanceof Error ? err.message : String(err)), 'error')
     }
@@ -735,9 +755,14 @@ export function BindingEditor({
             value={editingBinding.projectId ?? ''}
             onChange={(e) => {
               const nextProjectId = e.target.value || null
+              const nextProject = nextProjectId ? projects.find((p) => p.id === nextProjectId) ?? null : null
               setEditingBinding({
                 ...editingBinding,
-                projectId: nextProjectId
+                projectId: nextProjectId,
+                executionSkill:
+                  editingBinding.executionSkill === '' && !nextProject?.executionSkill?.trim()
+                    ? null
+                    : editingBinding.executionSkill
               })
             }}
             className="w-full h-[34px] px-2.5 bg-white border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF]"
@@ -895,8 +920,36 @@ export function BindingEditor({
         </div>
       </div>
 
-      {/* Listener-scoped Pre-run Prompt & Post-run Action */}
+      {/* Listener-scoped Execution Skill, Pre-run Prompt & Post-run Action */}
       <div className="p-3 rounded-lg bg-white border border-[#E5E7EB] space-y-3">
+        <div className="space-y-1">
+          <span className="block font-medium text-[#4E5969]">{t('执行技能（可选）')}</span>
+          <ExecutionSkillPicker
+            value={editingBinding.executionSkill === '' ? null : editingBinding.executionSkill}
+            onChange={(next) =>
+              setEditingBinding({
+                ...editingBinding,
+                executionSkill: next === null && bindingProjectDefaultSkill ? '' : next
+              })
+            }
+            skills={skills}
+            loading={loadingSkills}
+            disabled={savingBinding}
+            agentTool={editingBinding.agentSelection.agentTool}
+            inheritOption={
+              bindingProjectDefaultSkill
+                ? {
+                    active: inheritingBindingSkill,
+                    label: t('跟随项目默认（{0}）', bindingProjectDefaultSkill),
+                    resolvedSkillId: bindingProjectDefaultSkill,
+                    onSelect: () => setEditingBinding({ ...editingBinding, executionSkill: null })
+                  }
+                : null
+            }
+            ariaLabel={t('执行技能（可选）')}
+          />
+        </div>
+
         <label className="block space-y-1">
           <span className="block font-medium text-[#4E5969]">{t('执行前补充 Prompt')}</span>
           <textarea

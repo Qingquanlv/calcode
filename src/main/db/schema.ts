@@ -497,6 +497,7 @@ export function initSchema(
   addAutoCol('run_state', 'TEXT')
   addAutoCol('binding_id', 'TEXT')
   addAutoCol('pre_run_prompt', 'TEXT')
+  addAutoCol('execution_skill', 'TEXT')
   addAutoCol('delivery_mode', 'TEXT')
   addAutoCol('worker_summary', 'TEXT')
   addAutoCol('exit_code', 'INTEGER')
@@ -637,6 +638,9 @@ export function initSchema(
   if (!projectColNames.has('pre_run_prompt')) {
     db.exec(`ALTER TABLE projects ADD COLUMN pre_run_prompt TEXT;`)
   }
+  if (!projectColNames.has('execution_skill')) {
+    db.exec(`ALTER TABLE projects ADD COLUMN execution_skill TEXT;`)
+  }
   if (!projectColNames.has('delivery_mode')) {
     db.exec(`ALTER TABLE projects ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'local_only';`)
   }
@@ -660,6 +664,7 @@ export function initSchema(
   addBindingCol('delivery_rules', `TEXT NOT NULL DEFAULT ''`)
   addBindingCol('auto_select_agent', 'INTEGER NOT NULL DEFAULT 1')
   addBindingCol('pre_run_prompt', 'TEXT')
+  addBindingCol('execution_skill', 'TEXT')
   addBindingCol('delivery_mode', `TEXT NOT NULL DEFAULT 'local_only'`)
   addBindingCol('name', 'TEXT')
   // Allow multiple independent trigger workflows per repository by dropping legacy UNIQUE on repo.

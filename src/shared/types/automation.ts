@@ -72,6 +72,7 @@ export interface GithubTriggerBinding extends RepositorySource {
   autoCreateSession: boolean
   createWorktree: boolean
   preRunPrompt?: string | null
+  executionSkill?: string | null
   deliveryMode?: ProjectDeliveryMode
   agentTool: AgentLauncherTool | null
   agentModel: string | null
@@ -114,6 +115,7 @@ export interface GithubTriggerBindingInput extends RepositorySource {
   autoCreateSession?: boolean
   createWorktree?: boolean
   preRunPrompt?: string | null
+  executionSkill?: string | null
   deliveryMode?: ProjectDeliveryMode
   agentTool?: AgentLauncherTool | null
   agentModel?: string | null
@@ -567,7 +569,7 @@ export interface HandoffDecisionReceipt {
   action: HandoffOptionAction
   dispatchedReply?: string | null
   resumed?: boolean
-  decidedBy: 'human' | 'auto_orchestrator'
+  decidedBy: 'human'
   parentRunId?: string | null
   status: 'ok' | 'failed'
   error?: string | null

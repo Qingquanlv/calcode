@@ -69,10 +69,6 @@ export interface TaskChatPanelProps {
   threadTitle?: string
   hasPendingDecision?: boolean
   decisionRef?: Pick<TriageQueueItem,'itemId'|'lastMessageTs'|'eventId'>
-  scopedModel?: import('../../../shared/workbench').WorkProfile['model']
-  onScopedModel?: (model: import('../../../shared/workbench').WorkProfile['model']) => Promise<void>
-  onScopedTurn?: () => void
-  onScopedContext?: () => void
   activeSection?: AppSection
   rows: GanttRow[]
   windowStart: number
@@ -122,7 +118,7 @@ function isIgnoredOrchestratorReceipt(msg: TaskChatMessage): boolean {
 }
 
 export const TaskChatPanel = memo(function TaskChatPanel({
-  threadId, threadTitle, hasPendingDecision, decisionRef, scopedModel, onScopedModel, onScopedTurn, onScopedContext,
+  threadId, threadTitle, hasPendingDecision, decisionRef,
   activeSection = 'tasks',
   rows,
   windowStart,
@@ -392,13 +388,12 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       window.api.getAgentLaunchOptions?.().catch(() => [] as AgentLaunchOption[]) ?? Promise.resolve([] as AgentLaunchOption[])
     ])
       .then(([settings, agents]) => {
-        applySettingsSnapshot(scopedModel ? { ...settings, activeLlmProviderId: scopedModel.provider,
-          activeLlmModel: scopedModel.name, activeLlmEffort: scopedModel.effort } : settings, agents)
+        applySettingsSnapshot(settings, agents)
       })
       .catch(() => {
         // Ignore settings read failures
       })
-  }, [applySettingsSnapshot,scopedModel?.provider,scopedModel?.name,scopedModel?.effort])
+  }, [applySettingsSnapshot])
 
   const refreshMemoryStatus = useCallback(() => {
     void window.api
@@ -503,11 +498,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     setApiModel(model)
     if (effortChanged) setApiEffort(nextEffort)
     composerRef.current?.focusEnd()
-    if (onScopedModel) {
-      void onScopedModel({provider:providerId,name:model,effort:nextEffort})
-        .catch(err=>{setError(String(err));refreshApiConfig()})
-      return
-    }
     void useSettingsStore
       .getState()
       .saveSettings({
@@ -527,11 +517,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const handleSelectEffort = useCallback((effort: AgentEffortLevel) => {
     setApiEffort(effort)
     composerRef.current?.focusEnd()
-    if (onScopedModel) {
-      void onScopedModel({provider:selectedProviderIdRef.current,name:apiModelRef.current,effort})
-        .catch(err=>{setError(String(err));refreshApiConfig()})
-      return
-    }
     void useSettingsStore
       .getState()
       .saveSettings({ activeLlmEffort: effort })
@@ -777,7 +762,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       activeSendKeyRef.current = null
       manualStopRequestedRef.current = false
       setSending(false)
-      onScopedTurn?.()
       setLiveSteps([])
       setLiveSkill(null)
       setLiveStage(null)
@@ -1088,7 +1072,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         className="chat-history-body px-3.5 py-4 space-y-4 text-[14px] leading-[1.6]"
       >
         {activeMessagePool.length === 0 ? (
-          <TaskChatEmptyState tagChat={!!threadId} sending={sending} onSelectStarter={handleSelectStarter} />
+          <TaskChatEmptyState sending={sending} onSelectStarter={handleSelectStarter} />
         ) : (
           <>
             <TaskChatHistoryControls
@@ -1184,8 +1168,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           hasPendingDecision={
             hasPendingDecision ?? (triageItems.length > 0 && !triageDock?.collapsed)
           }
-          tagChat={!!threadId}
-          onOpenMemoryModal={onScopedContext ?? openMemoryModal}
+          onOpenMemoryModal={openMemoryModal}
           onPickImages={handlePickImages}
           onIngestFiles={ingestImageFiles}
           onReadClipboardImages={handleReadClipboardImages}

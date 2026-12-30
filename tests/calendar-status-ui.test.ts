@@ -199,7 +199,7 @@ describe('Calendar toolbar status filter & time grid task status badges', () => 
           onOpenSlotContextMenu: vi.fn(),
           onOpenNewEventModal: vi.fn(),
           onCreateEventAtSlot: vi.fn(),
-          onOpenEditEvent: vi.fn(),
+          onOpenEventSubsession: vi.fn(),
           onOpenDay: vi.fn(),
           onSelectEvent: vi.fn(),
           onApplyRangeSelection: vi.fn(),

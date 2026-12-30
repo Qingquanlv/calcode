@@ -323,7 +323,7 @@ export function MobileGanttView({
     const groups = Array.from(map, ([name, items]) => {
       items.sort(compare)
       const tagId = groupBy === 'tag' && items[0].row.tagId
-      const tagRollup = tagId ? mobileTagRollup(tagsById.get(tagId), items.map(item => item.row)) : undefined
+      const tagRollup = tagId ? mobileTagRollup(items.map(item => item.row)) : undefined
       return { name, items, tagRollup }
     })
     groups.sort((a, b) => compare(a.items[0], b.items[0]))
@@ -528,9 +528,7 @@ export function MobileGanttView({
                             color:
                               tagRollup === 'error'
                                 ? 'var(--m-danger, #B42318)'
-                                : tagRollup === 'ready_to_close'
-                                  ? 'var(--m-ok, #087354)'
-                                  : 'var(--m-warn, #B45309)'
+                                : 'var(--m-warn, #B45309)'
                           }}
                         >
                           {rollupLabel}

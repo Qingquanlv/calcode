@@ -477,6 +477,36 @@ describe('Task status display optimization & badge readability', () => {
     expect(tableHtml).toContain('data-task-status="cancelled"')
     expect(tableHtml).toContain('data-task-status="unlinked"')
 
+    const reviewWorkbench = {
+      snapshot: { tasks: [], tags: [] },
+      byRow: new Map([['r-answered', { category: 'ready_review' }]]),
+      affected: new Set<string>(),
+      index: { tagProgress: new Map(), byTag: new Map() }
+    }
+    const reviewTableHtml = renderToStaticMarkup(
+      createElement(ProjectGroupTable, {
+        workbench: reviewWorkbench,
+        groups: groupRowsByMode([rows[1]], 'task'),
+        width: 560,
+        isCollapsed: false,
+        collapsedProjects: new Set<string>(),
+        selectedRowId: null,
+        hoveredRowId: null,
+        onHoverRow: vi.fn(),
+        onJumpToTimestamp: vi.fn(),
+        onToggleExpandPanel: vi.fn(),
+        onToggleProject: vi.fn(),
+        onSelectRow: vi.fn(),
+        onToggleCompletion: vi.fn(),
+        pendingCompletionId: null,
+        onOpenNative: vi.fn(),
+        onOpenBindModal: vi.fn()
+      })
+    )
+    expect(reviewTableHtml).toContain('data-task-status="ready_review"')
+    expect(reviewTableHtml).toContain('background-color:#ECFDF5')
+    expect(reviewTableHtml).toMatch(/data-task-status="ready_review"[^>]*><svg\b[^>]*aria-hidden="true"[^>]*>.*<\/svg><span>待验收<\/span>/)
+
     const toolbarHtml = renderToStaticMarkup(
       createElement(TopToolbar, {
         toolFilter: ALL_TOOL_VALUES,

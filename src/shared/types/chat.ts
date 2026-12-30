@@ -75,7 +75,7 @@ export type TaskChatActiveSkill = 'general' | 'breakdown' | 'planning' | 'summar
 /** One manual conversation, independent of the status of its scheduled tasks. */
 export type TaskChatState =
   | 'idle' | 'queued' | 'thinking' | 'compacting' | 'tool' | 'streaming'
-  | 'question' | 'plan' | 'answered' | 'stopped' | 'error'
+  | 'question' | 'answered' | 'stopped' | 'error'
 
 export interface TaskChatToolStep {
   name: string
@@ -241,7 +241,7 @@ export type ChiefOfStaffProactivity = 'silent' | 'briefings_only' | 'balanced' |
 
 export interface DeterministicBriefingAction {
   rank: 1 | 2 | 3
-  kind: 'unblock' | 'permit' | 'plan' | 'review'
+  kind: 'unblock' | 'permit' | 'review'
   title: string
   reason: string
   targetKey: string

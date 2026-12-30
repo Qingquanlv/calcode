@@ -145,15 +145,14 @@ describe('Memory and briefings', () => {
   const service = (items: TriageQueueItem[]) => new ChiefOfStaffService({ cache: f.db, listTriageItems: () => items })
   const brief = (items: TriageQueueItem[]) => service(items).buildDeterministicBriefing({ kind: 'morning', nowMs: now })
 
-  it('a pending goal draft appears in the briefing as it does in the workbench', async () => {
-    expect((await f.delegate({ autoLaunch: false })).ok).toBe(true)
+  it('flat batch delegation creates queued tasks without emitting tag:* chat state or plan briefing actions', async () => {
+    expect((await f.delegate()).ok).toBe(true)
     const [tag] = f.db.listTags()
     const states = f.chat().getChatStates()
-    expect(states['tag:' + tag.id]).toBe('plan')
-    expect(buildReviewAgenda(workSnapshot(f.db), [], now, states).attention).toHaveLength(1)
+    expect(states['tag:' + tag.id]).toBeUndefined()
+    expect(buildReviewAgenda(workSnapshot(f.db), [], now, states).attention).toHaveLength(0)
     const briefing = await brief([])
-    expect({ waiting: briefing.metrics.waitingCount, kinds: briefing.topActions.map(a => a.kind) })
-      .toEqual({ waiting: 1, kinds: ['plan'] })
+    expect(briefing.topActions).toEqual([])
   })
 
   it.each(['error', 'missed', 'interrupted'] as const)('%s briefing cannot describe a failed or missed item as finished', async category => {

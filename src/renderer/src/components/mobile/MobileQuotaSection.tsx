@@ -48,7 +48,7 @@ export function MobileQuotaButton({
         {profile || !peak ? t('使用量') : <span className="sr-only">{t('使用量')}</span>}
         {peak ? (
           <span className="quota-preview" data-high={peak.pct >= 80 || undefined}>
-            {t('{0} 已用 {1}', peak.name, formatQuotaPct(peak.pct))}
+            {t('{0} 剩余 {1}', peak.name, formatQuotaPct(peak.pct))}
           </span>
         ) : profile && <span>{t('所有智能体')}</span>}
         <ChevronRight size={profile ? 15 : 14} />

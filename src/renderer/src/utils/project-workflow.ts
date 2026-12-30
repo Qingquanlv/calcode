@@ -39,10 +39,13 @@ export function formatProjectRemoteBadge(remote: ProjectRemoteInfo | null | unde
 }
 
 export function summarizeProjectWorkflow(
-  config: Pick<ProjectRecord, 'preRunPrompt' | 'deliveryMode'> | null | undefined
+  config: Pick<ProjectRecord, 'preRunPrompt' | 'executionSkill' | 'deliveryMode'> | null | undefined
 ): string[] {
   if (!config) return []
   const items: string[] = []
+  if (config.executionSkill?.trim()) {
+    items.push(t('技能：{0}', config.executionSkill.trim()))
+  }
   if (config.preRunPrompt?.trim()) {
     items.push(t('含执行前补充 Prompt'))
   }
@@ -105,6 +108,7 @@ export function workflowMatchesSearch(binding: GithubTriggerBinding, query: stri
     repositorySearchText(binding, binding.projectName),
     binding.name,
     binding.preRunPrompt,
+    binding.executionSkill,
     binding.agentTool,
     binding.agentTool && TOOL_LABELS[binding.agentTool]
   ].some((text) => text?.toLowerCase().includes(query))

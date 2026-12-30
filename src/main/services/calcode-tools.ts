@@ -1,4 +1,3 @@
-import { proposePlan } from './tag-plan'
 import { t } from '../../shared/i18n'
 import type { OpenAiToolDefinition } from './openai-client'
 import {
@@ -47,21 +46,10 @@ export const MANUAL_CHAT_TOOLS: OpenAiToolDefinition[] = [
   ...CHIEF_OF_STAFF_TOOL_DEFINITIONS
 ]
 
-// Keep preview permissions fail-closed when new tools are added.
-const TAG_PREVIEW_TOOLS = new Set([
-  'load_skill', 'memory_search', 'memory_get', 'list_calendar_events', 'inspect_automation_status',
-  'list_tasks', 'get_session_turns', 'search_sessions', 'search_chat_history', 'get_dashboard_metrics',
-  'list_repo_work_items', 'get_repo_work_item', 'propose_tag_plan'
-])
-
-export function isTagPreviewTool(name: string): boolean {
-  return TAG_PREVIEW_TOOLS.has(name)
-}
-
 export function formatToolDisplayLabel(name: string, args: Record<string, unknown>): string {
   switch (name) {
-    case 'propose_tag_plan': return t('拆解任务')
     case 'load_skill':
+    case 'list_execution_skills':
     case 'memory_search':
     case 'memory_get':
     case 'memory_write':
@@ -109,29 +97,6 @@ export async function executeCalCodeTool(
       // The timeline indexes events with a project label. This is a local label only, never a directory.
       args = { projectName: t('个人计划'), title: t('梳理本周计划'), startAt, endAt: startAt + 30 * 60_000 }
     }
-    // Enforce the same scope even if a model returns a tool that was not advertised.
-    if (ctx.tagId && (ctx.previewOnly || ctx.loadedSkill === 'breakdown')) {
-      ctx.previewOnly = true
-      if (!isTagPreviewTool(name)) {
-        throw new Error(t('拆解阶段仅允许生成草案，请使用 propose_tag_plan'))
-      }
-    }
-    if (name === 'propose_tag_plan') {
-      if (!ctx.tagId) throw new Error(t('未找到指定的标签'))
-      ctx.previewOnly = true
-      const settings = ctx.settingsStore.getSettings()
-      return proposePlan(ctx.cache, ctx.tagId, args.steps, ctx.nowMs, {
-        activeLlmProviderId: settings.activeLlmProviderId,
-        activeLlmModel: settings.activeLlmModel,
-        activeLlmEffort: settings.activeLlmEffort
-      })
-    }
-    if (ctx.tagId && (name === 'submit_automation_task' || (name === 'create_calendar_event' && !args.reviewScope))) {
-      const tag = ctx.cache.getTag(ctx.tagId)
-      if (!tag || (args.tagId && args.tagId !== ctx.tagId) ||
-          (tag.projectId && args.projectId && args.projectId !== tag.projectId)) throw new Error(t('项目或标签已失效'))
-      args = { ...args, tagId:tag.id, projectId:tag.projectId ?? args.projectId }
-    }
     if (name === 'create_calendar_event' || name === 'update_calendar_event' || name === 'submit_automation_task') {
       for (const field of ['startAt', 'endAt']) {
         if (args[field] !== undefined && parseTimestampArg(args[field]) === null) {
@@ -154,6 +119,7 @@ export async function executeCalCodeTool(
     }
     switch (name) {
       case 'load_skill':
+      case 'list_execution_skills':
       case 'memory_search':
       case 'memory_get':
       case 'memory_write':

@@ -3,7 +3,6 @@ import { AppCacheDb } from '../src/main/db/app-cache'
 import { CalendarSessionScheduler } from '../src/main/services/calendar-session-scheduler'
 import { SettingsStore } from '../src/main/services/settings-store'
 import { createDispatchBudgetReader, DEFAULT_DAILY_BUDGET_USD, evaluateTagAndDailyBudget } from '../src/main/services/tag-budget-guard'
-import { proposePlanRevision } from '../src/main/services/tag-plan'
 import {
   probeApprovalCapability,
   SingleRunApprovalCoordinator
@@ -19,8 +18,7 @@ describe('Tasks 8-9: Tag/daily budget guard, controlled replan & executor single
 
   beforeEach(() => {
     db = new AppCacheDb(':memory:')
-    tagId = db.upsertTag({ name: '预算测试', projectId: null }).id
-    db.updateTagGoalState(tagId, { budgetUsd: 5 })
+    tagId = db.upsertTag({ name: '预算测试', projectId: null, budgetUsd: 5 }).id
   })
 
   afterEach(() => db.close())
@@ -90,17 +88,6 @@ describe('Tasks 8-9: Tag/daily budget guard, controlled replan & executor single
     expect(standalone).toMatchObject({ tagSpentUsd: 0, dailySpentUsd: 2 })
     const missing = createDispatchBudgetReader(db, async () => null)
     expect((await missing(tagId, NOW)).tagSpentUsd).toBeNull()
-  })
-
-  it('creates only a draft Revision+1 on replan without writing any calendar events', () => {
-    const rev = proposePlanRevision(db, {
-      tagId,
-      summary: '失败回流触发增量补充草案',
-      steps: [{ title: '补充边界测试', criteria: '全部单测通过', startAt: at(30), endAt: at(60), after: [] }],
-      now: NOW
-    })
-    expect(rev.status).toBe('draft')
-    expect(db.getEffectiveCalendarEvents()).toHaveLength(0)
   })
 
   it('honestly returns supported=false and CAPABILITY_UNSUPPORTED for executors without live single-run approval protocol, and enforces version + idempotency for supported ones', async () => {

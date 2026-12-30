@@ -8,21 +8,14 @@ import { STARTER_PROMPTS } from './TaskChatMessageList'
 import { useChatState } from '../stores/chat-state'
 
 interface TaskChatEmptyStateProps {
-  tagChat?: boolean
   sending: boolean
   onSelectStarter: (text: string) => void
 }
 
 export function TaskChatEmptyState({
-  tagChat,
   sending,
   onSelectStarter
  }: TaskChatEmptyStateProps) {
-  const starters: typeof STARTER_PROMPTS = tagChat ? [
-    { skill:'breakdown', text:t('根据本标签目标和验收标准生成拆解草案') },
-    { skill:'summary', text:t('核对本标签各任务的交付证据和未完成项') },
-    { skill:'planning', text:t('按集中验收时段倒排本标签任务，先给出建议') }
-  ] : STARTER_PROMPTS
   return (
     <div className="chat-starters pt-6 px-1 text-center space-y-3">
       <div className="w-9 h-9 mx-auto rounded-xl bg-[#F0F4FF] text-[#245BDB] flex items-center justify-center">
@@ -30,20 +23,20 @@ export function TaskChatEmptyState({
       </div>
       <div className="space-y-1">
         <div className="text-[14px] font-semibold text-[#1F2329]">
-          {tagChat ? t('标签主会话') : t('主会话 · 参谋长助理')}
+          {t('主会话 · 参谋长助理')}
         </div>
         <div className="text-[12px] text-[#8F959E]">
-          {tagChat ? t('本标签的目标、验收标准、任务进度和共享文件名会随消息提供给模型。') : <>{t('模型按需调用本地工具与 Agent Skills，也可在输入框敲')} <code className="px-1 py-0.5 rounded bg-[#EAECEF] text-[#1F2329] font-mono">/</code> {t('手动指定')}</>}
+          <>{t('模型按需调用本地工具与 Agent Skills，也可在输入框敲')} <code className="px-1 py-0.5 rounded bg-[#EAECEF] text-[#1F2329] font-mono">/</code> {t('手动指定')}</>
         </div>
       </div>
-      {!tagChat && <BriefingCard compact={false} />}
+      <BriefingCard compact={false} />
       <div className="space-y-1.5 text-left">
-        {starters.map((item) => (
+        {STARTER_PROMPTS.map((item) => (
           <button
             key={item.skill}
             type="button"
             disabled={sending}
-            onClick={() => onSelectStarter(tagChat ? `${displaySlash(CHAT_SKILLS[item.skill])} ${item.text}` : item.text)}
+            onClick={() => onSelectStarter(item.text)}
             className="w-full text-left text-[13px] text-[#4E5969] hover:text-[#245BDB] bg-white hover:bg-[#F0F4FF] border border-[#EBEDF0] hover:border-[#C9DCFF] rounded-lg px-3 py-2 transition-colors cursor-pointer disabled:opacity-50 space-y-1"
           >
             <div className="inline-flex items-center gap-1 text-[11px] font-mono font-medium text-[#245BDB] bg-[#EBF2FF] px-1.5 py-0.5 rounded">

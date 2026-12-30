@@ -1,5 +1,6 @@
 import { t } from '../../../shared/i18n'
 import { isSubtaskClosed } from '../../../shared/calendar-events'
+import { resolveEffectiveExecutionSkill } from '../../../shared/execution-skill'
 import { evaluateOutboxSendPolicy } from '../../../shared/outbox-policy'
 import { TOOL_LABELS } from '../../../shared/agents'
 import {
@@ -141,6 +142,10 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
           autoCreateSession: {
             type: 'boolean',
             description: '可选，是否自动启动智能体会话（默认：指定了 agentTool 时为 true）'
+          },
+          executionSkill: {
+            type: 'string',
+            description: '可选，规范执行技能 ID（如 superpowers:brainstorming、tdd）。仅在用户明确要求使用某技能时传入（先用 list_execution_skills 核实精确 ID）；传空字符串显式禁用项目默认；用户未提技能时请省略以继承项目默认。'
           }
         },
         required: ['title']
@@ -466,6 +471,13 @@ export async function executeAutomationControlTool(
       resolvedBinding?.deliveryMode ?? matchedProject?.deliveryMode ?? 'local_only'
     const effectivePreRunPrompt =
       (resolvedBinding ? resolvedBinding.preRunPrompt : matchedProject?.preRunPrompt) ?? null
+    const effectiveExecutionSkill = resolveEffectiveExecutionSkill({
+      taskSkill: args.executionSkill !== undefined
+        ? (typeof args.executionSkill === 'string' ? args.executionSkill : null)
+        : undefined,
+      bindingSkill: resolvedBinding?.executionSkill,
+      projectSkill: matchedProject?.executionSkill
+    })
     const requiresWorktree =
       Boolean(effectiveProjectId) &&
       (effectiveDeliveryMode === 'push' || effectiveDeliveryMode === 'create_pr')
@@ -513,12 +525,13 @@ export async function executeAutomationControlTool(
       launchMode: explicitStartAt !== null ? 'scheduled' : launchMode,
       bindingId: resolvedBinding?.id ?? null,
       preRunPrompt: effectivePreRunPrompt,
+      executionSkill: effectiveExecutionSkill,
       deliveryMode: effectiveDeliveryMode,
       durationMin,
       ...(explicitStartAt !== null && explicitEndAt !== null
         ? { startAt: explicitStartAt, endAt: explicitEndAt }
         : {})
-    }, null)
+    })
 
     ctx.createdCalendarEventIds?.push(created.event.eventId)
     const displayTitle = created.event.projectName

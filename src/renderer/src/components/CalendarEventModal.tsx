@@ -21,6 +21,7 @@ import {
   Repeat,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Tag,
   Trash2,
   X
@@ -59,6 +60,8 @@ import { getProjectPillStyle } from '../utils/gantt-math'
 import { filterPrerequisiteCandidates, type PrerequisiteCandidate } from '../utils/prerequisite-candidates'
 import { filterTagOptions } from '../utils/task-filters'
 import { AgentLauncherPicker, type AgentLauncherSelection } from './AgentLauncherPicker'
+import { ExecutionSkillPicker } from './ExecutionSkillPicker'
+import { useExecutionSkills } from '../hooks/useExecutionSkills'
 import { TagDeleteConfirmDialog } from './TagDeleteConfirmDialog'
 import { TagManagerDialog } from './TagManagerDialog'
 import { deliveryModeRequiresWorktree } from '../utils/project-workflow'
@@ -234,6 +237,12 @@ export function CalendarEventModal({
   const [preRunPromptSnapshot, setPreRunPromptSnapshot] = useState<string>(
     savedAutomation?.preRunPrompt ?? ''
   )
+  const [executionSkillTouched, setExecutionSkillTouched] = useState<boolean>(
+    Boolean(savedAutomation?.deliveryMode)
+  )
+  const [executionSkillDraft, setExecutionSkillDraft] = useState<string | null>(
+    savedAutomation?.executionSkill ?? null
+  )
   const [baseBranch, setBaseBranch] = useState(savedAutomation?.baseBranch ?? '')
   const [gitBranchesState, setGitBranchesState] = useState<{
     projectId: string | null
@@ -401,6 +410,10 @@ export function CalendarEventModal({
     setPreRunPromptSnapshot(
       hasSavedSnapshot ? (savedAutomation?.preRunPrompt ?? '') : (initialProj?.preRunPrompt ?? '')
     )
+    setExecutionSkillTouched(hasSavedSnapshot)
+    setExecutionSkillDraft(
+      hasSavedSnapshot ? (savedAutomation?.executionSkill ?? null) : (initialProj?.executionSkill ?? null)
+    )
     setBaseBranch(savedAutomation?.baseBranch ?? '')
 
     if (mode === 'edit' && initialEvent) {
@@ -425,6 +438,11 @@ export function CalendarEventModal({
     initialEndAt,
     initialAllDay
   ])
+
+  const { skills: executionSkills, loading: loadingExecutionSkills } = useExecutionSkills(
+    selectedProjectId,
+    isOpen
+  )
 
   // Load Git branches when a project is selected
   useEffect(() => {
@@ -500,6 +518,10 @@ export function CalendarEventModal({
   const effectivePreRunPrompt = savedAutomation?.deliveryMode
     ? preRunPromptSnapshot
     : (selectedProject?.preRunPrompt ?? '')
+  const projectDefaultExecutionSkill = selectedProject?.executionSkill?.trim() || null
+  const effectiveExecutionSkill = executionSkillTouched
+    ? (executionSkillDraft?.trim() || null)
+    : projectDefaultExecutionSkill
   const worktreeLockedByDelivery = canUseWorktree && deliveryModeRequiresWorktree(effectiveDeliveryMode)
   const effectiveCreateWorktree = canUseWorktree && (worktreeLockedByDelivery || createWorktree)
 
@@ -653,6 +675,7 @@ export function CalendarEventModal({
       baseBranch: effectiveCreateWorktree ? baseBranch.trim() || null : null,
       bindingId: savedAutomation?.bindingId ?? null,
       preRunPrompt: effectivePreRunPrompt.trim() || null,
+      executionSkill: effectiveExecutionSkill,
       deliveryMode: effectiveDeliveryMode,
       resetStatusToPending: shouldResetStatus
     }, initialAutomation)
@@ -756,6 +779,9 @@ export function CalendarEventModal({
   }
 
   // Manual launch sends only the event ID. The scheduler reads the saved event and automation.
+  const savedEffectiveExecutionSkill = savedAutomation?.deliveryMode
+    ? (savedAutomation?.executionSkill?.trim() || null)
+    : projectDefaultExecutionSkill
   const launchChanged =
     selectedProjectId !== savedProjectId ||
     unlinkedProjectName !== savedUnlinkedName ||
@@ -766,6 +792,7 @@ export function CalendarEventModal({
     agentSelection.agentTool !== savedAgent.agentTool ||
     agentSelection.agentModel !== savedAgent.agentModel ||
     (agentSelection.agentEffort ?? 'default') !== (savedAgent.agentEffort ?? 'default') ||
+    effectiveExecutionSkill !== savedEffectiveExecutionSkill ||
     autoCreateSession !== Boolean(savedAutomation?.autoCreateSession) ||
     (canAutoCreate && autoCreateSession ? allowEarlyStart : false) !== Boolean(savedAutomation?.allowEarlyStart) ||
     !sameStringArray(dependsOnEventIds, savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES) ||
@@ -1453,6 +1480,39 @@ export function CalendarEventModal({
                   {t('首次在该项目使用 AGY Client 时，请先在 AGY Client「Automations」中启用一次对应的 CalCode 桥接项。')}
                 </p>
               )}
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-medium text-[#646A73] inline-flex items-center gap-1.5">
+                <Sparkles className="w-3.5 h-3.5 text-[#8F959E]" />
+                <span>{t('执行技能（可选）')}</span>
+              </label>
+              <ExecutionSkillPicker
+                compact
+                value={effectiveExecutionSkill}
+                onChange={(next) => {
+                  setExecutionSkillTouched(true)
+                  setExecutionSkillDraft(next)
+                }}
+                skills={executionSkills}
+                loading={loadingExecutionSkills}
+                disabled={agentPickerDisabled}
+                agentTool={agentSelection.agentTool}
+                inheritOption={
+                  projectDefaultExecutionSkill
+                    ? {
+                        active: !executionSkillTouched,
+                        label: t('跟随项目默认（{0}）', projectDefaultExecutionSkill),
+                        resolvedSkillId: projectDefaultExecutionSkill,
+                        onSelect: () => {
+                          setExecutionSkillTouched(false)
+                          setExecutionSkillDraft(projectDefaultExecutionSkill)
+                        }
+                      }
+                    : null
+                }
+                ariaLabel={t('执行技能（可选）')}
+              />
             </div>
 
             {/* Two checkboxes (Screenshot 4) */}

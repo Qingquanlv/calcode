@@ -36,6 +36,8 @@ import {
   type WorkflowPlatformFilter
 } from '../utils/project-workflow'
 import { BindingEditor } from './AutomationSettings'
+import { ExecutionSkillPicker } from './ExecutionSkillPicker'
+import { useExecutionSkills } from '../hooks/useExecutionSkills'
 import { WorkflowDetails } from './WorkflowDetails'
 import type { AutomationActions, AutomationToast } from './useAutomation'
 
@@ -261,8 +263,17 @@ function ProjectWorkflows({ project, workflows, bindings, events, executions, no
       ? eventsForBinding(binding, bindings, events).length
       : manualExecutionsForProject(project, executions, nowMs).recent.length
     const description = binding
-      ? [providerName(binding), name !== repositoryLabel(binding) && repositoryLabel(binding), ...workflowEventBadges(binding)].filter(Boolean).join(' · ')
-      : [deliveryModeLabel('local_only'), project.preRunPrompt?.trim() && t('含执行前补充 Prompt')].filter(Boolean).join(' · ')
+      ? [
+          providerName(binding),
+          name !== repositoryLabel(binding) && repositoryLabel(binding),
+          ...workflowEventBadges(binding),
+          binding.executionSkill?.trim() && t('技能：{0}', binding.executionSkill.trim())
+        ].filter(Boolean).join(' · ')
+      : [
+          deliveryModeLabel('local_only'),
+          project.executionSkill?.trim() && t('技能：{0}', project.executionSkill.trim()),
+          project.preRunPrompt?.trim() && t('含执行前补充 Prompt')
+        ].filter(Boolean).join(' · ')
     return (
       <button
         key={id}
@@ -369,6 +380,7 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
   const [savingNewProject, setSavingNewProject] = useState(false)
 
   const [manualPromptDraft, setManualPromptDraft] = useState('')
+  const [manualSkillDraft, setManualSkillDraft] = useState<string | null>(null)
 
   useEffect(() => {
     if (!openNewProjectRequest) return
@@ -444,7 +456,7 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
   // Filter navigation only. An open editor must retain its project and unsaved values.
   const filteredProjects = useMemo(() => projects.flatMap((project) => {
     const linked = bindingsByProjectId.get(project.id) ?? []
-    const matchesProject = !query || [project.name, project.rootPath, project.remoteSource?.repo, project.preRunPrompt]
+    const matchesProject = !query || [project.name, project.rootPath, project.remoteSource?.repo, project.preRunPrompt, project.executionSkill]
       .some((text) => text?.toLowerCase().includes(query))
     const workflows = matchesProject ? linked : linked.filter((b) => workflowMatchesSearch(b, query))
     const manual = matchesProject || manualLabel.toLowerCase().includes(query)
@@ -469,6 +481,7 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
   useEffect(() => {
     if (view?.kind === 'flow' && view.flowId === 'manual' && view.editing && selectedManualProject) {
       setManualPromptDraft(selectedManualProject.preRunPrompt ?? '')
+      setManualSkillDraft(selectedManualProject.executionSkill ?? null)
     }
   }, [
     view?.kind,
@@ -476,6 +489,14 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
     view?.kind === 'flow' ? view.editing : null,
     selectedManualProject?.id
   ])
+
+  const isEditingManualFlow = Boolean(
+    view?.kind === 'flow' && view.flowId === 'manual' && view.editing && selectedManualProject
+  )
+  const { skills: manualSkills, loading: loadingManualSkills } = useExecutionSkills(
+    selectedManualProject?.id ?? null,
+    isEditingManualFlow
+  )
 
   // The current project opens automatically. Respect explicit disclosure choices
   // separately from search results, which open on every new query.
@@ -586,6 +607,7 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
     const ok = await onSaveProjectWorkflow({
       projectId: project.id,
       preRunPrompt: manualPromptDraft.trim() || null,
+      executionSkill: manualSkillDraft?.trim() || null,
       deliveryMode: 'local_only'
     })
     if (ok) {
@@ -919,6 +941,21 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
                   <p className="text-xs leading-relaxed text-text-secondary">
                     {t('适用于本项目中手动创建、从主会话派发或通过日历排期的任务。')}
                   </p>
+
+                  <div className="space-y-1.5">
+                    <span className="block font-medium text-[#4E5969]">{t('默认执行技能（可选）')}</span>
+                    <ExecutionSkillPicker
+                      value={manualSkillDraft}
+                      onChange={setManualSkillDraft}
+                      skills={manualSkills}
+                      loading={loadingManualSkills}
+                      disabled={savingManual}
+                      ariaLabel={t('默认执行技能（可选）')}
+                    />
+                    <p className="text-[11px] text-[#8F959E] leading-relaxed">
+                      {t('新建手动任务、日历排期任务或未单独指定技能的仓库监听将默认继承此技能。')}
+                    </p>
+                  </div>
 
                   <label className="block space-y-1.5">
                     <span className="block font-medium text-[#4E5969]">{t('执行前提示词')}</span>

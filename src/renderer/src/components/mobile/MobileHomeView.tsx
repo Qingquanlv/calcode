@@ -358,7 +358,7 @@ function Decision({
     setSideBusy(true)
     try {
       const res = await window.api?.sendSideChatMessage?.({
-        parentThreadId: row?.tagId ? `tag:${row.tagId}` : 'main',
+        parentThreadId: 'main',
         reviewKey: card.id,
         reviewVersion: triage?.automation?.updatedAt ?? triage?.lastMessageTs ?? actions.nowMs,
         text: clean,

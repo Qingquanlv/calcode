@@ -1,6 +1,7 @@
 import { toLocalInput } from './mobile-tasks'
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, Loader2, Mic, MicOff } from 'lucide-react'
+import { AlertTriangle, ChevronDown, Info, Loader2, Mic, MicOff } from 'lucide-react'
+import { resolveEffectiveExecutionSkill, splitExecutionSkillsByEngine } from '../../../../shared/execution-skill'
 import { getLocale, t } from '../../../../shared/i18n'
 import type {
   AgentLauncherTool,
@@ -10,6 +11,7 @@ import type {
   TagRecord,
   TaskPriority
 } from '../../../../shared/types'
+import { useExecutionSkills } from '../../hooks/useExecutionSkills'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
 export interface MobileQuickCreateSheetProps {
@@ -40,6 +42,8 @@ export function MobileQuickCreateSheet({
   const [priority, setPriority] = useState<TaskPriority>('P1')
   const [agentTool, setAgentTool] = useState<AgentLauncherTool | ''>('')
   const [agentModel, setAgentModel] = useState('')
+  const [executionSkill, setExecutionSkill] = useState<string>('')
+  const { skills: availableSkills, loading: loadingSkills } = useExecutionSkills(projectId || null, isOpen)
   const [launchMode, setLaunchMode] = useState<CalendarLaunchMode | 'backlog'>('immediate')
   const [startAtStr, setStartAtStr] = useState(() => toLocalInput(Date.now() + 5 * 60_000))
   const [durationMin, setDurationMin] = useState(60)
@@ -68,6 +72,7 @@ export function MobileQuickCreateSheet({
       setStartAtStr(toLocalInput(Date.now() + 5 * 60_000))
     }
     setDurationMin(60)
+    setExecutionSkill('')
     const defaultAgent = agentOptions.find((a) => a.enabled && a.detected) ?? agentOptions[0]
     if (defaultAgent) {
       setAgentTool(defaultAgent.tool)
@@ -109,6 +114,35 @@ export function MobileQuickCreateSheet({
   }, [isOpen, onToast])
 
   const selectedAgent = agentOptions.find((a) => a.tool === agentTool) ?? null
+  const selectedProject = projects.find((p) => p.id === projectId) ?? null
+  const { nativeSkills, fallbackSkills } = splitExecutionSkillsByEngine(
+    availableSkills,
+    agentTool || null
+  )
+
+  // Reconcile executionSkill when project changes or project-scoped skills reload
+  useEffect(() => {
+    if (!executionSkill) return
+    if (executionSkill === '__none__') {
+      if (!selectedProject?.executionSkill?.trim()) setExecutionSkill('')
+      return
+    }
+    if (!loadingSkills && !availableSkills.some((s) => s.id === executionSkill)) {
+      setExecutionSkill('')
+    }
+  }, [availableSkills, executionSkill, loadingSkills, selectedProject?.executionSkill])
+
+  const effectiveSkillId = resolveEffectiveExecutionSkill({
+    taskSkill: executionSkill === '__none__' ? null : executionSkill || undefined,
+    projectSkill: selectedProject?.executionSkill
+  })
+  const selectedSkillObj = effectiveSkillId
+    ? availableSkills.find((skill) => skill.id === effectiveSkillId) ?? null
+    : null
+  const showAgySubagentWarning = Boolean(agentTool === 'agy' && selectedSkillObj?.requiresSubagents)
+  const showCrossEngineHint = Boolean(
+    agentTool && selectedSkillObj && !selectedSkillObj.nativeTools.includes(agentTool)
+  )
 
   const handleToggleVoice = async () => {
     if (recording) {
@@ -172,6 +206,11 @@ export function MobileQuickCreateSheet({
         priority,
         agentTool: agentTool || null,
         agentModel: agentModel || null,
+        ...(executionSkill === '__none__'
+          ? { executionSkill: null }
+          : executionSkill
+            ? { executionSkill }
+            : {}),
         autoCreateSession: Boolean(agentTool),
         createWorktree: Boolean(project && createWorktree),
         launchMode,
@@ -258,7 +297,13 @@ export function MobileQuickCreateSheet({
         </div>
         <label className="form-field">
           {t('所属项目')}
-          <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+          <select
+            value={projectId}
+            onChange={(e) => {
+              setProjectId(e.target.value)
+              setExecutionSkill('')
+            }}
+          >
             <option value="">{t('不指定项目')}</option>
             {projects.map((proj) => (
               <option key={proj.id} value={proj.id}>
@@ -363,6 +408,9 @@ export function MobileQuickCreateSheet({
                   {[
                     priority,
                     tags.find((tag) => tag.id === tagId)?.name,
+                    executionSkill === '__none__'
+                      ? null
+                      : executionSkill || selectedProject?.executionSkill,
                     projectId && createWorktree && 'Git Worktree'
                   ]
                     .filter(Boolean)
@@ -391,6 +439,51 @@ export function MobileQuickCreateSheet({
                   </select>
                 </label>
               </div>
+              <label className="form-field">
+                {t('执行技能')}
+                <select value={executionSkill} onChange={(e) => setExecutionSkill(e.target.value)}>
+                  <option value="">
+                    {selectedProject?.executionSkill?.trim()
+                      ? t('跟随项目默认（{0}）', selectedProject.executionSkill.trim())
+                      : t('不使用技能（标准直跑）')}
+                  </option>
+                  {selectedProject?.executionSkill?.trim() && (
+                    <option value="__none__">{t('不使用技能（标准直跑）')}</option>
+                  )}
+                  {nativeSkills.length > 0 && (
+                    <optgroup label={t('可用技能')}>
+                      {nativeSkills.map((skill) => (
+                        <option key={skill.id} value={skill.id}>
+                          {skill.id}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                  {fallbackSkills.length > 0 && (
+                    <optgroup label={t('其他引擎技能（将降级读取 SKILL.md）')}>
+                      {fallbackSkills.map((skill) => (
+                        <option key={skill.id} value={skill.id}>
+                          {skill.id}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </select>
+                {showAgySubagentWarning && (
+                  <p className="form-hint flex items-start gap-1.5 text-[#B45309]">
+                    <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+                    <span>
+                      {t('该技能依赖多子智能体编排，AGY CLI 无头模式可能无法展开子智能体，建议改用 AGY Client / Claude Code / Codex。')}
+                    </span>
+                  </p>
+                )}
+                {showCrossEngineHint && (
+                  <p className="form-hint flex items-start gap-1.5">
+                    <Info size={14} className="shrink-0 mt-0.5 text-[#245BDB]" />
+                    <span>{t('该技能非当前引擎原生格式，启动时将自动降级为读取其 SKILL.md 执行。')}</span>
+                  </p>
+                )}
+              </label>
               {projectId && (
                 <label className="flex items-center gap-2 text-sm min-h-11">
                   <input

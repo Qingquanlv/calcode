@@ -121,7 +121,6 @@ export interface TaskChatComposerProps {
   threadId?: string
   threadTitle?: string
   hasPendingDecision?: boolean
-  tagChat?: boolean
   onOpenMemoryModal: () => void
   onPickImages: () => void
   onIngestFiles: (files: File[], targetKey: string, initialHadNonImageFiles?: boolean) => void
@@ -167,7 +166,6 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   threadId,
   threadTitle,
   hasPendingDecision,
-  tagChat,
   onOpenMemoryModal,
   onPickImages,
   onIngestFiles,
@@ -632,7 +630,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
             type="button"
             onClick={onOpenMemoryModal}
             title={
-              tagChat ? t('本标签上下文用量，点击编辑目标与模型') : memoryStatus
+              memoryStatus
                 ? t(
                     '长期记忆与上下文：当前段 {0}，上下文约 {1}%（已压缩 {2} 次），点击查看或编辑 MEMORY.md / USER.md',
                     memoryStatus.dayBucket,
@@ -845,7 +843,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
           </div>
         )}
       </div>
-  ), [pickerOpen, totalAttached, stagedImages.length, onPickImages, memoryStatus, tagChat, onOpenMemoryModal,
+  ), [pickerOpen, totalAttached, stagedImages.length, onPickImages, memoryStatus, onOpenMemoryModal,
     attachedRows, attachedEvents, rowHint, onRemoveAttachedRow, onRemoveAttachedEvent,
     onClearChatAttachments, focusedAttachmentRowId, focusedRowEventIds, onFocusAttachedRow,
     onFocusAttachedEvent, taskQuery, maxAttachments, attachableRows, attachedRowIdSet,
@@ -855,10 +853,10 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     () =>
       resolveComposerScope({
         threadId: threadId || 'main',
-        title: threadTitle || (tagChat ? t('标签主会话') : t('全局主会话')),
+        title: threadTitle || t('全局主会话'),
         hasPendingDecision: Boolean(hasPendingDecision)
       }),
-    [threadId, threadTitle, tagChat, hasPendingDecision]
+    [threadId, threadTitle, hasPendingDecision]
   )
 
   return (

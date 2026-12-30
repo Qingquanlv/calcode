@@ -1,5 +1,6 @@
 import { t } from '../../shared/i18n'
 import { isSubtaskClosed } from '../../shared/calendar-events'
+import { resolveEffectiveExecutionSkill } from '../../shared/execution-skill'
 import { extractThreadNumber, repositoryKey } from '../../shared/github'
 import type {
   CalendarEventAutomation,
@@ -293,6 +294,10 @@ export function createDeterministicTriggerDispatcher(
         launchMode: 'immediate',
         bindingId: binding.id,
         preRunPrompt: binding.preRunPrompt ?? null,
+        executionSkill: resolveEffectiveExecutionSkill({
+          bindingSkill: binding.executionSkill,
+          projectSkill: project?.executionSkill
+        }),
         deliveryMode,
         durationMin,
         startAt: nowMs,

@@ -696,9 +696,7 @@ export const GanttBoard = memo(function GanttBoard({
 
   const effectiveSelectedRowId =
     selectedRowId ??
-    (workbench?.panel === 'main' && workbench.triageExpanded
-      ? workbench.selected?.item?.rowId ?? null
-      : null)
+    (workbench?.triageExpanded ? workbench.selected?.item?.rowId ?? null : null)
 
   return (
     <main ref={boardRef} className="@container flex-1 min-h-0 flex flex-col bg-canvas">

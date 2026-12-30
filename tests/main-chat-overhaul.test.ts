@@ -439,12 +439,13 @@ describe('Main Chat P0 & P1 Architecture Overhaul', () => {
     expect(toolXmlChunks).toEqual([])
   })
 
-  it('P1-7: converges MANUAL_CHAT_TOOLS to 21 orthogonal tools, supports one-click Undo on submit_automation_task, and adapts context budgets', async () => {
+  it('P1-7: converges MANUAL_CHAT_TOOLS to 22 orthogonal tools, supports one-click Undo on submit_automation_task, and adapts context budgets', async () => {
     const toolNames = MANUAL_CHAT_TOOLS.map((t) => t.function.name)
-    expect(toolNames).toHaveLength(21)
+    expect(toolNames).toHaveLength(22)
     expect(toolNames).not.toContain('list_work_tasks')
     expect(toolNames).not.toContain('create_or_update_task')
     expect(toolNames).not.toContain('find_available_slot')
+    expect(toolNames).toContain('list_execution_skills')
     expect(toolNames).toContain('list_repo_work_items')
     expect(toolNames).toContain('get_repo_work_item')
     expect(toolNames).toContain('submit_automation_task')
