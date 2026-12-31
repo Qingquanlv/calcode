@@ -177,6 +177,8 @@ export default {
   '跳过 CalCode 自动回评（防回声标记）': 'Skipped CalCode’s own outbox reply (anti-echo marker).',
   '本人普通评论默认不触发自动建单（如需触发请使用 /calcode 或 @calcode 前缀）': 'Your own casual comments do not auto-trigger tasks by default (use /calcode or @calcode prefix to trigger).',
   '未找到指定的标签': 'Specified tag not found.',
+  '标签 ID 无效或与标签名不符，请先核对标签列表。': 'Invalid tag ID or tag name mismatch. Check the tag list first.',
+  '工作树模式必须是 isolated 或 tag_shared。': 'worktreeMode must be isolated or tag_shared.',
   '未找到对应的任务记录': 'Task record not found.',
   '该任务已关闭或 PR 已合并回收，不再复活旧会话': 'This task is already closed or its PR was merged and cleaned up; it will not be resurrected.',
   '【续作上下文 · 复用已有 Worktree】': '[Continuation Context · Reusing Existing Worktree]',

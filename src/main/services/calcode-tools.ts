@@ -106,8 +106,11 @@ export async function executeCalCodeTool(
       if (args.launchMode !== undefined && args.launchMode !== 'scheduled' && args.launchMode !== 'immediate') {
         return { ok: false, result: { error: t('启动模式必须是 scheduled 或 immediate。') } }
       }
-      if (name === 'submit_automation_task') {
-        for (const flag of ['autoCreateSession', 'createWorktree']) {
+      if (args.worktreeMode !== undefined && args.worktreeMode !== 'isolated' && args.worktreeMode !== 'tag_shared') {
+        return { ok: false, result: { error: t('工作树模式必须是 isolated 或 tag_shared。') } }
+      }
+      if (name === 'submit_automation_task' || name === 'update_calendar_event') {
+        for (const flag of ['autoCreateSession', 'createWorktree', 'allowEarlyStart']) {
           if (args[flag] !== undefined && typeof args[flag] !== 'boolean') {
             return { ok: false, result: { error: t('参数 {0} 必须是布尔值。', flag) } }
           }

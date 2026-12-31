@@ -305,6 +305,8 @@ export async function executeBoardAndSessionTool(
             taskKey: r.taskKey,
             projectName: r.projectName,
             taskTitle: r.taskTitle,
+            tagId: r.tagId ?? null,
+            tagName: r.tagName ?? null,
             priority: r.priority ?? 'P1',
             tool: r.tool,
             sessionId: r.sessionId,
