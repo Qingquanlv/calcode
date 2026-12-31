@@ -124,6 +124,17 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
     setChatInput(next)
   }, [])
 
+  const ensureVoiceTextareaFocus = useCallback(() => {
+    const el = textareaRef.current
+    if (!el) return
+    if (typeof document === 'undefined' || document.activeElement !== el) {
+      el.focus({ preventScroll: true })
+      const end = el.value.length
+      el.setSelectionRange?.(end, end)
+    }
+    el.scrollTop = el.scrollHeight
+  }, [])
+
   const {
     voiceState,
     audioLevels,
@@ -138,6 +149,8 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
     setText: syncDraft,
     continuous: mobileInputMode,
     onError: (msg) => onErrorRef.current(msg),
+    onStart: ensureVoiceTextareaFocus,
+    onReady: ensureVoiceTextareaFocus,
     onFinalized: () => textareaRef.current?.focus({ preventScroll: true }),
     onVoiceUpdate: () => {
       const el = textareaRef.current
@@ -545,6 +558,7 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
               <button
                 type="button"
                 data-voice-state={voiceState}
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void toggleVoiceInput()}
                 aria-label={voiceState === 'idle' ? t('语音输入') : t('停止语音输入')}
                 aria-pressed={voiceState !== 'idle'}

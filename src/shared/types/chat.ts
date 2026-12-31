@@ -214,6 +214,8 @@ export interface VoiceInputEvent {
   type: 'ready' | 'partial' | 'commit' | 'final' | 'rms' | 'error' | 'stopped'
   text?: string
   error?: string
+  code?: number
+  service?: string
   level?: number
 }
 

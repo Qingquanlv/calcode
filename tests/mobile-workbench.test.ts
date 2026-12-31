@@ -2014,8 +2014,21 @@ describe('Android workspace', () => {
     expect(onSendComposer).not.toHaveBeenCalled()
 
     const micBtn = host.querySelector('button[aria-label="语音输入"]') as HTMLButtonElement
+    await act(async () => textarea.blur())
+    expect(window.document.activeElement).not.toBe(textarea)
+    let activeElAtVoiceStart: Element | null = null
+    startVoiceInput.mockImplementationOnce(async () => {
+      activeElAtVoiceStart = window.document.activeElement
+      return { ok: true }
+    })
     await act(async () => micBtn.click())
     expect(startVoiceInput).toHaveBeenCalledWith('zh-CN', { continuous: true })
+    expect(activeElAtVoiceStart).toBe(textarea)
+    // Simulate permission prompt stealing focus before recognizer reports ready
+    await act(async () => textarea.blur())
+    expect(window.document.activeElement).not.toBe(textarea)
+    await act(async () => voiceListener?.({ type: 'ready' }))
+    expect(window.document.activeElement).toBe(textarea)
     // Option A renders dedicated ChatGPT voice dictation bar with waveform, cancel, confirm, and send
     expect(host.querySelector('[data-mobile-voice-bar][data-voice-state="listening"]')).toBeTruthy()
     await act(async () => voiceListener?.({ type: 'rms', level: 0.85 } as unknown as { type: string; text?: string }))
@@ -2080,7 +2093,18 @@ describe('Android workspace', () => {
     })
     expect(onSessionSend).not.toHaveBeenCalled()
     const sessionMicBtn = host.querySelector('button[aria-label="语音输入"]') as HTMLButtonElement
+    await act(async () => sessionTextarea.blur())
+    expect(window.document.activeElement).not.toBe(sessionTextarea)
+    let sessionActiveElAtVoiceStart: Element | null = null
+    startVoiceInput.mockImplementationOnce(async () => {
+      sessionActiveElAtVoiceStart = window.document.activeElement
+      return { ok: true }
+    })
     await act(async () => sessionMicBtn.click())
     expect(startVoiceInput).toHaveBeenLastCalledWith('zh-CN', { continuous: true })
+    expect(sessionActiveElAtVoiceStart).toBe(sessionTextarea)
+    await act(async () => sessionTextarea.blur())
+    await act(async () => voiceListener?.({ type: 'ready' }))
+    expect(window.document.activeElement).toBe(sessionTextarea)
   })
 })

@@ -143,23 +143,46 @@ type WebSpeechCtor = new () => WebSpeechRecognitionLike
 type SubscriptionKey = keyof typeof IPC_EVENTS
 type EventListener = (...args: unknown[]) => void
 
-function androidVoiceError(reason?: string): string {
-  switch (reason) {
-    case 'retry-system':
-      return t('没听清。再点一次麦克风，用系统默认设置重试。')
-    case 'no-match':
-      return t('未检测到语音输入，请靠近麦克风重试')
-    case 'permission':
-      return t('请在系统设置中允许 CalCode 使用麦克风。')
-    case 'audio':
-      return t('无法打开麦克风录音，请检查音频输入设备')
-    case 'busy':
-      return t('语音识别正在使用中，请稍后重试。')
-    case 'unavailable':
-      return t('系统语音识别不可用，请检查语音服务或使用输入法听写。')
-    default:
-      return t('语音识别异常中断，请重试')
+function androidVoiceError(reason?: string, code?: unknown, service?: unknown): string {
+  const base = (() => {
+    switch (reason) {
+      case 'retry-system':
+        return t('没听清。再点一次麦克风，用系统默认设置重试。')
+      case 'no-match':
+        return t('未检测到语音输入，请靠近麦克风重试')
+      case 'permission':
+        return t('请在系统设置中允许 CalCode 使用麦克风。')
+      case 'audio':
+        return t('无法打开麦克风录音，请检查音频输入设备')
+      case 'busy':
+        return t('语音识别正在使用中，请稍后重试。')
+      case 'network':
+      case 'network-timeout':
+        return t('系统语音识别网络异常，请检查网络或改用输入法语音。')
+      case 'server':
+      case 'server-disconnected':
+        return t('系统语音服务返回错误，请重试或改用输入法语音。')
+      case 'client':
+        return t('系统语音识别客户端异常，请重试或切换默认语音服务。')
+      case 'language-unsupported':
+      case 'language-unavailable':
+        return t('当前系统语音服务缺少中文语音包，请下载离线语音包或改用输入法语音。')
+      case 'rate-limit':
+        return t('系统语音识别请求过于频繁，请稍后重试。')
+      case 'unavailable':
+        return t('系统语音识别不可用，请检查语音服务或使用输入法听写。')
+      default:
+        return t('语音识别异常中断，请重试')
+    }
+  })()
+  const details: string[] = []
+  if (typeof code === 'number' && Number.isFinite(code)) {
+    details.push(`code ${code}`)
   }
+  if (typeof service === 'string' && service.trim()) {
+    details.push(service.trim())
+  }
+  return details.length > 0 ? `${base} (${details.join(' · ')})` : base
 }
 
 function getRuntimeWindow() {
@@ -642,7 +665,10 @@ export class RemoteClientController {
         const parsed: unknown = payloadJson ? JSON.parse(payloadJson) : []
         const args = Array.isArray(parsed) ? parsed : [parsed]
         if (channel === IPC_EVENTS.onVoiceInputEvent && args[0]?.type === 'error') {
-          args[0] = { type: 'error', error: androidVoiceError(args[0].error) }
+          args[0] = {
+            type: 'error',
+            error: androidVoiceError(args[0].error, args[0].code, args[0].service)
+          }
         }
         this.hub.emit(channel, args)
       } catch {
