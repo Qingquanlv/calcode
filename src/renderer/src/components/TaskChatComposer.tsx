@@ -1,4 +1,4 @@
-import { getLocale, t } from '../../../shared/i18n'
+import { t } from '../../../shared/i18n'
 import { isMacPlatform, isWindowsPlatform } from '../../../shared/platform'
 import { parseAgentProviderId } from '../../../shared/agents'
 import { CHAT_CONTROLS, CHAT_SKILLS, displaySlash } from '../../../shared/chat-commands'
@@ -25,6 +25,7 @@ import {
   Loader2,
   Mic,
   Minimize2,
+  Plus,
   RotateCw,
   Square,
   X
@@ -36,9 +37,10 @@ import type {
   GanttRow,
   LlmProviderConfig,
   TaskChatImageAttachment,
-  TaskChatMemoryStatus,
-  VoiceInputEvent
+  TaskChatMemoryStatus
 } from '../../../shared/types'
+import { useVoiceDictation } from '../hooks/useVoiceDictation'
+import { isRemoteRendererMode } from './useTaskChatImages'
 import { appendChatDraft } from '../utils/chat-draft'
 import { MAIN_QUEUE_KEY } from '../utils/chat-queue'
 import { resolveComposerScope } from '../utils/composer-scope'
@@ -46,6 +48,7 @@ import { formatDateTimeShort } from '../utils/gantt-math'
 import { STATUS_META, TOOL_META } from '../utils/ui-tokens'
 import { LlmEffortPickerPopover } from './LlmEffortPickerPopover'
 import { LlmModelPickerPopover } from './LlmModelPickerPopover'
+import { MobileVoiceDictationBar } from './MobileVoiceDictationBar'
 
 export const MAX_STAGED_IMAGES = 4
 const ALLOWED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif)$/i
@@ -194,47 +197,59 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   const [slashDismissed, setSlashDismissed] = useState(false)
   const [slashCursor, setSlashCursor] = useState(0)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false)
   const [taskQuery, setTaskQuery] = useState('')
-  const [voiceState, setVoiceState] = useState<'idle' | 'starting' | 'listening'>('idle')
-  const voiceBaseTextRef = useRef<string | null>(null)
-  const voiceActiveRef = useRef(false)
-  const voiceStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [isDraggingOver, setIsDraggingOver] = useState(false)
   const dragDepthRef = useRef(0)
 
+  const mobileInputMode = isRemoteRendererMode()
   const visibleRef = useRef(visible)
   visibleRef.current = visible
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
   const slashListRef = useRef<HTMLDivElement>(null)
   const pickerRef = useRef<HTMLDivElement | null>(null)
+  const plusMenuRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
-  const clearVoiceStopTimer = useCallback(() => {
-    if (voiceStopTimerRef.current) {
-      clearTimeout(voiceStopTimerRef.current)
-      voiceStopTimerRef.current = null
+  const {
+    voiceState,
+    audioLevels,
+    elapsedSec,
+    toggleVoiceInput,
+    cancelVoiceDictation,
+    confirmVoiceDictation,
+    stopVoiceDictation,
+    notifyManualTextChange
+  } = useVoiceDictation({
+    getText: () => inputTextRef.current,
+    setText: (next) => {
+      inputTextRef.current = next
+      setInputText(next)
+    },
+    continuous: mobileInputMode,
+    onError: (msg) => onErrorRef.current(msg),
+    onFinalized: () => textareaRef.current?.focus({ preventScroll: true }),
+    onVoiceUpdate: () => {
+      setSlashDismissed(true)
+      const el = textareaRef.current
+      if (el) el.scrollTop = el.scrollHeight
     }
-  }, [])
+  })
 
-  const stopVoiceDictation = useCallback((clearBase = false) => {
-    if (clearBase) {
-      clearVoiceStopTimer()
-      voiceBaseTextRef.current = null
-    }
-    if (voiceActiveRef.current) {
-      voiceActiveRef.current = false
-      setVoiceState('idle')
-      void window.api.stopVoiceInput?.()
-    }
-  }, [clearVoiceStopTimer])
-
-  const setDraftText = useCallback((next: string, fromVoice = false) => {
-    // A manual edit, queue restore or triage insertion takes ownership of the draft.
-    if (!fromVoice && voiceBaseTextRef.current !== null) stopVoiceDictation(true)
-    inputTextRef.current = next
-    setInputText(next)
-  }, [stopVoiceDictation])
+  const setDraftText = useCallback(
+    (next: string, options?: { fromVoice?: boolean; manual?: boolean }) => {
+      if (options?.manual) {
+        notifyManualTextChange(next)
+      } else if (!options?.fromVoice) {
+        // A queue restore, clear, or triage insertion takes ownership of the draft.
+        stopVoiceDictation(true)
+      }
+      inputTextRef.current = next
+      setInputText(next)
+    },
+    [notifyManualTextChange, stopVoiceDictation]
+  )
 
   const focusEnd = useCallback(() => {
     if (typeof requestAnimationFrame !== 'function') {
@@ -288,111 +303,27 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     focusEnd
   }), [appendDraft, clearCurrentDraft, editDraft, focusEnd, stopVoiceDictation])
 
-  useEffect(() => {
-    const unsubVoice = window.api.onVoiceInputEvent?.((ev: VoiceInputEvent) => {
-      if (voiceBaseTextRef.current === null) return
-      if (ev.type === 'ready') {
-        if (voiceActiveRef.current) setVoiceState('listening')
-        return
-      }
-      if (ev.type === 'partial' || ev.type === 'final') {
-        const spoken = (ev.text ?? '').trim()
-        if (spoken) {
-          const base = voiceBaseTextRef.current
-          const sep = base && !/\s$/.test(base) ? ' ' : ''
-          setDraftText(`${base}${sep}${spoken}`, true)
-          setSlashDismissed(true)
-        }
-        if (ev.type === 'final') {
-          clearVoiceStopTimer()
-          voiceActiveRef.current = false
-          voiceBaseTextRef.current = null
-          setVoiceState('idle')
-          textareaRef.current?.focus({ preventScroll: true })
-        }
-        return
-      }
-      if (ev.type === 'error') {
-        clearVoiceStopTimer()
-        voiceActiveRef.current = false
-        voiceBaseTextRef.current = null
-        setVoiceState('idle')
-        if (ev.error) onErrorRef.current(ev.error)
-        return
-      }
-      if (ev.type === 'stopped') {
-        clearVoiceStopTimer()
-        voiceActiveRef.current = false
-        voiceBaseTextRef.current = null
-        setVoiceState('idle')
-      }
-    })
-    return () => {
-      unsubVoice?.()
-      clearVoiceStopTimer()
-      voiceBaseTextRef.current = null
-      if (voiceActiveRef.current) {
-        voiceActiveRef.current = false
-        voiceBaseTextRef.current = null
-        void window.api.stopVoiceInput?.()
-      }
-    }
-  }, [clearVoiceStopTimer, setDraftText])
+  const submitPrimary = useCallback(() => {
+    if (voiceState !== 'idle') stopVoiceDictation(true)
+    if (sending) onEnqueueComposer()
+    else onSendComposer()
+  }, [onEnqueueComposer, onSendComposer, sending, stopVoiceDictation, voiceState])
 
-  const handleToggleVoiceInput = async () => {
-    if (voiceActiveRef.current || voiceState !== 'idle') {
-      voiceActiveRef.current = false
-      setVoiceState('idle')
-      clearVoiceStopTimer()
-      // Keep voiceBaseTextRef alive briefly so the flushed final transcript after stopVoiceInput() is applied.
-      voiceStopTimerRef.current = setTimeout(() => {
-        voiceStopTimerRef.current = null
-        if (!voiceActiveRef.current) {
-          voiceBaseTextRef.current = null
-        }
-      }, 2_500)
-      await window.api.stopVoiceInput?.()
-      textareaRef.current?.focus({ preventScroll: true })
-      return
-    }
-    onError(null)
-    clearVoiceStopTimer()
-    voiceBaseTextRef.current = inputTextRef.current.trimEnd()
-    voiceActiveRef.current = true
-    setVoiceState('starting')
-    const speechLocale = getLocale().startsWith('en') ? 'en-US' : 'zh-CN'
-    try {
-      const res = await window.api.startVoiceInput?.(speechLocale)
-      if (voiceBaseTextRef.current === null || !voiceActiveRef.current) {
-        if (res?.ok) void window.api.stopVoiceInput?.()
-        return
-      }
-      if (!res?.ok) {
-        voiceActiveRef.current = false
-        voiceBaseTextRef.current = null
-        setVoiceState('idle')
-        onError(res?.error || t('无法启动语音输入'))
-      }
-    } catch {
-      if (voiceBaseTextRef.current === null) return
-      voiceActiveRef.current = false
-      voiceBaseTextRef.current = null
-      setVoiceState('idle')
-      onError(t('无法启动语音输入'))
-    }
-  }
-
-  // Close task picker on outside click
+  // Close task picker or mobile '+' menu on outside click
   useEffect(() => {
-    if (!pickerOpen) return
+    if (!pickerOpen && !plusMenuOpen) return
     const handleClick = (e: MouseEvent) => {
-      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      if (pickerOpen && pickerRef.current && !pickerRef.current.contains(target)) {
         setPickerOpen(false)
+      }
+      if (plusMenuOpen && plusMenuRef.current && !plusMenuRef.current.contains(target)) {
+        setPlusMenuOpen(false)
       }
     }
     window.addEventListener('mousedown', handleClick)
     return () => window.removeEventListener('mousedown', handleClick)
-  }, [pickerOpen])
+  }, [pickerOpen, plusMenuOpen])
 
   useEffect(() => {
     if (!visible) {
@@ -589,8 +520,12 @@ export const TaskChatComposer = memo(function TaskChatComposer({
             textareaRef.current?.focus()
           }
         }}
-        className="@container relative mb-1.5 flex flex-wrap items-center justify-between gap-y-1"
+        className={`@container relative flex flex-wrap items-center justify-between gap-y-1 ${
+          mobileInputMode ? (totalAttached > 0 || pickerOpen ? 'mb-1.5' : '') : 'mb-1.5'
+        }`}
       >
+        {!mobileInputMode && (
+          <>
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -654,6 +589,8 @@ export const TaskChatComposer = memo(function TaskChatComposer({
             )}
           </button>
         </div>
+          </>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5 w-full max-h-20 overflow-y-auto overscroll-contain empty:hidden">
           {attachedRows.map((row) => {
@@ -847,7 +784,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
           </div>
         )}
       </div>
-  ), [pickerOpen, totalAttached, stagedImages.length, onPickImages, memoryStatus, onOpenMemoryModal,
+  ), [mobileInputMode, pickerOpen, totalAttached, stagedImages.length, onPickImages, memoryStatus, onOpenMemoryModal,
     attachedRows, attachedEvents, rowHint, onRemoveAttachedRow, onRemoveAttachedEvent,
     onClearChatAttachments, focusedAttachmentRowId, focusedRowEventIds, onFocusAttachedRow,
     onFocusAttachedEvent, taskQuery, maxAttachments, attachableRows, attachedRowIdSet,
@@ -865,21 +802,25 @@ export const TaskChatComposer = memo(function TaskChatComposer({
 
   return (
     <div data-guide-composer={visible ? '' : undefined} className="rounded-xl">
-      <div
-        data-composer-scope-banner={scopeMeta.cautionApprovalIsolated ? 'isolated' : 'normal'}
-        className={`mb-1.5 px-2.5 py-1 rounded-lg text-[11px] flex items-center justify-between gap-2 ${
-          scopeMeta.cautionApprovalIsolated
-            ? 'bg-amber-50 border border-amber-200 text-amber-900'
-            : 'bg-[#F2F4F8] text-[#59677D]'
-        }`}
-      >
-        <span className="truncate font-medium" title={scopeMeta.targetLabel}>
-          {scopeMeta.targetLabel}
-        </span>
-        <span className="shrink-0 text-[10.5px] opacity-80">{scopeMeta.contextSummary}</span>
-      </div>
+      {(!mobileInputMode || scopeMeta.cautionApprovalIsolated) && (
+        <div
+          data-composer-scope-banner={scopeMeta.cautionApprovalIsolated ? 'isolated' : 'normal'}
+          className={`mb-1.5 px-2.5 py-1 rounded-lg text-[11px] flex items-center justify-between gap-2 ${
+            scopeMeta.cautionApprovalIsolated
+              ? 'bg-amber-50 border border-amber-200 text-amber-900'
+              : 'bg-[#F2F4F8] text-[#59677D]'
+          }`}
+        >
+          <span className="truncate font-medium" title={scopeMeta.targetLabel}>
+            {scopeMeta.targetLabel}
+          </span>
+          <span className="shrink-0 text-[10.5px] opacity-80">{scopeMeta.contextSummary}</span>
+        </div>
+      )}
       {attachmentBar}
       <div
+        data-mobile-gpt-composer={mobileInputMode ? 'true' : undefined}
+        data-voice-active={voiceState !== 'idle' ? 'true' : undefined}
         onDragEnter={handleComposerDragEnter}
         onDragOver={handleComposerDragOver}
         onDragLeave={handleComposerDragLeave}
@@ -1006,12 +947,13 @@ export const TaskChatComposer = memo(function TaskChatComposer({
         <textarea
           ref={textareaRef}
           aria-label={t('主会话消息')}
+          enterKeyHint={mobileInputMode ? 'enter' : 'send'}
           rows={2}
           onBlur={() => setSlashDismissed(true)}
           onFocus={() => setSlashDismissed(false)}
           value={inputText}
           onChange={(e) => {
-            setDraftText(e.target.value)
+            setDraftText(e.target.value, { manual: true })
             setSlashDismissed(false)
             setSlashCursor(0)
           }}
@@ -1029,7 +971,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
                 setSlashCursor((prev) => (prev - 1 + slashMatch.length) % slashMatch.length)
                 return
               }
-              if ((e.key === 'Tab' || e.key === 'Enter') && !e.shiftKey && !e.altKey) {
+              if ((e.key === 'Tab' || (!mobileInputMode && e.key === 'Enter')) && !e.shiftKey && !e.altKey) {
                 e.preventDefault()
                 const picked = slashMatch[slashCursor] ?? slashMatch[0]
                 if (picked && !e.repeat) {
@@ -1059,30 +1001,125 @@ export const TaskChatComposer = memo(function TaskChatComposer({
               }
             } else if (e.key === 'Escape' && voiceState !== 'idle') {
               e.preventDefault()
-              if (!e.repeat) void handleToggleVoiceInput()
+              if (!e.repeat) void toggleVoiceInput()
             } else if (e.key === 'Escape' && sending) {
               e.preventDefault()
               if (!e.repeat) onCancel()
-            } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+            } else if (!mobileInputMode && e.key === 'Enter' && !e.shiftKey && !e.altKey) {
               e.preventDefault()
               if (!e.repeat) {
-                if (sending) onEnqueueComposer()
-                else onSendComposer()
+                submitPrimary()
               }
             }
           }}
           placeholder={
             sending
-              ? t('正在回答，按 Enter 加入排队…')
-              : t('输入消息，/ 选择技能')
+              ? mobileInputMode
+                ? t('正在回答，可继续输入并点击加入排队…')
+                : t('正在回答，按 Enter 加入排队…')
+              : mobileInputMode
+                ? t('问点什么，或点击话筒持续口述…')
+                : t('输入消息，/ 选择技能')
           }
-          title={t('Enter 发送 · Shift + Enter 换行 · 空白时按 ↑ 编辑上次提问')}
+          title={mobileInputMode ? undefined : t('Enter 发送 · Shift + Enter 换行 · 空白时按 ↑ 编辑上次提问')}
           className="chat-composer w-full bg-transparent text-[14px] text-[#1F2329] placeholder:text-[#8F959E] outline-none resize-none leading-[1.55]"
         />
 
+        {mobileInputMode && voiceState !== 'idle' ? (
+          <MobileVoiceDictationBar
+            voiceState={voiceState}
+            audioLevels={audioLevels}
+            elapsedSec={elapsedSec}
+            canSend={Boolean(inputText.trim() || stagedImages.length > 0)}
+            isQueueMode={sending}
+            onCancel={() => void cancelVoiceDictation()}
+            onConfirm={() => void confirmVoiceDictation()}
+            onSend={submitPrimary}
+          />
+        ) : (
         <div className="mt-1.5 flex items-center justify-between gap-2">
-          {/* OpenChamber-style Model + Reasoning Effort Picker */}
-          <div className="flex items-center gap-0.5 min-w-0">
+          {/* OpenChamber-style Model + Reasoning Effort Picker (+ Option A mobile '+' menu) */}
+          <div className="flex items-center gap-1 min-w-0">
+            {mobileInputMode && (
+              <div ref={plusMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-mobile-composer-plus=""
+                  aria-label={t('更多操作')}
+                  aria-expanded={plusMenuOpen}
+                  onClick={() => {
+                    setSlashDismissed(true)
+                    setPickerOpen(false)
+                    setPlusMenuOpen((prev) => !prev)
+                  }}
+                  className="mobile-composer-plus-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer touch-manipulation"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+                {plusMenuOpen && (
+                  <div
+                    role="menu"
+                    data-mobile-composer-plus-menu=""
+                    className="mobile-composer-plus-menu absolute left-0 bottom-[calc(100%+10px)] z-40 w-56 rounded-2xl p-1.5 space-y-0.5 text-[13px]"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false)
+                        setTaskQuery('')
+                        setSlashDismissed(true)
+                        setPickerOpen(true)
+                      }}
+                      className="mobile-composer-plus-item w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <AtSign className="w-4 h-4 text-[#245BDB]" />
+                        <span>{t('指定任务')}</span>
+                      </span>
+                      {totalAttached > 0 && (
+                        <span className="text-xs font-mono opacity-75">{totalAttached}</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={stagedImages.length >= MAX_STAGED_IMAGES}
+                      onClick={() => {
+                        setPlusMenuOpen(false)
+                        onPickImages()
+                      }}
+                      className="mobile-composer-plus-item w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer disabled:opacity-45"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <ImagePlus className="w-4 h-4 text-[#245BDB]" />
+                        <span>{t('添加图片')}</span>
+                      </span>
+                      <span className="text-xs opacity-65">
+                        {stagedImages.length}/{MAX_STAGED_IMAGES}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false)
+                        onOpenMemoryModal()
+                      }}
+                      className="mobile-composer-plus-item w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Brain className="w-4 h-4 text-[#245BDB]" />
+                        <span>{t('记忆')}</span>
+                      </span>
+                      {memoryStatus && (
+                        <span className="text-xs font-mono opacity-75">{memoryStatus.usagePct}%</span>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             <LlmModelPickerPopover
               providers={llmProviders}
               agentOptions={agentOptions}
@@ -1104,15 +1141,21 @@ export const TaskChatComposer = memo(function TaskChatComposer({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {voiceState !== 'idle' && (
-              <span role="status" className="@max-[340px]:sr-only inline-flex items-center gap-1 text-[11.5px] text-[#D92D20] font-medium select-none">
+            {!mobileInputMode && voiceState !== 'idle' && (
+              <button
+                type="button"
+                role="status"
+                onClick={() => void toggleVoiceInput()}
+                className="@max-[340px]:sr-only inline-flex items-center gap-1 text-[11.5px] text-[#D92D20] font-medium select-none cursor-pointer"
+              >
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D92D20] animate-pulse" />
                 {voiceState === 'starting' ? t('启动语音…') : t('聆听中…')}
-              </span>
+              </button>
             )}
             <button
               type="button"
-              onClick={() => void handleToggleVoiceInput()}
+              data-voice-state={voiceState}
+              onClick={() => void toggleVoiceInput()}
               aria-label={voiceState === 'idle' ? t('语音输入') : t('停止语音输入')}
               aria-pressed={voiceState !== 'idle'}
               title={
@@ -1125,9 +1168,11 @@ export const TaskChatComposer = memo(function TaskChatComposer({
                   : t('点击停止语音输入 (Esc)')
               }
               className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-                voiceState !== 'idle'
-                  ? 'bg-[#FEE4E2] text-[#D92D20] ring-2 ring-[#D92D20]/20 hover:bg-[#FECDCA]'
-                  : 'text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F2F3F5]'
+                mobileInputMode
+                  ? 'mobile-composer-mic-btn'
+                  : voiceState !== 'idle'
+                    ? 'bg-[#FEE4E2] text-[#D92D20] ring-2 ring-[#D92D20]/20 hover:bg-[#FECDCA]'
+                    : 'text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F2F3F5]'
               }`}
             >
               {voiceState === 'starting' ? (
@@ -1142,9 +1187,9 @@ export const TaskChatComposer = memo(function TaskChatComposer({
                 {(inputText.trim() || stagedImages.length > 0) && (
                   <button
                     type="button"
-                    onClick={onEnqueueComposer}
+                    onClick={submitPrimary}
                     aria-label={t('加入排队')}
-                    title={t('加入排队 (Enter)')}
+                    title={mobileInputMode ? t('加入排队') : t('加入排队 (Enter)')}
                     className="h-7 px-2.5 @max-[285px]:px-2 rounded-full bg-[#1F2329] hover:bg-[#3370FF] text-white text-[12px] font-medium inline-flex items-center gap-1 transition-colors shrink-0 cursor-pointer"
                   >
                     <ArrowUp className="w-3 h-3" />
@@ -1165,7 +1210,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
               <button
                 type="button"
                 disabled={!inputText.trim() && stagedImages.length === 0}
-                onClick={() => onSendComposer()}
+                onClick={submitPrimary}
                 aria-label={t('发送消息')}
                 className="w-7 h-7 rounded-full bg-[#1F2329] hover:bg-[#3370FF] disabled:bg-[#D0D3D8] text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
               >
@@ -1174,6 +1219,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
             )}
           </div>
         </div>
+        )}
       </div>
     </div>
   )

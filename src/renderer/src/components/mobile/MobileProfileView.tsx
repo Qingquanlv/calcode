@@ -1,20 +1,21 @@
 import { type ReactNode, useState } from 'react'
 import {
+  Activity,
+  Bell,
   CheckCircle2,
+  ChevronRight,
   Edit3,
   Globe,
-  ChevronRight,
   Info,
-  MonitorSmartphone,
-  Server,
-  Smartphone,
   Laptop,
-  Activity,
   Loader2,
+  MonitorSmartphone,
   Moon,
   Plus,
   RefreshCw,
+  Server,
   Shield,
+  Smartphone,
   Sun,
   Trash2,
   XCircle
@@ -35,6 +36,15 @@ import {
   type RemoteClientController,
   type RemoteClientSnapshot
 } from '../../platform/remote-client'
+import {
+  describeNotificationStatus,
+  getAndroidNotificationSettings,
+  openAndroidNotificationSettings,
+  requestAndroidNotificationPermission,
+  setAndroidBackgroundMonitorEnabled,
+  setAndroidNotificationsEnabled,
+  type AndroidNotificationSettings
+} from '../../platform/decision-notifications'
 import { useRemoteWorkers } from '../../hooks/useRemoteWorkers'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
@@ -42,6 +52,7 @@ export interface MobileProfileViewProps {
   toolbar?: ReactNode
   controller: RemoteClientController
   snapshot: RemoteClientSnapshot
+  notificationSettings?: AndroidNotificationSettings
   onOpenPairFlow: (prefill?: { url?: string; label?: string }) => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
@@ -50,6 +61,7 @@ export function MobileProfileView({
   toolbar,
   controller,
   snapshot,
+  notificationSettings,
   onOpenPairFlow,
   onToast
 }: MobileProfileViewProps) {
@@ -67,7 +79,9 @@ export function MobileProfileView({
     refreshKey: snapshot.activeHost?.id ?? null
   })
 
-  const [panel, setPanel] = useState<'devices' | 'security' | 'about' | 'language' | null>(null)
+  const [panel, setPanel] = useState<'devices' | 'notifications' | 'security' | 'about' | 'language' | null>(null)
+  const [localNotif, setLocalNotif] = useState<AndroidNotificationSettings>(() => getAndroidNotificationSettings())
+  const effectiveNotif = notificationSettings ?? localNotif
   const nativeStorageEncrypted = isNativeSecureStorageEncrypted()
   const activeHost = snapshot.activeHost
   const status =
@@ -87,6 +101,7 @@ export function MobileProfileView({
   ] as const
   const titles = {
     devices: t('已配对设备'),
+    notifications: t('待决策通知'),
     language: t('界面语言'),
     security: t('连接安全'),
     about: t('关于 CalCode')
@@ -284,6 +299,16 @@ export function MobileProfileView({
       <section className="sectionwrap prefs">
         {(
           [
+            ...(effectiveNotif.supported
+              ? ([
+                  [
+                    'notifications',
+                    Bell,
+                    describeNotificationStatus(effectiveNotif),
+                    effectiveNotif.enabled && effectiveNotif.permissionGranted ? 'teal' : 'sub'
+                  ]
+                ] as const)
+              : []),
             [
               'security',
               Shield,
@@ -384,6 +409,111 @@ export function MobileProfileView({
             </div>
           </>
         )}
+        {panel === 'notifications' && (
+          <div className="space-y-3 text-sm pb-2">
+            <div
+              className="p-3 rounded-xl flex items-center justify-between gap-3"
+              style={{
+                backgroundColor: 'var(--m-surface-elevated)',
+                border: '1px solid var(--m-border)'
+              }}
+            >
+              <div className="min-w-0">
+                <div className="font-medium text-[var(--m-text-primary)]">{t('待决策系统通知')}</div>
+                <p className="text-xs text-[var(--m-text-secondary)] mt-0.5">
+                  {t('桌面端出现新的反问、报错或待验收条目时发送手机系统通知')}
+                </p>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={effectiveNotif.enabled}
+                aria-label={t('待决策系统通知')}
+                onClick={() => {
+                  const next = setAndroidNotificationsEnabled(!effectiveNotif.enabled)
+                  setLocalNotif(next)
+                }}
+                className="shrink-0 w-12 h-7 rounded-full p-0.5 transition-colors cursor-pointer"
+                style={{
+                  backgroundColor: effectiveNotif.enabled ? 'var(--m-solid)' : 'var(--m-surface-variant)'
+                }}
+              >
+                <span
+                  className={`block w-6 h-6 rounded-full bg-white shadow transition-transform ${
+                    effectiveNotif.enabled ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </div>
+
+            {effectiveNotif.enabled && (
+              <div
+                className="p-3 rounded-xl flex items-center justify-between gap-3"
+                style={{
+                  backgroundColor: 'var(--m-surface-elevated)',
+                  border: '1px solid var(--m-border)'
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="font-medium text-[var(--m-text-primary)]">{t('后台实时保活连接')}</div>
+                  <p className="text-xs text-[var(--m-text-secondary)] mt-0.5">
+                    {t('保持与电脑直连监听，退到后台或锁屏也能即时弹窗（通知栏会保留轻量连接提示）')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={effectiveNotif.backgroundMonitorEnabled}
+                  aria-label={t('后台实时保活连接')}
+                  onClick={() => {
+                    const next = setAndroidBackgroundMonitorEnabled(!effectiveNotif.backgroundMonitorEnabled)
+                    setLocalNotif(next)
+                  }}
+                  className="shrink-0 w-12 h-7 rounded-full p-0.5 transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: effectiveNotif.backgroundMonitorEnabled
+                      ? 'var(--m-solid)'
+                      : 'var(--m-surface-variant)'
+                  }}
+                >
+                  <span
+                    className={`block w-6 h-6 rounded-full bg-white shadow transition-transform ${
+                      effectiveNotif.backgroundMonitorEnabled ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
+
+            {effectiveNotif.requiresRuntimePermission && !effectiveNotif.permissionGranted && (
+              <div
+                className="p-3 rounded-xl space-y-2"
+                style={{
+                  backgroundColor: 'var(--m-warn-container)',
+                  color: 'var(--m-warn)'
+                }}
+              >
+                <p className="text-xs leading-relaxed">
+                  {t('当前未授予 Android 系统通知权限，无法弹出待决策提醒。')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (effectiveNotif.canRequestPermission) {
+                      requestAndroidNotificationPermission()
+                    } else {
+                      openAndroidNotificationSettings()
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold text-white cursor-pointer"
+                  style={{ backgroundColor: 'var(--m-solid)' }}
+                >
+                  {effectiveNotif.canRequestPermission ? t('授予通知权限') : t('前往系统设置开启通知')}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         {panel === 'language' &&
           languages.map((l) => (
             <button
@@ -442,7 +572,7 @@ export function MobileProfileView({
             <p>
               {t('在手机上创建任务、调整排期、查看效能看板、与智能体对话和验收结果。自动化规则请在电脑端配置。')}
             </p>
-            <p>{t('手机与电脑直接连接。应用在前台时实时同步，后台连接中断后无法接收推送。')}</p>
+            <p>{t('手机与电脑直接连接，不经过官方云中继。开启“待决策通知与后台实时保活”后，切到后台也能直连接收待决策提醒。')}</p>
             <p>{t('事件序号 #{0}', snapshot.lastEventSeq)}</p>
           </div>
         )}

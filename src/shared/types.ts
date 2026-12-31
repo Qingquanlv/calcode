@@ -453,7 +453,7 @@ export interface ElectronAPI {
     priority: TaskPriority
     eventId?: string | null
   }): Promise<{ ok: boolean }>
-  startVoiceInput(locale?: string): Promise<{ ok: boolean; error?: string }>
+  startVoiceInput(locale?: string, options?: { continuous?: boolean }): Promise<{ ok: boolean; error?: string }>
   stopVoiceInput(): Promise<{ ok: boolean }>
   getRemoteAccessStatus(): Promise<RemoteAccessStatus>
   saveRemoteAccessConfig(patch: Partial<RemoteAccessConfig>): Promise<RemoteAccessStatus>

@@ -47,6 +47,13 @@ import {
   parsePairingPayload,
   type RemoteClientController
 } from '../../platform/remote-client'
+import {
+  getAndroidNotificationSettings,
+  parseDecisionDeepLink,
+  reportTriageSnapshotToAndroid,
+  subscribeAndroidNotificationSettings,
+  type AndroidNotificationSettings
+} from '../../platform/decision-notifications'
 import { closeTopMobileSheet, MobileBottomSheet } from './MobileBottomSheet'
 import { MobileCalendarView } from './MobileCalendarView'
 import { MobileChatView } from './MobileChatView'
@@ -155,6 +162,14 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [pairPrefill, setPairPrefill] = useState<{ url?: string; code?: string; label?: string } | undefined>(
     undefined
   )
+  const [pendingTriageFocus, setPendingTriageFocus] = useState<{
+    cardId: string
+    itemId?: string
+    nonce: number
+  } | null>(null)
+  const [notifSettings, setNotifSettings] = useState<AndroidNotificationSettings>(() =>
+    getAndroidNotificationSettings()
+  )
   const [calendarJumpDateMs, setCalendarJumpDateMs] = useState<number | null>(null)
 
   const [nowMs, setNowMs] = useState(Date.now)
@@ -253,9 +268,41 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     return { row, event, automation }
   }, [detailKey, rows, eventById, automations])
 
-  // Handle Android calcode://pair deep links (cold start + warm onNewIntent)
+  // Subscribe to Android native notification permission/toggle changes
+  useEffect(() => {
+    setNotifSettings(getAndroidNotificationSettings())
+    return subscribeAndroidNotificationSettings(controller, setNotifSettings)
+  }, [controller])
+
+  // Handle Android calcode://pair & calcode://triage deep links (cold start + warm onNewIntent)
   useEffect(() => {
     const consumeDeepLink = (raw: string) => {
+      const decisionTarget = parseDecisionDeepLink(raw)
+      if (decisionTarget) {
+        closeTopMobileSheet()
+        setShowPairFlow(false)
+        setMainChat(false)
+        setSelectedSessionRowId(null)
+        setDetailKey(null)
+        setMemorySheetOpen(false)
+        setQuickCreateOpen(false)
+        setScheduling(null)
+        setDashboardBriefingOpen(false)
+        setActiveTab('home')
+        if (
+          decisionTarget.hostId &&
+          decisionTarget.hostId !== activeHostIdRef.current &&
+          controller.getSnapshot().hosts.some((h) => h.id === decisionTarget.hostId)
+        ) {
+          void controller.switchHost(decisionTarget.hostId)
+        }
+        setPendingTriageFocus({
+          cardId: decisionTarget.cardId,
+          itemId: decisionTarget.itemId,
+          nonce: Date.now()
+        })
+        return
+      }
       const parsed = parsePairingPayload(raw)
       if (!parsed.url && !parsed.code) return
       setPairPrefill({ url: parsed.url, code: parsed.code })
@@ -360,7 +407,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       if (request !== loadSequence.current || activeHostIdRef.current !== hostIdAtStart) return
       if (boardRes.status === 'fulfilled' && boardRes.value) setRows(boardRes.value.rows)
       else showToast(t('同步桌面端数据失败'), 'error')
-      if (triageRes.status === 'fulfilled' && Array.isArray(triageRes.value)) setTriageItems(triageRes.value)
+      if (triageRes.status === 'fulfilled' && Array.isArray(triageRes.value)) {
+        setTriageItems(triageRes.value)
+        reportTriageSnapshotToAndroid(controller.getActiveHost?.() ?? snapshot.activeHost, triageRes.value)
+      }
       if (calCacheRes.status === 'fulfilled' && calCacheRes.value) {
         const effectiveCacheEvents = applyPendingOpsToEvents(
           calCacheRes.value.events ?? [],
@@ -429,9 +479,14 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     }
     const unsubBoard = controller.api.onBoardUpdated(refresh)
     const unsubTriage = controller.api.onTriageUpdated(() => {
+      const hostAtStart = controller.getActiveHost?.() ?? snapshot.activeHost
       void window.api
         .listTriageQueue()
-        .then(setTriageItems)
+        .then((items) => {
+          if (hostAtStart?.id !== activeHostIdRef.current) return
+          setTriageItems(items)
+          reportTriageSnapshotToAndroid(hostAtStart, items)
+        })
         .catch(() => undefined)
     })
 
@@ -1047,6 +1102,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             quotaSnapshot={quota.snapshot ?? null}
             quotaBusy={quota.busy}
             onRefreshQuota={() => void quota.refresh(true)}
+            focusTriageTarget={pendingTriageFocus}
+            onConsumeTriageFocus={() => setPendingTriageFocus(null)}
+            notificationSettings={notifSettings}
             onToast={showToast}
           />
         )}
@@ -1141,6 +1199,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             toolbar={toolbar}
             controller={controller}
             snapshot={snapshot}
+            notificationSettings={notifSettings}
             onOpenPairFlow={(prefill) => {
               setPairPrefill(prefill)
               setShowPairFlow(true)

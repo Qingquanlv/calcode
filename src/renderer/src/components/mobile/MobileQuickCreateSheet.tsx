@@ -100,6 +100,13 @@ export function MobileQuickCreateSheet({
         setRecording(true)
       } else if (evt.type === 'partial') {
         setVoicePartial(evt.text ?? '')
+      } else if (evt.type === 'commit') {
+        setVoicePartial('')
+        const spoken = (evt.text ?? '').trim()
+        if (spoken) {
+          setTitle((prev) => (prev.trim() ? prev : spoken.slice(0, 60)))
+          setNotes((prev) => (prev.trim() ? `${prev}\n${spoken}` : spoken))
+        }
       } else if (evt.type === 'final') {
         setRecording(false)
         setVoicePartial('')
@@ -167,7 +174,7 @@ export function MobileQuickCreateSheet({
       return
     }
     const voiceLocale = getLocale() === 'en' ? 'en-US' : 'zh-CN'
-    const res = await window.api.startVoiceInput(voiceLocale).catch((err) => ({
+    const res = await window.api.startVoiceInput(voiceLocale, { continuous: true }).catch((err) => ({
       ok: false,
       error: err instanceof Error ? err.message : String(err)
     }))
