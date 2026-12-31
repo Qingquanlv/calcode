@@ -6,7 +6,8 @@ resources/speech-helper
 .DS_Store
 .worktrees/
 .superpowers/
-docs/
+docs/*
+!docs/architecture.md
 coverage/
 *.log
 *.log.[0-9]*

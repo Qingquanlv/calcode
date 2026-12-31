@@ -1,6 +1,6 @@
 # Contributing to CalCode / 参与贡献
 
-[Setup](README.md#try-it-from-source) · [中文安装说明](README.zh-CN.md#从源码运行) · [Security](SECURITY.md) · [Community guidelines](CODE_OF_CONDUCT.md)
+[Setup](README.md#try-it-from-source) · [中文安装说明](README.zh-CN.md#从源码运行) · [Architecture](docs/architecture.md) · [Security](SECURITY.md) · [Community guidelines](CODE_OF_CONDUCT.md)
 
 ## Your first change
 

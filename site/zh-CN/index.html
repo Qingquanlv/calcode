@@ -1,0 +1,877 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="scroll-smooth">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CalCode · 有计划，才好把目标做完</title>
+  <meta name="description" content="把大目标拆成一步步计划，编排多个编码 Agent 并行推进到完成，支持 macOS、Windows 与 Android。" />
+  <meta name="theme-color" content="#F5F5F7" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="CalCode · 有计划，才好把目标做完" />
+  <meta property="og:description" content="拆分计划，编排 Agent，一步步推进到完成。支持 macOS、Windows 与 Android。" />
+  <meta property="og:image" content="https://qingquanlv.github.io/calcode/assets/workspace-zh-CN.jpg" />
+  <link rel="icon" type="image/svg+xml" href="../assets/favicon.svg" />
+  <link rel="alternate" hreflang="en" href="../" />
+  <link rel="alternate" hreflang="zh-CN" href="./" />
+  <link rel="stylesheet" href="../assets/styles.css" />
+</head>
+<body class="m-0 p-0">
+
+  <!-- ============ 产品导航条 ============ -->
+  <nav class="sticky top-0 z-50 glass-light border-b border-black/[0.08]">
+    <div class="max-w-[1024px] mx-auto h-[52px] px-5 flex items-center justify-between">
+      <a href="#top" class="flex items-center gap-2 text-[19px] font-semibold tight text-[#1D1D1F]">
+        <svg class="w-6 h-6" viewBox="0 0 128 128" aria-hidden="true">
+          <g transform="rotate(-4 64 64)">
+            <path d="M37 30V22A8 8 0 0 1 53 22V30H75V22A8 8 0 0 1 91 22V30C105 31 113 39 116 54C86 59 42 51 12 56C14 40 23 31 37 30Z" fill="#2477F2"/>
+            <path d="M37 30V22A8 8 0 0 1 53 22V30H75V22A8 8 0 0 1 91 22V30C109 31 117 42 117 68C117 106 108 114 64 114C20 114 11 106 11 68C11 42 19 31 37 30Z" fill="none" stroke="#2477F2" stroke-width="8.5" stroke-linejoin="round"/>
+            <circle cx="43" cy="82" r="8.6" fill="#2477F2"/>
+            <circle cx="85" cy="82" r="8.6" fill="#2477F2"/>
+          </g>
+        </svg>
+        CalCode
+      </a>
+      <div class="flex items-center gap-4 sm:gap-6 text-[12px] text-[#1D1D1F]/80">
+        <a href="#meet" class="hidden md:inline hover:text-[#1D1D1F]">认识 CalCode</a>
+        <a href="#orchestrate" class="hidden md:inline hover:text-[#1D1D1F]">Agent 编排</a>
+        <a href="#compare" class="hidden md:inline hover:text-[#1D1D1F]">三端对比</a>
+        <a href="#ecosystem" class="hidden md:inline hover:text-[#1D1D1F]">协同工具</a>
+        <span class="hidden md:inline-block h-3.5 w-px bg-black/10" aria-hidden="true"></span>
+        <a href="../" class="text-[#1D1D1F]/70 hover:text-[#1D1D1F] transition">EN</a>
+        <a href="https://github.com/Qingquanlv/calcode" target="_blank" rel="noopener noreferrer" aria-label="CalCode GitHub 仓库" class="inline-flex items-center gap-1.5 text-[#1D1D1F]/80 hover:text-[#1D1D1F] transition">
+          <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
+          <span class="font-medium">GitHub</span>
+        </a>
+        <a href="#compare" class="px-3 py-1 rounded-full bg-[#0071E3] text-white text-[12px] font-normal hover:bg-[#0077ED]">下载</a>
+      </div>
+    </div>
+  </nav>
+
+  <!-- ============ 1. HERO：油画天幕 + 大标题 + 产品主图 ============ -->
+  <section id="top" class="relative overflow-hidden" data-bg="sky" style="background-color:#17365E; background-image:url('../assets/hero-sky.jpg'); background-size:cover; background-position:top center;">
+    <div class="absolute inset-0 bg-gradient-to-b from-[#0B1E3A]/30 via-transparent via-55% to-[#F5F5F7] pointer-events-none"></div>
+
+    <div class="relative z-10 max-w-[980px] mx-auto px-5 pt-20 sm:pt-24 text-center text-white">
+      <p class="text-[17px] sm:text-[21px] font-semibold text-white/85 mb-3">CalCode</p>
+      <h1 class="text-[44px] sm:text-[64px] md:text-[80px] font-semibold tighter leading-[1.05]">
+        有计划，<br class="sm:hidden" />才好把目标做完。
+      </h1>
+      <p class="mt-5 text-[19px] sm:text-[24px] font-normal text-white/85 tight leading-snug">
+        拆分计划，编排 Agent，一步步推进到完成。
+      </p>
+      <div class="mt-8 flex flex-wrap items-center justify-center gap-4">
+        <a href="#compare" class="px-6 py-3 rounded-full bg-[#0071E3] text-white text-[17px] hover:bg-[#0077ED] transition">下载 macOS 版</a>
+        <a href="#compare" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20 transition">Windows 与 Android ›</a>
+      </div>
+      <p class="mt-6 text-[12px] text-white/70">macOS 14+ Apple 芯片 · Windows 源码运行 · Android 轻客户端 · MIT 开源免费</p>
+    </div>
+
+    <!-- 产品主图 -->
+    <div class="relative z-10 max-w-[1100px] mx-auto px-5 mt-14 sm:mt-16">
+      <div class="rounded-[22px] overflow-hidden bg-white shadow-[0_30px_80px_rgba(10,30,60,0.28)] ring-1 ring-black/5">
+        <img id="hero-shot" src="../assets/workspace-zh-CN.jpg" data-img="workspace" alt="CalCode 工作台" class="w-full h-auto block" />
+      </div>
+      <div class="pt-7 pb-6 flex flex-col items-center gap-3">
+        <div class="inline-flex p-1 rounded-full bg-[#E8E8ED] text-[12px] sm:text-[14px] text-[#1D1D1F]/70">
+          <button onclick="switchShot('workspace')" id="seg-workspace" class="seg-active px-4 py-1.5 rounded-full transition">工作台</button>
+          <button onclick="switchShot('calendar')" id="seg-calendar" class="px-4 py-1.5 rounded-full transition">日历</button>
+          <button onclick="switchShot('review')" id="seg-review" class="px-4 py-1.5 rounded-full transition">复盘</button>
+        </div>
+        <p id="shot-caption" class="text-[14px] text-[#6E6E73] text-center">左边排计划，中间看实况，右边和主会话一起拆解与拍板。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 支持的 Agent 条 -->
+  <section class="max-w-[980px] mx-auto px-5 pt-6 pb-4">
+    <div class="flex flex-wrap items-center justify-center gap-x-6 gap-y-3 text-[13px] sm:text-[14px] text-[#6E6E73]">
+      <span class="text-[#1D1D1F] font-semibold mr-1">接入你已经在用的编码 Agent</span>
+      <span class="inline-flex items-center gap-1.5 text-[#1D1D1F]/80">
+        <svg class="w-4 h-4 shrink-0 text-[#1D1D1F]" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M32.8377 17.282C33.2127 16.25 33.3072 15.218 33.2127 14.1875C33.1197 13.1571 32.7447 12.1251 32.2752 11.1876C31.4322 9.78209 30.2127 8.6571 28.8072 8.0001C27.3072 7.34461 25.7127 7.15711 24.1197 7.53211C23.3698 6.78212 22.5253 6.12512 21.5878 5.65713C20.6503 5.18913 19.5253 5.00013 18.4948 5.00013C16.8851 4.99074 15.3125 5.48246 13.9948 6.40712C12.6824 7.34311 11.7449 8.6571 11.2754 10.1571C10.1504 10.4376 9.21289 10.9071 8.27539 11.4696C7.4324 12.1251 6.77541 12.9696 6.21291 13.8126C5.36992 15.2195 5.08792 16.8125 5.27542 18.407C5.46399 19.9968 6.11605 21.496 7.1504 22.718C6.79608 23.7086 6.66795 24.7659 6.77541 25.8124C6.86991 26.8444 7.2449 27.8749 7.7129 28.8124C8.55739 30.2194 9.77538 31.3444 11.1824 31.9999C12.6824 32.6569 14.2753 32.8444 15.8698 32.4694C16.6198 33.2194 17.4628 33.8749 18.4003 34.3444C19.3378 34.8139 20.4628 34.9999 21.4948 34.9999C23.1043 35.0097 24.6769 34.5185 25.9947 33.5944C27.3072 32.6569 28.2447 31.3444 28.7127 29.8444C29.7719 29.6432 30.7682 29.1934 31.6197 28.5319C32.4627 27.8749 33.2127 27.1249 33.6822 26.1874C34.5251 24.7819 34.8071 23.1875 34.6196 21.5945C34.4322 20 33.8697 18.5015 32.8377 17.282ZM21.5878 33.0304C20.0878 33.0304 18.9628 32.5609 17.9323 31.7179C17.9323 31.7179 18.0253 31.6234 18.1198 31.6234L24.1197 28.1554C24.2862 28.0803 24.4196 27.9469 24.4947 27.7804C24.5698 27.636 24.6021 27.4731 24.5877 27.3109V18.875L27.1197 20.375V27.3124C27.1455 28.0547 27.0215 28.7945 26.755 29.4878C26.4885 30.181 26.085 30.8134 25.5687 31.3473C25.0523 31.8811 24.4337 32.3054 23.7497 32.5949C23.0658 32.8843 22.3305 33.0314 21.5878 33.0304ZM9.49488 27.8749C8.83789 26.7499 8.55739 25.4374 8.83789 24.125C8.83789 24.125 8.93239 24.2195 9.02539 24.2195L15.0253 27.6874C15.1693 27.7638 15.3325 27.7966 15.4948 27.7819C15.6823 27.7819 15.8698 27.7819 15.9628 27.6874L23.2753 23.4695V26.3749L17.1823 29.9374C16.5506 30.3042 15.8527 30.5427 15.1287 30.6393C14.4046 30.7358 13.6686 30.6884 12.9629 30.4999C11.4629 30.1249 10.2449 29.1874 9.49488 27.8749ZM7.9004 14.8445C8.56239 13.7234 9.58826 12.8627 10.8074 12.4056V19.532C10.8074 19.718 10.8074 19.907 10.9004 20C10.9755 20.1665 11.1089 20.2998 11.2754 20.375L18.5878 24.5944L16.0573 26.0944L10.0574 22.625C9.41842 22.2639 8.85742 21.7797 8.40684 21.2004C7.95627 20.6211 7.62506 19.9582 7.4324 19.25C7.05741 17.8445 7.1504 16.157 7.9004 14.8445ZM28.6197 19.625L21.3073 15.407L23.8377 13.9071L29.8377 17.375C30.7752 17.9375 31.5252 18.6875 31.9947 19.625C32.4642 20.5625 32.7447 21.5945 32.6502 22.7195C32.5603 23.7755 32.1699 24.7837 31.5252 25.6249C30.8697 26.4694 30.0252 27.1249 28.9947 27.4999V20.375C28.9947 20.1875 28.9947 20 28.9002 19.907C28.9002 19.907 28.8072 19.718 28.6197 19.625ZM31.1502 15.875C31.1502 15.875 31.0572 15.782 30.9627 15.782L24.9627 12.3126C24.7752 12.2196 24.6822 12.2196 24.4947 12.2196C24.3072 12.2196 24.1197 12.2196 24.0252 12.3126L16.7128 16.532V13.6251L22.8073 10.0626C23.7448 9.50009 24.7752 9.31259 25.9002 9.31259C26.9322 9.31259 27.9627 9.68759 28.9002 10.3446C29.7447 11.0001 30.4947 11.8446 30.8697 12.7821C31.2447 13.7196 31.3377 14.8445 31.1502 15.875ZM15.4003 21.125L12.8699 19.625V12.5946C12.8699 11.5626 13.1503 10.4376 13.7128 9.59459C14.2753 8.6571 15.1198 8.0001 16.0573 7.53211C17.0127 7.05249 18.0956 6.88812 19.1503 7.06261C20.1823 7.15711 21.2128 7.62511 22.0573 8.2821C22.0573 8.2821 21.9628 8.3751 21.8698 8.3751L15.8698 11.8446C15.7033 11.9197 15.57 12.0531 15.4948 12.2196C15.4003 12.4071 15.4003 12.5001 15.4003 12.6876V21.125ZM16.7128 18.125L19.9948 16.25L23.2753 18.125V21.875L19.9948 23.75L16.7128 21.875V18.125Z" fill="currentColor"/></svg>
+        Codex
+      </span>
+      <span class="inline-flex items-center gap-1.5 text-[#1D1D1F]/80">
+        <svg class="w-4 h-4 shrink-0 text-[#1D1D1F]" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M26.9568 9.88184H22.1265L30.7753 31.7848H35.4917L26.9568 9.88184ZM13.028 9.88184L4.4917 31.7848H9.32203L11.2305 27.1793H20.2166L22.0126 31.6724H26.8444L18.0832 9.88184H13.028ZM12.5783 23.1361L15.4987 15.3853L18.5315 23.1361H12.5783Z" fill="currentColor"/></svg>
+        Claude Code
+      </span>
+      <span class="inline-flex items-center gap-1.5 text-[#1D1D1F]/80">
+        <svg class="w-4 h-4 shrink-0 text-[#1D1D1F]" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M15.6 17.4H8.4V10.2H15.6V17.4Z" fill="currentColor" fill-opacity="0.35"/><path d="M15.6 6.6H8.4V17.4H15.6V6.6ZM19.2 21H4.8V3H19.2V21Z" fill="currentColor"/></svg>
+        OpenCode
+      </span>
+      <span class="inline-flex items-center gap-1.5 text-[#1D1D1F]/80">
+        <svg class="w-4 h-4 shrink-0 text-[#1D1D1F]" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M12 2.5C13.5 2.5 14.7 3.7 15.8 6.4L21 19.3C21.3 20.1 20.7 21 19.8 21C19.1 21 18.6 20.6 18.1 19.8C16.6 17.5 14.5 15.8 12 15.8C9.5 15.8 7.4 17.5 5.9 19.8C5.4 20.6 4.9 21 4.2 21C3.3 21 2.7 20.1 3 19.3L8.2 6.4C9.3 3.7 10.5 2.5 12 2.5ZM12 7.2L9.2 14.1C10.1 13.7 11 13.5 12 13.5C13 13.5 13.9 13.7 14.8 14.1L12 7.2Z" fill="currentColor"/></svg>
+        AGY CLI / Client
+      </span>
+      <span class="inline-flex items-center gap-1.5 text-[#1D1D1F]/80">
+        <svg class="w-4 h-4 shrink-0 text-[#1D1D1F]" viewBox="0 0 40 40" fill="none" aria-hidden="true"><path d="M35.6638 9.91965C35.3251 9.75432 35.1785 10.0703 34.9811 10.2316C34.9131 10.2836 34.8558 10.3516 34.7985 10.413C34.3025 10.9423 33.7238 11.289 32.9678 11.2476C31.8625 11.1863 30.9186 11.533 30.0839 12.3783C29.9066 11.3356 29.3173 10.7143 28.4213 10.3143C27.9519 10.1063 27.4773 9.89965 27.148 9.44766C26.9186 9.12633 26.856 8.76767 26.7413 8.41568C26.668 8.20235 26.5946 7.98502 26.3506 7.94902C26.084 7.90769 25.98 8.13035 25.876 8.31702C25.4587 9.07967 25.2973 9.91965 25.3133 10.7703C25.3493 12.6849 26.1573 14.2102 27.764 15.2942C27.9466 15.4182 27.9933 15.5435 27.9359 15.7249C27.8266 16.0982 27.696 16.4609 27.5813 16.8355C27.508 17.0742 27.3986 17.1248 27.1426 17.0222C26.2777 16.6504 25.4919 16.1164 24.828 15.4489C23.6854 14.3449 22.6534 13.1263 21.3654 12.1716C21.067 11.9511 20.7606 11.7416 20.4468 11.5436C19.1335 10.2676 20.6201 9.21967 20.9641 9.09567C21.3241 8.965 21.0881 8.51968 19.9254 8.52501C18.7628 8.53035 17.6988 8.91834 16.3428 9.43699C16.1413 9.51421 15.934 9.57529 15.7229 9.61966C14.4557 9.38091 13.1598 9.33506 11.8789 9.48366C9.36565 9.76365 7.35902 10.953 5.88305 12.9809C4.10975 15.4182 3.69243 18.1888 4.20308 21.0768C4.74041 24.122 6.29504 26.6433 8.683 28.6139C11.1603 30.6579 14.0122 31.6592 17.2668 31.4672C19.2428 31.3539 21.4441 31.0886 23.9254 28.9873C24.552 29.2993 25.208 29.4233 26.2986 29.5166C27.1386 29.5953 27.9466 29.4766 28.5719 29.3459C29.5519 29.1379 29.4839 28.23 29.1306 28.0646C26.2573 26.726 26.888 27.2713 26.3133 26.83C27.7746 25.102 29.9746 23.3074 30.8359 17.4928C30.9026 17.0302 30.8452 16.7395 30.8359 16.3662C30.8306 16.1395 30.8826 16.0502 31.1426 16.0249C31.8639 15.95 32.5637 15.7349 33.2025 15.3915C35.0638 14.3742 35.8158 12.7049 35.9931 10.7023C36.0198 10.3956 35.9878 10.081 35.6638 9.91965ZM19.4414 27.9433C16.6562 25.754 15.3055 25.0327 14.7482 25.0634C14.2256 25.0954 14.3202 25.6913 14.4349 26.0807C14.5549 26.4647 14.7109 26.7286 14.9295 27.066C15.0815 27.2886 15.1855 27.6206 14.7789 27.87C13.8816 28.4246 12.3229 27.6833 12.2496 27.6473C10.435 26.578 8.91632 25.1673 7.84834 23.2381C6.81637 21.3808 6.21638 19.3888 6.11771 17.2622C6.09105 16.7475 6.24171 16.5662 6.7537 16.4729C7.42583 16.3442 8.11451 16.3267 8.79233 16.4209C11.6349 16.8368 14.0536 18.1075 16.0828 20.1194C17.2402 21.2661 18.1161 22.6354 19.0188 23.974C19.9788 25.3953 21.0108 26.75 22.3254 27.8593C22.7894 28.2486 23.1587 28.5446 23.5134 28.7619C22.4441 28.8819 20.6601 28.9086 19.4414 27.9433Z" fill="currentColor"/></svg>
+        DeepSeek Harness
+      </span>
+    </div>
+  </section>
+
+  <!-- ============ 2. 认识 CalCode（横向大卡片画廊） ============ -->
+  <section id="meet" class="pt-24 pb-20">
+    <div class="max-w-[1260px] mx-auto px-5 sm:px-10 flex items-end justify-between mb-8">
+      <h2 class="text-[34px] sm:text-[48px] font-semibold tighter leading-tight">认识 CalCode。</h2>
+      <a href="#compare" class="hidden sm:inline text-[17px] text-[#0066CC] hover:underline">选择适合你的平台 ›</a>
+    </div>
+
+    <div id="gallery" class="no-scrollbar flex gap-5 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-8" style="padding-left:max(20px, calc((100vw - 1260px) / 2 + 40px));padding-right:max(20px, calc((100vw - 1260px) / 2 + 40px));scroll-padding-left:max(20px, calc((100vw - 1260px) / 2 + 40px));">
+      <!-- 卡 1：拆分计划 -->
+      <article class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
+        <div class="p-7 sm:p-8">
+          <p class="text-[14px] sm:text-[17px] font-semibold text-[#6E6E73]">拆分计划</p>
+          <h3 class="mt-2 text-[24px] sm:text-[28px] font-semibold tight leading-tight">说出目标，<br />一句话拆出整周计划。</h3>
+        </div>
+        <div class="flex-1 px-6 pb-20 flex flex-col justify-end gap-3 text-[13px]">
+          <div class="self-end max-w-[85%] px-4 py-2.5 rounded-[18px] bg-[#0071E3] text-white leading-snug">/拆解 这周把支付回调重构做完，周五前验收</div>
+          <div class="rounded-[18px] bg-[#F5F5F7] p-4 space-y-2">
+            <p class="font-semibold text-[#1D1D1F]">拆解草案 · 3 个批次</p>
+            <div class="flex items-center gap-2"><span class="w-1.5 h-1.5 rounded-full bg-[#0071E3]"></span><span>批次 1 · 后端与前端可并行</span></div>
+            <div class="flex items-center gap-2"><span class="w-1.5 h-1.5 rounded-full bg-[#AF52DE]"></span><span>批次 2 · 前两项完成后回归测试</span></div>
+            <div class="flex items-center gap-2"><span class="w-1.5 h-1.5 rounded-full bg-[#FF9500]"></span><span>周五 10:45 · 留给你集中验收</span></div>
+            <div class="pt-1 flex gap-2">
+              <span class="px-3 py-1 rounded-full bg-[#0071E3] text-white text-[12px]">排进日历</span>
+              <span class="px-3 py-1 rounded-full bg-white text-[#1D1D1F] text-[12px] border border-black/10">再改改</span>
+            </div>
+          </div>
+        </div>
+        <button onclick="openModal(0)" aria-label="了解更多" class="absolute right-5 bottom-5 w-9 h-9 rounded-full bg-[#1D1D1F] text-white flex items-center justify-center hover:bg-black transition"><svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></button>
+      </article>
+
+      <!-- 卡 2：日历时间盒 -->
+      <article class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
+        <div class="p-7 sm:p-8">
+          <p class="text-[14px] sm:text-[17px] font-semibold text-[#6E6E73]">日历时间盒</p>
+          <h3 class="mt-2 text-[24px] sm:text-[28px] font-semibold tight leading-tight">专注、开工与验收，<br />排进同一张日历。</h3>
+        </div>
+        <div class="flex-1 relative">
+          <img src="../assets/calendar-zh-CN.jpg" data-img="calendar" alt="CalCode 日历时间盒" class="absolute left-6 top-2 h-[110%] max-w-none rounded-tl-[16px] shadow-lg ring-1 ring-black/5 object-cover object-left-top" style="width:620px" />
+        </div>
+        <button onclick="openModal(1)" aria-label="了解更多" class="absolute right-5 bottom-5 w-9 h-9 rounded-full bg-[#1D1D1F] text-white flex items-center justify-center hover:bg-black transition z-10"><svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></button>
+      </article>
+
+      <!-- 卡 3：多 Agent 编排（深色油画） -->
+      <article class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] card-shadow card-lift relative overflow-hidden flex flex-col text-white" data-bg="night" style="background-color:#0F2140; background-image:url('../assets/stage-night.jpg'); background-size:cover; background-position:center bottom;">
+        <div class="absolute inset-0 bg-gradient-to-b from-[#0B1730]/40 to-transparent pointer-events-none"></div>
+        <div class="relative p-7 sm:p-8">
+          <p class="text-[14px] sm:text-[17px] font-semibold text-white/70">多 Agent 编排</p>
+          <h3 class="mt-2 text-[24px] sm:text-[28px] font-semibold tight leading-tight">几个 Agent 并行推进，<br />做完自动接力。</h3>
+        </div>
+        <div class="relative flex-1 px-6 pb-24 flex flex-col justify-center gap-3 text-[13px]">
+          <div class="glass-dark rounded-[16px] px-4 py-3 flex items-center justify-between"><span>① 接口方案 · Codex</span><span class="text-[#30D158]">已完成</span></div>
+          <div class="ml-5 h-4 border-l border-dashed border-white/40"></div>
+          <div class="grid grid-cols-2 gap-2">
+            <div class="glass-dark rounded-[16px] px-3 py-3"><p>② 后端</p><p class="text-white/70 text-[12px] mt-0.5">Claude · 推进中</p></div>
+            <div class="glass-dark rounded-[16px] px-3 py-3"><p>③ 前端</p><p class="text-white/70 text-[12px] mt-0.5">OpenCode · 推进中</p></div>
+          </div>
+          <div class="ml-5 h-4 border-l border-dashed border-white/40"></div>
+          <div class="glass-dark rounded-[16px] px-4 py-3 flex items-center justify-between"><span>④ 回归验收 · AGY</span><span class="text-white/60">等前两项</span></div>
+        </div>
+        <button onclick="openModal(2)" aria-label="了解更多" class="absolute right-5 bottom-5 w-9 h-9 rounded-full bg-white text-[#1D1D1F] flex items-center justify-center hover:bg-white/90 transition z-10"><svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></button>
+      </article>
+
+      <!-- 卡 4：待决策 -->
+      <article class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
+        <div class="p-7 sm:p-8">
+          <p class="text-[14px] sm:text-[17px] font-semibold text-[#6E6E73]">待决策</p>
+          <h3 class="mt-2 text-[24px] sm:text-[28px] font-semibold tight leading-tight">只有需要你时，<br />才会打扰你。</h3>
+        </div>
+        <div class="flex-1 px-6 pb-20 flex flex-col justify-end text-[13px]">
+          <div class="relative">
+            <div class="absolute inset-x-5 -top-4 h-full rounded-[18px] bg-[#F5F5F7]"></div>
+            <div class="absolute inset-x-2.5 -top-2 h-full rounded-[18px] bg-[#EDEDF0]"></div>
+            <div class="relative rounded-[18px] bg-white ring-1 ring-black/10 shadow-md p-4 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="px-2 py-0.5 rounded-full bg-[#FFF2E5] text-[#C2410C] text-[12px] font-medium">反问中 · P0</span>
+                <span class="text-[#86868B] text-[12px]">等了 6 分钟</span>
+              </div>
+              <p class="font-semibold text-[15px]">移动端增加分页</p>
+              <p class="text-[#6E6E73] leading-snug">Claude：每页默认返回 20 条还是 50 条？</p>
+              <div class="flex gap-2 pt-1">
+                <span class="px-3 py-1.5 rounded-full bg-[#0071E3] text-white text-[12px]">20 条，继续</span>
+                <span class="px-3 py-1.5 rounded-full bg-[#F5F5F7] text-[12px]">50 条</span>
+              </div>
+            </div>
+          </div>
+        </div>
+        <button onclick="openModal(3)" aria-label="了解更多" class="absolute right-5 bottom-5 w-9 h-9 rounded-full bg-[#1D1D1F] text-white flex items-center justify-center hover:bg-black transition"><svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></button>
+      </article>
+
+      <!-- 卡 5：效能复盘 -->
+      <article class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
+        <div class="p-7 sm:p-8">
+          <p class="text-[14px] sm:text-[17px] font-semibold text-[#6E6E73]">效能复盘</p>
+          <h3 class="mt-2 text-[24px] sm:text-[28px] font-semibold tight leading-tight">看清时间花在哪，<br />明天跑得更顺。</h3>
+        </div>
+        <div class="px-7 sm:px-8 flex gap-6 tabular-nums">
+          <div><p class="text-[32px] font-semibold tighter text-[#1D1D1F]">80<span class="text-[17px]">%</span></p><p class="text-[12px] text-[#86868B]">流效率</p></div>
+          <div><p class="text-[32px] font-semibold tighter text-[#FF9500]">15<span class="text-[17px]">分</span></p><p class="text-[12px] text-[#86868B]">反问等待</p></div>
+          <div><p class="text-[32px] font-semibold tighter text-[#30A46C]">4/6</p><p class="text-[12px] text-[#86868B]">今日交付</p></div>
+        </div>
+        <div class="flex-1 relative mt-6">
+          <img src="../assets/review-zh-CN.jpg" data-img="review" alt="CalCode 效能复盘" class="absolute left-6 top-0 max-w-none rounded-tl-[16px] shadow-lg ring-1 ring-black/5" style="width:560px" />
+        </div>
+        <button onclick="openModal(4)" aria-label="了解更多" class="absolute right-5 bottom-5 w-9 h-9 rounded-full bg-[#1D1D1F] text-white flex items-center justify-center hover:bg-black transition z-10"><svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></button>
+      </article>
+
+      <!-- 卡 6：随身 Android（黄昏油画） -->
+      <article class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] card-shadow card-lift relative overflow-hidden flex flex-col" data-bg="dusk" style="background-color:#EFD9DA; background-image:url('../assets/stage-dusk.jpg'); background-size:cover; background-position:center;">
+        <div class="absolute inset-0 bg-gradient-to-b from-white/60 via-white/10 to-transparent pointer-events-none"></div>
+        <div class="relative p-7 sm:p-8">
+          <p class="text-[14px] sm:text-[17px] font-semibold text-[#6E6E73]">随身 Android</p>
+          <h3 class="mt-2 text-[24px] sm:text-[28px] font-semibold tight leading-tight">离开电脑，<br />计划也跟着你。</h3>
+        </div>
+        <div class="relative flex-1 flex items-end justify-center">
+          <div class="w-[210px] sm:w-[236px] h-[330px] sm:h-[400px] rounded-t-[38px] bg-white border-[7px] border-b-0 border-[#1D1D1F] shadow-2xl overflow-hidden text-[12px]">
+            <div class="px-4 pt-4 pb-2 flex items-center justify-between">
+              <span class="font-semibold text-[14px]">今日</span>
+              <span class="flex items-center gap-1 text-[#30A46C]"><span class="w-1.5 h-1.5 rounded-full bg-[#30A46C]"></span>已连接</span>
+            </div>
+            <div class="px-3 space-y-2">
+              <div class="rounded-[14px] bg-[#EBF3FF] p-3"><p class="text-[#0066CC] font-semibold">今日节奏</p><p class="font-semibold text-[14px] mt-0.5">1 项等你 · 2 项推进中</p></div>
+              <div class="rounded-[14px] bg-[#FFF6EC] p-3"><p class="font-semibold text-[#C2410C]">Claude 在等你</p><p class="text-[#6E6E73] mt-0.5">每页返回 20 还是 50 条？</p></div>
+              <div class="rounded-[14px] bg-[#F5F5F7] p-3"><p class="font-semibold">优化页面布局</p><p class="text-[#6E6E73] mt-0.5">Codex · 推进中</p></div>
+            </div>
+          </div>
+        </div>
+        <button onclick="openModal(5)" aria-label="了解更多" class="absolute right-5 bottom-5 w-9 h-9 rounded-full bg-[#1D1D1F] text-white flex items-center justify-center hover:bg-black transition z-10"><svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg></button>
+      </article>
+
+      <div class="shrink-0 w-1"></div>
+    </div>
+
+    <div class="max-w-[1260px] mx-auto px-5 sm:px-10 flex justify-end gap-3">
+      <button onclick="scrollGallery(-1)" aria-label="上一张" class="w-9 h-9 rounded-full bg-[#E8E8ED] text-[#1D1D1F]/75 hover:bg-[#DCDCE0] flex items-center justify-center transition"><svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
+      <button onclick="scrollGallery(1)" aria-label="下一张" class="w-9 h-9 rounded-full bg-[#E8E8ED] text-[#1D1D1F]/75 hover:bg-[#DCDCE0] flex items-center justify-center transition"><svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
+    </div>
+  </section>
+
+  <!-- ============ 3. 编排聚焦大图块（交互甘特） ============ -->
+  <section id="orchestrate" class="py-24 bg-white">
+    <div class="max-w-[980px] mx-auto px-5 text-center">
+      <p class="text-[17px] sm:text-[21px] font-semibold text-[#0071E3]">Agent 编排</p>
+      <h2 class="mt-2 text-[34px] sm:text-[56px] font-semibold tighter leading-[1.08]">谁在干活，谁在等你，<br />一眼看清。</h2>
+      <p class="mt-5 text-[17px] sm:text-[21px] text-[#6E6E73] tight max-w-[700px] mx-auto leading-snug">
+        虚线是你排好的计划，蓝色是 Agent 正在推进，橙色斜纹是它在等你回答。点一行试试。
+      </p>
+    </div>
+
+    <div class="max-w-[1100px] mx-auto px-5 mt-14">
+      <div class="rounded-[28px] bg-[#F5F5F7] p-3 sm:p-5">
+        <div class="rounded-[20px] bg-white overflow-hidden grid grid-cols-1 lg:grid-cols-12 ring-1 ring-black/5">
+          <!-- 甘特 -->
+          <div class="lg:col-span-7 border-b lg:border-b-0 lg:border-r border-black/[0.06]">
+            <div class="px-5 py-3 flex items-center justify-between text-[12px] text-[#86868B] tabular-nums border-b border-black/[0.06]">
+              <span class="text-[#1D1D1F] font-semibold text-[13px]">今日目标推进</span>
+              <div class="flex items-center gap-4"><span>09:00</span><span>10:00</span><span class="px-2 py-0.5 rounded-full bg-[#0071E3] text-white">10:45</span><span>11:30</span></div>
+            </div>
+            <div class="px-5 py-2.5 text-[12px] text-[#86868B] bg-[#FAFAFC] border-b border-black/[0.06] flex justify-between">
+              <span>我的时间 · 集中验收</span><span>10:45–11:00</span>
+            </div>
+            <div class="divide-y divide-black/[0.06] text-[13px]">
+              <button onclick="pickTask(0)" id="trow-0" class="w-full text-left px-5 py-4 bg-[#F2F7FF] flex items-center gap-4 transition">
+                <div class="w-44 shrink-0">
+                  <div class="flex items-center gap-1.5"><span class="font-semibold truncate">移动端增加分页</span><span class="px-1.5 py-0.5 rounded-md bg-[#FFF2E5] text-[#C2410C] text-[11px]">反问中</span></div>
+                  <p class="text-[12px] text-[#86868B] mt-0.5">P0 · Claude</p>
+                </div>
+                <div class="flex-1 relative h-7 flex items-center">
+                  <div class="w-[74%] h-6 rounded-md border border-dashed border-[#93C5FD] p-0.5 flex gap-0.5"><div class="h-full w-[42%] rounded bg-[#0071E3]"></div><div class="h-full w-[26%] rounded gantt-wait"></div></div>
+                  <div class="absolute left-[54%] inset-y-0 w-px bg-[#0071E3]"></div>
+                </div>
+              </button>
+              <button onclick="pickTask(1)" id="trow-1" class="w-full text-left px-5 py-4 flex items-center gap-4 hover:bg-[#FAFAFC] transition">
+                <div class="w-44 shrink-0">
+                  <div class="flex items-center gap-1.5"><span class="font-semibold truncate">优化页面布局</span><span class="px-1.5 py-0.5 rounded-md bg-[#EBF3FF] text-[#0066CC] text-[11px]">推进中</span></div>
+                  <p class="text-[12px] text-[#86868B] mt-0.5">P1 · Codex</p>
+                </div>
+                <div class="flex-1 relative h-7 flex items-center">
+                  <div class="w-[68%] ml-[12%] h-6 rounded-md border border-dashed border-[#93C5FD] p-0.5"><div class="h-full w-[52%] rounded bg-[#0071E3]"></div></div>
+                  <div class="absolute left-[54%] inset-y-0 w-px bg-[#0071E3]"></div>
+                </div>
+              </button>
+              <button onclick="pickTask(2)" id="trow-2" class="w-full text-left px-5 py-4 flex items-center gap-4 hover:bg-[#FAFAFC] transition">
+                <div class="w-44 shrink-0">
+                  <div class="flex items-center gap-1.5"><span class="font-semibold truncate">版本说明与验收</span><span class="px-1.5 py-0.5 rounded-md bg-[#F5F5F7] text-[#6E6E73] text-[11px]">等前置</span></div>
+                  <p class="text-[12px] text-[#86868B] mt-0.5">P1 · AGY</p>
+                </div>
+                <div class="flex-1 relative h-7 flex items-center">
+                  <div class="w-[46%] ml-[46%] h-6 rounded-md border border-dashed border-[#CBD5E1]"></div>
+                  <div class="absolute left-[54%] inset-y-0 w-px bg-[#0071E3]"></div>
+                </div>
+              </button>
+            </div>
+            <div class="px-5 py-3 border-t border-black/[0.06] flex flex-wrap gap-4 text-[12px] text-[#86868B]">
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-2.5 rounded-sm border border-dashed border-[#93C5FD]"></span>日历计划</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-2.5 rounded-sm bg-[#0071E3]"></span>AI 执行</span>
+              <span class="inline-flex items-center gap-1.5"><span class="w-3 h-2.5 rounded-sm gantt-wait"></span>等我处理</span>
+            </div>
+          </div>
+          <!-- 待决策 -->
+          <div class="lg:col-span-5 p-6 flex flex-col justify-between gap-5 bg-[#FAFAFC]">
+            <div id="task-card" class="space-y-3 text-[13px]"></div>
+            <p class="text-[12px] text-[#86868B] pt-4 border-t border-black/[0.06]">在 CalCode 里回复，Agent 就接着跑；也能一键打开原客户端接管。</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 4. 三端对比 ============ -->
+  <section id="compare" class="py-24">
+    <div class="max-w-[980px] mx-auto px-5">
+      <div class="flex items-end justify-between mb-14">
+        <h2 class="text-[34px] sm:text-[48px] font-semibold tighter leading-tight">哪一端适合你？</h2>
+        <a href="#ecosystem" class="hidden sm:inline text-[17px] text-[#0066CC] hover:underline">查看协同工具 ›</a>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-10 md:gap-6 text-center">
+        <!-- macOS -->
+        <div class="flex flex-col items-center">
+          <svg class="w-40 h-28" viewBox="0 0 160 112" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="mac-lid" x1="26" y1="12" x2="134" y2="88" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#3A3A3D"/><stop offset="1" stop-color="#1A1A1D"/>
+              </linearGradient>
+              <linearGradient id="mac-deck" x1="12" y1="88" x2="148" y2="97" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#E5E5EA"/><stop offset="0.5" stop-color="#D1D1D6"/><stop offset="1" stop-color="#A1A1A6"/>
+              </linearGradient>
+              <linearGradient id="mac-screen" x1="30" y1="16" x2="130" y2="84" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#F7FAFF"/><stop offset="1" stop-color="#EBF2FC"/>
+              </linearGradient>
+              <linearGradient id="glass-sheen" x1="30" y1="14" x2="110" y2="74" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.34"/><stop offset="0.45" stop-color="#FFFFFF" stop-opacity="0.04"/><stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+              </linearGradient>
+            </defs>
+            <ellipse cx="80" cy="102" rx="64" ry="4.5" fill="#000" fill-opacity="0.08"/>
+            <rect x="26" y="12" width="108" height="76" rx="7" fill="url(#mac-lid)"/>
+            <rect x="26.5" y="12.5" width="107" height="75" rx="6.5" stroke="#5A5A60" stroke-opacity="0.45"/>
+            <rect x="29.5" y="15.5" width="101" height="69" rx="4" fill="#0E0E10"/>
+            <rect x="31.5" y="17.5" width="97" height="65" rx="2.5" fill="url(#mac-screen)"/>
+            <path d="M72 17.5h16v2.2a1.8 1.8 0 0 1-1.8 1.8H73.8a1.8 1.8 0 0 1-1.8-1.8V17.5Z" fill="#0E0E10"/>
+            <rect x="31.5" y="17.5" width="21" height="65" fill="#EDF2F8"/>
+            <rect x="36" y="26" width="12" height="2.6" rx="1.3" fill="#B6C4D8"/>
+            <rect x="36" y="33" width="10" height="2.6" rx="1.3" fill="#0071E3" fill-opacity="0.75"/>
+            <rect x="36" y="40" width="13" height="2.6" rx="1.3" fill="#C7D2E2"/>
+            <rect x="36" y="47" width="9" height="2.6" rx="1.3" fill="#C7D2E2"/>
+            <rect x="56" y="25" width="44" height="53" rx="3" fill="#FFFFFF" fill-opacity="0.92"/>
+            <rect x="60" y="31" width="22" height="6" rx="2" fill="#0071E3"/>
+            <rect x="83.5" y="31" width="11" height="6" rx="2" fill="#FF9500" fill-opacity="0.88"/>
+            <rect x="65" y="42" width="28" height="6" rx="2" fill="#0071E3" fill-opacity="0.8"/>
+            <rect x="74" y="53" width="21" height="6" rx="2" fill="#DCE8FA" stroke="#7FB4F7" stroke-width="0.9" stroke-dasharray="2 1.5"/>
+            <rect x="60" y="64" width="18" height="5" rx="2" fill="#30A46C" fill-opacity="0.82"/>
+            <line x1="81" y1="27" x2="81" y2="75" stroke="#0071E3" stroke-width="0.9" stroke-opacity="0.55"/>
+            <rect x="103.5" y="25" width="21.5" height="53" rx="3" fill="#FFFFFF" fill-opacity="0.92"/>
+            <rect x="106.5" y="31" width="15.5" height="10" rx="2.5" fill="#EBF3FF"/>
+            <rect x="106.5" y="44" width="15.5" height="12" rx="2.5" fill="#FFF3E6"/>
+            <rect x="106.5" y="68" width="15.5" height="5.5" rx="2.75" fill="#0071E3"/>
+            <path d="M31.5 17.5h56L48 82.5H31.5V17.5Z" fill="url(#glass-sheen)"/>
+            <path d="M12 88.5h136a2 2 0 0 1 2 2v1.6c0 2.7-2.8 4.4-6.8 4.4H16.8c-4 0-6.8-1.7-6.8-4.4v-1.6a2 2 0 0 1 2-2Z" fill="url(#mac-deck)"/>
+            <rect x="12" y="88.5" width="136" height="1" fill="#F5F5F7" fill-opacity="0.85"/>
+            <path d="M67 88.5h26v1.4a2.2 2.2 0 0 1-2.2 2.2H69.2a2.2 2.2 0 0 1-2.2-2.2v-1.4Z" fill="#9E9EA4"/>
+            <path d="M16 96.5h128l-2 1.8H18l-2-1.8Z" fill="#8E8E93"/>
+          </svg>
+          <p class="mt-4 text-[12px] font-semibold text-[#BF4800]">完整体验</p>
+          <h3 class="mt-1 text-[28px] font-semibold tight">macOS</h3>
+          <p class="mt-1 text-[14px] text-[#6E6E73]">macOS 14+ · Apple 芯片</p>
+          <a href="https://github.com/Qingquanlv/calcode/releases" target="_blank" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full bg-[#0071E3] text-white text-[14px] hover:bg-[#0077ED]">下载 DMG</a>
+        </div>
+        <!-- Windows -->
+        <div class="flex flex-col items-center">
+          <svg class="w-40 h-28" viewBox="0 0 160 112" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="win-frame" x1="20" y1="8" x2="140" y2="82" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#38383C"/><stop offset="1" stop-color="#19191C"/>
+              </linearGradient>
+              <linearGradient id="win-stand" x1="68" y1="78" x2="92" y2="98" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#B0B0B6"/><stop offset="0.5" stop-color="#DCDCE1"/><stop offset="1" stop-color="#9A9AA0"/>
+              </linearGradient>
+              <linearGradient id="win-screen" x1="25" y1="12" x2="135" y2="74" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#F6F9FE"/><stop offset="1" stop-color="#E9F0FA"/>
+              </linearGradient>
+            </defs>
+            <ellipse cx="80" cy="102" rx="48" ry="4.2" fill="#000" fill-opacity="0.08"/>
+            <path d="M71 78h18l3.5 18H67.5L71 78Z" fill="url(#win-stand)"/>
+            <rect x="52" y="95.5" width="56" height="3.2" rx="1.6" fill="#D2D2D7"/>
+            <rect x="54" y="98.2" width="52" height="1.2" rx="0.6" fill="#98989E"/>
+            <rect x="20" y="8" width="120" height="72" rx="6" fill="url(#win-frame)"/>
+            <rect x="20.5" y="8.5" width="119" height="71" rx="5.5" stroke="#636369" stroke-opacity="0.45"/>
+            <rect x="23.5" y="11.5" width="113" height="65" rx="3.2" fill="#0F1013"/>
+            <rect x="25.5" y="13.5" width="109" height="61" rx="2" fill="url(#win-screen)"/>
+            <rect x="25.5" y="13.5" width="22" height="55" fill="#ECF1F8"/>
+            <rect x="30" y="21" width="13" height="2.6" rx="1.3" fill="#0071E3" fill-opacity="0.8"/>
+            <rect x="30" y="28" width="11" height="2.6" rx="1.3" fill="#C4CFE0"/>
+            <rect x="30" y="35" width="13" height="2.6" rx="1.3" fill="#C4CFE0"/>
+            <rect x="30" y="42" width="9" height="2.6" rx="1.3" fill="#C4CFE0"/>
+            <rect x="51" y="18" width="54" height="46" rx="3" fill="#FFFFFF" fill-opacity="0.94"/>
+            <rect x="56" y="24" width="28" height="6" rx="2" fill="#0071E3"/>
+            <rect x="86" y="24" width="14" height="6" rx="2" fill="#30A46C" fill-opacity="0.85"/>
+            <rect x="62" y="34" width="32" height="6" rx="2" fill="#0071E3" fill-opacity="0.78"/>
+            <rect x="56" y="44" width="20" height="6" rx="2" fill="#AF52DE" fill-opacity="0.75"/>
+            <rect x="78" y="44" width="21" height="6" rx="2" fill="#DCE8FA" stroke="#7FB4F7" stroke-width="0.9" stroke-dasharray="2 1.5"/>
+            <rect x="108.5" y="18" width="22" height="46" rx="3" fill="#FFFFFF" fill-opacity="0.94"/>
+            <rect x="111.5" y="23" width="16" height="9" rx="2" fill="#EBF3FF"/>
+            <rect x="111.5" y="35" width="16" height="12" rx="2" fill="#F5F5F7"/>
+            <rect x="111.5" y="55" width="16" height="5" rx="2.5" fill="#0071E3"/>
+            <rect x="25.5" y="68.5" width="109" height="6" fill="#FFFFFF" fill-opacity="0.92"/>
+            <rect x="72" y="70.5" width="3" height="2.4" rx="0.6" fill="#0071E3"/>
+            <rect x="77" y="70.5" width="3" height="2.4" rx="0.6" fill="#6E6E73"/>
+            <rect x="82" y="70.5" width="3" height="2.4" rx="0.6" fill="#30A46C"/>
+            <rect x="87" y="70.5" width="3" height="2.4" rx="0.6" fill="#8E8E93"/>
+            <path d="M25.5 13.5h56L42 74.5H25.5V13.5Z" fill="url(#glass-sheen)"/>
+          </svg>
+          <p class="mt-4 text-[12px] font-semibold text-[#6E6E73]">本地主机</p>
+          <h3 class="mt-1 text-[28px] font-semibold tight">Windows</h3>
+          <p class="mt-1 text-[14px] text-[#6E6E73]">源码运行 · Node.js 24+</p>
+          <a href="#quick-cmd" class="mt-5 px-5 py-2 rounded-full border border-[#0071E3] text-[#0071E3] text-[14px] hover:bg-[#0071E3]/5">查看启动方式</a>
+        </div>
+        <!-- Android -->
+        <div class="flex flex-col items-center">
+          <svg class="w-40 h-28" viewBox="0 0 160 112" fill="none" aria-hidden="true">
+            <defs>
+              <linearGradient id="and-body" x1="56" y1="6" x2="104" y2="100" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#3F3F44"/><stop offset="0.5" stop-color="#242427"/><stop offset="1" stop-color="#141416"/>
+              </linearGradient>
+              <linearGradient id="and-screen" x1="60" y1="10" x2="100" y2="96" gradientUnits="userSpaceOnUse">
+                <stop offset="0" stop-color="#FAFCFF"/><stop offset="1" stop-color="#EEF4FB"/>
+              </linearGradient>
+            </defs>
+            <ellipse cx="80" cy="102.5" rx="26" ry="3.8" fill="#000" fill-opacity="0.09"/>
+            <rect x="104" y="27" width="1.8" height="11" rx="0.9" fill="#525258"/>
+            <rect x="104" y="42" width="1.8" height="7" rx="0.9" fill="#525258"/>
+            <rect x="56" y="6" width="48" height="94" rx="11" fill="url(#and-body)"/>
+            <rect x="56.5" y="6.5" width="47" height="93" rx="10.5" stroke="#6E6E74" stroke-opacity="0.5"/>
+            <rect x="58.8" y="8.8" width="42.4" height="88.4" rx="8.4" fill="#0B0B0D"/>
+            <rect x="60.4" y="10.4" width="39.2" height="85.2" rx="7" fill="url(#and-screen)"/>
+            <circle cx="80" cy="14" r="1.45" fill="#1D1D1F"/>
+            <rect x="64" y="19.5" width="13" height="3" rx="1.5" fill="#1D1D1F"/>
+            <circle cx="94" cy="21" r="2" fill="#30A46C"/>
+            <rect x="64" y="26.5" width="32" height="17" rx="4.5" fill="#EBF3FF"/>
+            <rect x="67.5" y="30.5" width="12" height="2.4" rx="1.2" fill="#0071E3"/>
+            <rect x="67.5" y="35.5" width="23" height="3.2" rx="1.6" fill="#1D1D1F" fill-opacity="0.78"/>
+            <rect x="64" y="46.5" width="32" height="21" rx="4.5" fill="#FFF3E6"/>
+            <rect x="67.5" y="50.5" width="15" height="2.6" rx="1.3" fill="#C2410C"/>
+            <rect x="67.5" y="55.5" width="24" height="2.4" rx="1.2" fill="#86868B" fill-opacity="0.65"/>
+            <rect x="67.5" y="60.5" width="14" height="4" rx="2" fill="#0071E3"/>
+            <rect x="64" y="70.5" width="32" height="15" rx="4.5" fill="#FFFFFF" stroke="#000" stroke-opacity="0.06"/>
+            <rect x="67.5" y="74.5" width="18" height="2.6" rx="1.3" fill="#1D1D1F" fill-opacity="0.75"/>
+            <rect x="67.5" y="79.5" width="12" height="2.2" rx="1.1" fill="#86868B" fill-opacity="0.6"/>
+            <rect x="73" y="91.5" width="14" height="2" rx="1" fill="#1D1D1F" fill-opacity="0.28"/>
+            <path d="M60.4 10.4h26L65 95.6h-4.6V10.4Z" fill="url(#glass-sheen)"/>
+          </svg>
+          <p class="mt-4 text-[12px] font-semibold text-[#6E6E73]">随身轻客户端</p>
+          <h3 class="mt-1 text-[28px] font-semibold tight">Android</h3>
+          <p class="mt-1 text-[14px] text-[#6E6E73]">连接你的 Mac 或 Windows</p>
+          <a href="https://github.com/Qingquanlv/calcode/blob/main/android/REMOTE_ACCESS.md" target="_blank" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full border border-[#0071E3] text-[#0071E3] text-[14px] hover:bg-[#0071E3]/5">配对指南</a>
+        </div>
+      </div>
+
+      <!-- 对比行 -->
+      <div class="mt-14 border-t border-black/10">
+        <div class="grid grid-cols-3 gap-6 py-6 border-b border-black/10 text-center text-[14px]">
+          <div class="col-span-3 text-[12px] text-[#86868B] -mb-2">拆分计划与日历排期</div>
+          <p>主会话拆解 · 本地日历</p><p>主会话拆解 · 本地日历</p><p>随时查看与调整</p>
+        </div>
+        <div class="grid grid-cols-3 gap-6 py-6 border-b border-black/10 text-center text-[14px]">
+          <div class="col-span-3 text-[12px] text-[#86868B] -mb-2">编码 Agent 运行</div>
+          <p>在本机并行推进</p><p>在本机并行推进</p><p class="text-[#6E6E73]">由电脑执行，手机遥控</p>
+        </div>
+        <div class="grid grid-cols-3 gap-6 py-6 border-b border-black/10 text-center text-[14px] items-center">
+          <div class="col-span-3 text-[12px] text-[#86868B] -mb-2">Apple 日历同步</div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+          <div class="flex justify-center"><span class="w-3.5 h-0.5 rounded-full bg-[#C7C7CC] inline-block" aria-label="不支持"></span></div>
+          <div class="flex justify-center"><span class="w-3.5 h-0.5 rounded-full bg-[#C7C7CC] inline-block" aria-label="不支持"></span></div>
+        </div>
+        <div class="grid grid-cols-3 gap-6 py-6 border-b border-black/10 text-center text-[14px] items-center">
+          <div class="col-span-3 text-[12px] text-[#86868B] -mb-2">语音输入</div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+          <div class="flex justify-center"><span class="w-3.5 h-0.5 rounded-full bg-[#C7C7CC] inline-block" aria-label="不支持"></span></div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+        </div>
+        <div class="grid grid-cols-3 gap-6 py-6 border-b border-black/10 text-center text-[14px] items-center">
+          <div class="col-span-3 text-[12px] text-[#86868B] -mb-2">待决策 · 回复与验收</div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+        </div>
+        <div class="grid grid-cols-3 gap-6 py-6 text-center text-[14px] items-center">
+          <div class="col-span-3 text-[12px] text-[#86868B] -mb-2">GitHub / GitLab 工单接入</div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+          <p class="text-[#6E6E73]">查看与处理</p>
+        </div>
+      </div>
+
+      <div id="quick-cmd" class="mt-10 rounded-[18px] bg-white px-6 py-5 flex flex-wrap items-center justify-between gap-4 text-[13px]">
+        <p class="text-[#6E6E73]">Windows 或开发者，从源码启动：</p>
+        <div class="inline-flex items-center gap-3 font-mono text-[12px] max-w-full overflow-x-auto">
+          <code id="clone-cmd" class="whitespace-nowrap text-[#1D1D1F]">git clone https://github.com/Qingquanlv/calcode.git &amp;&amp; npm ci &amp;&amp; npm run dev</code>
+          <button onclick="copyCmd(this)" class="shrink-0 text-[#0066CC] font-sans text-[13px] hover:underline">复制</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 5. 放心交给它的理由 ============ -->
+  <section class="pb-24">
+    <div class="max-w-[1260px] mx-auto px-5 sm:px-10 mb-8">
+      <h2 class="text-[34px] sm:text-[48px] font-semibold tighter leading-tight">放心交给它的理由。</h2>
+    </div>
+    <div class="no-scrollbar flex gap-5 overflow-x-auto snap-x pb-6" style="padding-left:max(20px, calc((100vw - 1260px) / 2 + 40px));padding-right:max(20px, calc((100vw - 1260px) / 2 + 40px));scroll-padding-left:max(20px, calc((100vw - 1260px) / 2 + 40px));">
+      <div class="snap-start shrink-0 w-[280px] sm:w-[312px] rounded-[24px] bg-white card-shadow p-7 space-y-3.5">
+        <div class="w-11 h-11 rounded-[14px] bg-[#EBF3FF] text-[#0071E3] flex items-center justify-center">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="12" rx="2.2"/><path d="M2 19h20"/><path d="M10.2 10.5V9.3a1.8 1.8 0 1 1 3.6 0v1.2"/><rect x="9.2" y="10.5" width="5.6" height="3.6" rx="1"/>
+          </svg>
+        </div>
+        <h3 class="text-[19px] font-semibold tight">数据留在你的电脑上</h3>
+        <p class="text-[14px] text-[#6E6E73] leading-relaxed">计划、记忆和会话记录都存在本机。没有云账号，也没有遥测。</p>
+      </div>
+      <div class="snap-start shrink-0 w-[280px] sm:w-[312px] rounded-[24px] bg-white card-shadow p-7 space-y-3.5">
+        <div class="w-11 h-11 rounded-[14px] bg-[#FFF4E5] text-[#E67E00] flex items-center justify-center">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2.5 12s3.5-6 9.5-6 9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Z"/><circle cx="12" cy="12" r="2.75"/>
+          </svg>
+        </div>
+        <h3 class="text-[19px] font-semibold tight">只读原客户端</h3>
+        <p class="text-[14px] text-[#6E6E73] leading-relaxed">只看你勾选的会话，标记完成也不会改动原来的历史记录。</p>
+      </div>
+      <div class="snap-start shrink-0 w-[280px] sm:w-[312px] rounded-[24px] bg-white card-shadow p-7 space-y-3.5">
+        <div class="w-11 h-11 rounded-[14px] bg-[#F3EDFF] text-[#8E44EC] flex items-center justify-center">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="6.5" cy="6" r="2.2"/><circle cx="6.5" cy="18" r="2.2"/><circle cx="17.5" cy="9" r="2.2"/><path d="M6.5 8.2v7.6M17.5 11.2c0 3.4-2.4 5-6.2 5H8.7"/>
+          </svg>
+        </div>
+        <h3 class="text-[19px] font-semibold tight">并行也不打架</h3>
+        <p class="text-[14px] text-[#6E6E73] leading-relaxed">每个任务在自己的工作目录里改代码，交接方案放进共享文件夹。</p>
+      </div>
+      <div class="snap-start shrink-0 w-[280px] sm:w-[312px] rounded-[24px] bg-white card-shadow p-7 space-y-3.5">
+        <div class="w-11 h-11 rounded-[14px] bg-[#E8F8EE] text-[#248A57] flex items-center justify-center">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3l7.5 3v5.4c0 4.7-3.2 8.2-7.5 9.6-4.3-1.4-7.5-4.9-7.5-9.6V6L12 3Z"/><path d="M9 12.2l2.1 2.1 4-4.3"/>
+          </svg>
+        </div>
+        <h3 class="text-[19px] font-semibold tight">关键一步留给你</h3>
+        <p class="text-[14px] text-[#6E6E73] leading-relaxed">跑完开好 PR 就停下，不会偷偷合并；最终验收永远由你确认。</p>
+      </div>
+      <div class="snap-start shrink-0 w-[280px] sm:w-[312px] rounded-[24px] bg-white card-shadow p-7 space-y-3.5">
+        <div class="w-11 h-11 rounded-[14px] bg-[#FFEDEE] text-[#E02D24] flex items-center justify-center">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4.5 16.5a8.5 8.5 0 1 1 15 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13.5" r="1.4"/><path d="M6.5 18.5h11"/>
+          </svg>
+        </div>
+        <h3 class="text-[19px] font-semibold tight">花多少，心里有数</h3>
+        <p class="text-[14px] text-[#6E6E73] leading-relaxed">按日和按标签设预算，快超了先暂停，等你点头再继续。</p>
+      </div>
+      <div class="snap-start shrink-0 w-[280px] sm:w-[312px] rounded-[24px] bg-white card-shadow p-7 space-y-3.5">
+        <div class="w-11 h-11 rounded-[14px] bg-[#F2F2F7] text-[#1D1D1F] flex items-center justify-center">
+          <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M8.5 8.5L4.5 12l4 3.5M15.5 8.5l4 3.5-4 3.5M13.5 6.5l-3 11"/>
+          </svg>
+        </div>
+        <h3 class="text-[19px] font-semibold tight">MIT 开源，免费使用</h3>
+        <p class="text-[14px] text-[#6E6E73] leading-relaxed">用你已登录的工具或自己的模型密钥，不加价、不转售。</p>
+      </div>
+      <div class="shrink-0 w-1"></div>
+    </div>
+  </section>
+
+  <!-- ============ 6. 协同工具 ============ -->
+  <section id="ecosystem" class="py-24 bg-white">
+    <div class="max-w-[1100px] mx-auto px-5">
+      <h2 class="text-[34px] sm:text-[48px] font-semibold tighter leading-tight mb-12">和你已有的工具一起用。</h2>
+      <div class="rounded-[28px] bg-[#F5F5F7] p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
+        <div class="lg:col-span-5 divide-y divide-black/10" id="acc"></div>
+        <div class="lg:col-span-7">
+          <div id="acc-visual" class="rounded-[20px] overflow-hidden bg-white ring-1 ring-black/5 shadow-lg min-h-[300px] flex items-center justify-center"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ 7. 夜色终章 ============ -->
+  <section class="relative overflow-hidden text-white text-center" data-bg="night" style="background-color:#0F2140; background-image:url('../assets/stage-night.jpg'); background-size:cover; background-position:center bottom;">
+    <div class="absolute inset-0 bg-gradient-to-b from-white via-transparent via-22% to-[#0A1428]/40 pointer-events-none"></div>
+    <div class="relative z-10 max-w-[820px] mx-auto px-5 pt-40 pb-36">
+      <h2 class="text-[36px] sm:text-[60px] font-semibold tighter leading-[1.08]">计划排好了。<br />推进，交给 Agent。</h2>
+      <p class="mt-5 text-[17px] sm:text-[21px] text-white/80">需要你拍板时集中处理，其余时间留给真正重要的事。</p>
+      <div class="mt-9 flex flex-wrap items-center justify-center gap-4">
+        <a href="#compare" class="px-6 py-3 rounded-full bg-white text-[#1D1D1F] text-[17px] hover:bg-white/90">下载 macOS 版</a>
+        <a href="#compare" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20">Windows 与 Android ›</a>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ Footer ============ -->
+  <footer class="bg-[#F5F5F7] text-[12px] text-[#6E6E73]">
+    <div class="max-w-[980px] mx-auto px-5 py-10">
+      <p class="pb-4 border-b border-black/10 leading-relaxed">
+        CalCode 只读访问你选择的本地会话记录；调用模型可能产生费用，请以服务商账单为准。Android 端需要先在电脑上开启远程访问，并通过你自己的加密地址连接。
+      </p>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-8 py-8">
+        <div class="space-y-2">
+          <p class="font-semibold text-[#1D1D1F]">了解 CalCode</p>
+          <p><a href="#meet" class="hover:text-[#1D1D1F] hover:underline">拆分计划</a></p>
+          <p><a href="#orchestrate" class="hover:text-[#1D1D1F] hover:underline">Agent 编排</a></p>
+          <p><a href="#meet" class="hover:text-[#1D1D1F] hover:underline">待决策</a></p>
+          <p><a href="#meet" class="hover:text-[#1D1D1F] hover:underline">效能复盘</a></p>
+        </div>
+        <div class="space-y-2">
+          <p class="font-semibold text-[#1D1D1F]">平台</p>
+          <p><a href="#compare" class="hover:text-[#1D1D1F] hover:underline">macOS</a></p>
+          <p><a href="#compare" class="hover:text-[#1D1D1F] hover:underline">Windows</a></p>
+          <p><a href="#compare" class="hover:text-[#1D1D1F] hover:underline">Android</a></p>
+        </div>
+        <div class="space-y-2">
+          <p class="font-semibold text-[#1D1D1F]">文档</p>
+          <p><a href="https://github.com/Qingquanlv/calcode/blob/main/README.zh-CN.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">使用说明</a></p>
+          <p><a href="https://github.com/Qingquanlv/calcode/blob/main/docs/architecture.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">架构文档</a></p>
+          <p><a href="https://github.com/Qingquanlv/calcode/blob/main/android/REMOTE_ACCESS.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">远程配对指南</a></p>
+          <p><a href="https://github.com/Qingquanlv/calcode/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">更新日志</a></p>
+        </div>
+        <div class="space-y-2">
+          <p class="font-semibold text-[#1D1D1F]">开源社区</p>
+          <p><a href="https://github.com/Qingquanlv/calcode" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">GitHub</a></p>
+          <p><a href="https://github.com/Qingquanlv/calcode/releases" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">版本发布</a></p>
+          <p><a href="https://github.com/Qingquanlv/calcode/blob/main/CONTRIBUTING.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">参与贡献</a></p>
+          <p><a href="https://github.com/Qingquanlv/calcode/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">安全反馈</a></p>
+        </div>
+      </div>
+      <div class="pt-4 border-t border-black/10 flex flex-wrap justify-between gap-3">
+        <span>Copyright © 2026 CalCode contributors · MIT License</span>
+        <span><a href="../" class="hover:text-[#1D1D1F] hover:underline">English</a> · <span class="text-[#1D1D1F] font-medium">简体中文</span></span>
+      </div>
+    </div>
+  </footer>
+
+  <!-- ============ 详情弹层 ============ -->
+  <div id="modal" class="fixed inset-0 z-[60] hidden">
+    <div class="absolute inset-0 bg-black/40 backdrop-blur-sm" onclick="closeModal()"></div>
+    <div class="relative h-full overflow-y-auto flex items-start justify-center p-4 sm:p-10">
+      <div id="modal-panel" class="modal-enter relative w-full max-w-[860px] rounded-[28px] bg-white p-8 sm:p-14 mt-6">
+        <button onclick="closeModal()" aria-label="关闭" class="absolute right-5 top-5 w-9 h-9 rounded-full bg-[#1D1D1F] text-white flex items-center justify-center hover:bg-black transition"><svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+        <div id="modal-body"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    var IMG = {
+      sky: '../assets/hero-sky.jpg',
+      dusk: '../assets/stage-dusk.jpg',
+      night: '../assets/stage-night.jpg',
+      workspace: '../assets/workspace-zh-CN.jpg',
+      calendar: '../assets/calendar-zh-CN.jpg',
+      review: '../assets/review-zh-CN.jpg',
+      link: '../assets/link-zh-CN.jpg'
+    };
+
+    function hydrate(root) {
+      (root || document).querySelectorAll('[data-img]').forEach(function (el) {
+        var k = el.getAttribute('data-img');
+        if (IMG[k]) el.src = IMG[k];
+      });
+      (root || document).querySelectorAll('[data-bg]').forEach(function (el) {
+        var k = el.getAttribute('data-bg');
+        if (IMG[k]) el.style.backgroundImage = 'url(' + IMG[k] + ')';
+      });
+    }
+
+    var CAPTIONS = {
+      workspace: '左边排计划，中间看实况，右边和主会话一起拆解与拍板。',
+      calendar: '把专注块、Agent 自动开工和集中验收，排进同一张日历。',
+      review: '看清等待和返工花了多久，把改进建议带回明天的计划。'
+    };
+    function switchShot(key) {
+      var img = document.getElementById('hero-shot');
+      img.src = IMG[key];
+      document.getElementById('shot-caption').textContent = CAPTIONS[key];
+      ['workspace', 'calendar', 'review'].forEach(function (k) {
+        var b = document.getElementById('seg-' + k);
+        b.className = (k === key ? 'seg-active ' : '') + 'px-4 py-1.5 rounded-full transition';
+      });
+    }
+
+    function scrollGallery(dir) {
+      var g = document.getElementById('gallery');
+      g.scrollBy({ left: dir * 392, behavior: 'smooth' });
+    }
+
+    var MODALS = [
+      {
+        eyebrow: '拆分计划',
+        title: '说出目标，主会话帮你拆成能并行的步骤。',
+        paras: [
+          '在主会话或某个标签的专属会话里，直接说出这周想完成什么。输入 /拆解，CalCode 会给出一份草案：哪些步骤能同时开工，哪些要等前一步，每一步怎样算完成。',
+          '草案先给你看，确认后才写进日历。输入 /规划，它会先查你的空档，再把步骤和集中验收时间一起排好，不会塞爆你的一天。'
+        ],
+        img: null
+      },
+      {
+        eyebrow: '日历时间盒',
+        title: '专注、开工与验收，排进同一张日历。',
+        paras: [
+          '你的专注块、Agent 的自动开工时间和集中验收窗口放在一起，冲突一眼就能看到。',
+          '本地直接就能排，不需要系统日历权限。在 Mac 上，你可以随时从 Apple 日历拉取，或把改动同步回去。'
+        ],
+        img: 'calendar'
+      },
+      {
+        eyebrow: '多 Agent 编排',
+        title: '几个 Agent 并行推进，做完自动接力。',
+        paras: [
+          '把不同步骤交给 Codex、Claude Code、OpenCode、AGY 或 DeepSeek Harness。到点自动启动，前一步完成后，下游任务会在有空位时提前接棒。',
+          '每个任务都在自己的工作目录里改代码，互不打扰；需要交接的方案放进标签共享文件夹。同时运行的数量和每日花费都可以设上限。'
+        ],
+        img: 'workspace'
+      },
+      {
+        eyebrow: '待决策',
+        title: '只有需要你时，才会打扰你。',
+        paras: [
+          'Agent 反问、出错或交出结果时，会按轻重缓急排进待决策。你可以直接回复让它继续，也可以一键打开原客户端自己接管。',
+          '如果你正处在自己的专注时间，CalCode 会先不打扰，等到集中验收时再一起处理。'
+        ],
+        img: null
+      },
+      {
+        eyebrow: '效能复盘',
+        title: '看清时间花在哪，明天跑得更顺。',
+        paras: [
+          '交付数、并行度、等你回复花了多久、哪些任务在反复返工，都在本机算好，打开复盘不会调用模型。',
+          '需要更深的诊断时，可以生成昨日、今日或近 7 天的 AI 复盘，拿到两三条可以验证的改进建议，再一键带回主会话调整明天的日历。'
+        ],
+        img: 'review'
+      },
+      {
+        eyebrow: '随身 Android',
+        title: '离开电脑，计划也跟着你。',
+        paras: [
+          '电脑留在家里或办公室继续推进。在路上打开 Android 端，看看今天进展到哪、回复卡住的 Agent，或者用语音让主会话帮你改明天的排期。',
+          '连接走你自己配置的加密地址，比如 Tailscale、Cloudflare Tunnel 或自己的域名，不经过任何 CalCode 服务器。手机丢了，在电脑上一键吊销即可。'
+        ],
+        img: null
+      }
+    ];
+
+    function openModal(i) {
+      var m = MODALS[i];
+      var html = '<p class="text-[17px] font-semibold text-[#6E6E73]">' + m.eyebrow + '</p>' +
+        '<h3 class="mt-2 text-[32px] sm:text-[44px] font-semibold tighter leading-tight">' + m.title + '</h3>' +
+        '<div class="mt-8 space-y-5">' + m.paras.map(function (p) {
+          return '<p class="text-[17px] sm:text-[19px] text-[#6E6E73] leading-relaxed">' + p + '</p>';
+        }).join('') + '</div>';
+      if (m.img) {
+        html += '<div class="mt-10 rounded-[18px] overflow-hidden ring-1 ring-black/5 shadow-lg"><img data-img="' + m.img + '" class="w-full h-auto block" alt="" /></div>';
+      }
+      var body = document.getElementById('modal-body');
+      body.innerHTML = html;
+      hydrate(body);
+      document.getElementById('modal').classList.remove('hidden');
+      var panel = document.getElementById('modal-panel');
+      panel.classList.remove('modal-enter'); void panel.offsetWidth; panel.classList.add('modal-enter');
+      document.body.style.overflow = 'hidden';
+    }
+    function closeModal() {
+      document.getElementById('modal').classList.add('hidden');
+      document.body.style.overflow = '';
+    }
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeModal(); });
+
+    var TASKS = [
+      {
+        pill: '反问中 · 已等你 6 分钟', cls: 'bg-[#FFF2E5] text-[#C2410C]', meta: 'Claude · 独立目录',
+        title: '移动端增加分页',
+        body: 'Claude 问你：列表默认每页返回 <b>20 条</b>还是 <b>50 条</b>？确认后我补完测试并提交。',
+        actions: [['每页 20 条，继续', true], ['每页 50 条', false]]
+      },
+      {
+        pill: '推进中 · 已执行 18 分钟', cls: 'bg-[#EBF3FF] text-[#0066CC]', meta: 'Codex · 界面优化',
+        title: '优化页面布局',
+        body: 'Codex 正在调整双栏卡片排版，并检查窄窗口和中英文显示。完成后会自动进入待验收，你可以继续忙自己的事。',
+        actions: [['打开原会话看看', false]]
+      },
+      {
+        pill: '等前置 · 完成后自动接力', cls: 'bg-[#F5F5F7] text-[#6E6E73]', meta: 'AGY · 版本发布',
+        title: '版本说明与验收',
+        body: '它排在前两项之后。前两项完成、并且有空位时，会自动提前开工。',
+        actions: [['不等了，现在启动', true]]
+      }
+    ];
+    function pickTask(i) {
+      for (var j = 0; j < 3; j++) {
+        var r = document.getElementById('trow-' + j);
+        r.className = 'w-full text-left px-5 py-4 flex items-center gap-4 transition ' + (j === i ? 'bg-[#F2F7FF]' : 'hover:bg-[#FAFAFC]');
+      }
+      var t = TASKS[i];
+      document.getElementById('task-card').innerHTML =
+        '<div class="flex items-center justify-between gap-2"><span class="px-2.5 py-1 rounded-full text-[12px] font-medium ' + t.cls + '">' + t.pill + '</span><span class="text-[12px] text-[#86868B]">' + t.meta + '</span></div>' +
+        '<h3 class="text-[21px] font-semibold tight">' + t.title + '</h3>' +
+        '<p class="text-[15px] text-[#1D1D1F] leading-relaxed">' + t.body + '</p>' +
+        '<div class="flex flex-wrap gap-2 pt-2">' + t.actions.map(function (a) {
+          return '<button onclick="done(this)" class="px-4 py-2 rounded-full text-[13px] ' + (a[1] ? 'bg-[#0071E3] text-white hover:bg-[#0077ED]' : 'bg-white ring-1 ring-black/10 hover:ring-[#0071E3]') + '">' + a[0] + '</button>';
+        }).join('') + '</div>';
+    }
+    function done(btn) {
+      btn.textContent = '✓ 已发送，Agent 继续推进';
+      btn.className = 'px-4 py-2 rounded-full text-[13px] bg-[#30A46C] text-white';
+    }
+
+    var ACC = [
+      {
+        title: '编码 Agent',
+        text: '首次打开时自动找到本机已安装的 Codex、Claude Code、OpenCode、AGY 与 DeepSeek Harness，你勾选哪个，就只读哪个。',
+        visual: '<img data-img="link" alt="关联本地智能体" class="w-full h-auto block" />'
+      },
+      {
+        title: 'GitHub 与 GitLab',
+        text: '按标签和作者白名单，把 Issue、评审意见或 CI 失败收进日历。跑完开好 PR 就停下，回评先审再发。',
+        visual: '<div class="w-full p-8 space-y-3 text-[13px]">' +
+          '<div class="rounded-[16px] bg-[#F5F5F7] p-4 flex justify-between gap-3"><span class="font-semibold">Issue #128 · 导出格式修复</span><span class="text-[#30A46C] shrink-0">已进排期</span></div>' +
+          '<div class="rounded-[16px] bg-[#F5F5F7] p-4 flex justify-between gap-3"><span class="font-semibold">PR #42 · 评审意见 2 条</span><span class="text-[#0066CC] shrink-0">交给原任务续跑</span></div>' +
+          '<div class="rounded-[16px] bg-[#F5F5F7] p-4 flex justify-between gap-3"><span class="font-semibold">main 分支 CI 失败</span><span class="text-[#FF3B30] shrink-0">P0 立即处理</span></div>' +
+          '<p class="text-[12px] text-[#86868B] pt-1">只处理白名单作者 · 不自动合并 · 回评可先存草稿</p></div>'
+      },
+      {
+        title: 'Apple 日历',
+        text: '本地排期不需要授权。在 Mac 上可以随时从 Apple 日历拉取，或把改动同步回去，节假日和生日日历会自动排除。',
+        visual: '<img data-img="calendar" alt="CalCode 日历" class="w-full h-auto block" />'
+      },
+      {
+        title: 'Git 工作目录',
+        text: '需要隔离时，每个任务自动分出独立工作目录和分支。关闭目标时，干净的目录可以一键清理，有改动的会帮你保留。',
+        visual: '<div class="w-full p-8 font-mono text-[12px] bg-[#1D1D1F] text-[#F5F5F7] space-y-1.5 min-h-[300px]">' +
+          '<p class="text-[#86868B]">~/.calcode/worktrees</p>' +
+          '<p>├── payments-backend <span class="text-[#30D158]">● 推进中</span></p>' +
+          '<p>├── payments-frontend <span class="text-[#30D158]">● 推进中</span></p>' +
+          '<p>└── release-notes <span class="text-[#86868B]">○ 等前置</span></p>' +
+          '<p class="pt-3 text-[#86868B]">~/.calcode/shared/支付重构</p>' +
+          '<p>└── 接口方案.md <span class="text-[#64D2FF]">共享给全部任务</span></p></div>'
+      }
+    ];
+    function renderAcc(active) {
+      document.getElementById('acc').innerHTML = ACC.map(function (a, i) {
+        var open = i === active;
+        return '<div class="py-5"><button onclick="renderAcc(' + i + ')" class="w-full flex items-center justify-between text-left">' +
+          '<span class="text-[19px] sm:text-[21px] font-semibold tight ' + (open ? 'text-[#1D1D1F]' : 'text-[#6E6E73]') + '">' + a.title + '</span>' +
+          '<svg class="w-4 h-4 text-[#86868B] transition-transform duration-200 ' + (open ? 'rotate-180 text-[#1D1D1F]' : '') + '" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6L8 10.5 12.5 6"/></svg></button>' +
+          (open ? '<p class="mt-3 text-[15px] text-[#6E6E73] leading-relaxed">' + a.text + '</p>' : '') + '</div>';
+      }).join('');
+      var v = document.getElementById('acc-visual');
+      v.innerHTML = ACC[active].visual;
+      hydrate(v);
+    }
+
+    function copyCmd(btn) {
+      var text = document.getElementById('clone-cmd').textContent || '';
+      if (navigator.clipboard) navigator.clipboard.writeText(text).catch(function () {});
+      btn.textContent = '已复制';
+      setTimeout(function () { btn.textContent = '复制'; }, 1500);
+    }
+
+    hydrate();
+    pickTask(0);
+    renderAcc(0);
+  </script>
+</body>
+</html>
