@@ -1638,6 +1638,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(activity).toContain('android:notification-settings')
     expect(bridge).toContain('continuousVoiceMode')
     expect(bridge).toContain('voiceEvent("commit", text)')
+    expect(bridge).toContain('voiceEvent("rms", level = normalized)')
     expect(bridge).toContain('syncMonitorHostConfig')
     expect(bridge).toContain('reportTriageSnapshot')
   })

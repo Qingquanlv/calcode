@@ -25,6 +25,7 @@ import {
   Loader2,
   Mic,
   Minimize2,
+  Plus,
   RotateCw,
   Square,
   X
@@ -47,6 +48,7 @@ import { formatDateTimeShort } from '../utils/gantt-math'
 import { STATUS_META, TOOL_META } from '../utils/ui-tokens'
 import { LlmEffortPickerPopover } from './LlmEffortPickerPopover'
 import { LlmModelPickerPopover } from './LlmModelPickerPopover'
+import { MobileVoiceDictationBar } from './MobileVoiceDictationBar'
 
 export const MAX_STAGED_IMAGES = 4
 const ALLOWED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp|gif)$/i
@@ -195,6 +197,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   const [slashDismissed, setSlashDismissed] = useState(false)
   const [slashCursor, setSlashCursor] = useState(0)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false)
   const [taskQuery, setTaskQuery] = useState('')
   const [isDraggingOver, setIsDraggingOver] = useState(false)
   const dragDepthRef = useRef(0)
@@ -206,9 +209,19 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   onErrorRef.current = onError
   const slashListRef = useRef<HTMLDivElement>(null)
   const pickerRef = useRef<HTMLDivElement | null>(null)
+  const plusMenuRef = useRef<HTMLDivElement | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
 
-  const { voiceState, toggleVoiceInput, stopVoiceDictation, notifyManualTextChange } = useVoiceDictation({
+  const {
+    voiceState,
+    audioLevels,
+    elapsedSec,
+    toggleVoiceInput,
+    cancelVoiceDictation,
+    confirmVoiceDictation,
+    stopVoiceDictation,
+    notifyManualTextChange
+  } = useVoiceDictation({
     getText: () => inputTextRef.current,
     setText: (next) => {
       inputTextRef.current = next
@@ -296,17 +309,21 @@ export const TaskChatComposer = memo(function TaskChatComposer({
     else onSendComposer()
   }, [onEnqueueComposer, onSendComposer, sending, stopVoiceDictation, voiceState])
 
-  // Close task picker on outside click
+  // Close task picker or mobile '+' menu on outside click
   useEffect(() => {
-    if (!pickerOpen) return
+    if (!pickerOpen && !plusMenuOpen) return
     const handleClick = (e: MouseEvent) => {
-      if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      if (pickerOpen && pickerRef.current && !pickerRef.current.contains(target)) {
         setPickerOpen(false)
+      }
+      if (plusMenuOpen && plusMenuRef.current && !plusMenuRef.current.contains(target)) {
+        setPlusMenuOpen(false)
       }
     }
     window.addEventListener('mousedown', handleClick)
     return () => window.removeEventListener('mousedown', handleClick)
-  }, [pickerOpen])
+  }, [pickerOpen, plusMenuOpen])
 
   useEffect(() => {
     if (!visible) {
@@ -503,8 +520,12 @@ export const TaskChatComposer = memo(function TaskChatComposer({
             textareaRef.current?.focus()
           }
         }}
-        className="@container relative mb-1.5 flex flex-wrap items-center justify-between gap-y-1"
+        className={`@container relative flex flex-wrap items-center justify-between gap-y-1 ${
+          mobileInputMode ? (totalAttached > 0 || pickerOpen ? 'mb-1.5' : '') : 'mb-1.5'
+        }`}
       >
+        {!mobileInputMode && (
+          <>
         <div className="flex items-center gap-1">
           <button
             type="button"
@@ -568,6 +589,8 @@ export const TaskChatComposer = memo(function TaskChatComposer({
             )}
           </button>
         </div>
+          </>
+        )}
 
         <div className="flex flex-wrap items-center gap-1.5 w-full max-h-20 overflow-y-auto overscroll-contain empty:hidden">
           {attachedRows.map((row) => {
@@ -761,7 +784,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
           </div>
         )}
       </div>
-  ), [pickerOpen, totalAttached, stagedImages.length, onPickImages, memoryStatus, onOpenMemoryModal,
+  ), [mobileInputMode, pickerOpen, totalAttached, stagedImages.length, onPickImages, memoryStatus, onOpenMemoryModal,
     attachedRows, attachedEvents, rowHint, onRemoveAttachedRow, onRemoveAttachedEvent,
     onClearChatAttachments, focusedAttachmentRowId, focusedRowEventIds, onFocusAttachedRow,
     onFocusAttachedEvent, taskQuery, maxAttachments, attachableRows, attachedRowIdSet,
@@ -779,21 +802,25 @@ export const TaskChatComposer = memo(function TaskChatComposer({
 
   return (
     <div data-guide-composer={visible ? '' : undefined} className="rounded-xl">
-      <div
-        data-composer-scope-banner={scopeMeta.cautionApprovalIsolated ? 'isolated' : 'normal'}
-        className={`mb-1.5 px-2.5 py-1 rounded-lg text-[11px] flex items-center justify-between gap-2 ${
-          scopeMeta.cautionApprovalIsolated
-            ? 'bg-amber-50 border border-amber-200 text-amber-900'
-            : 'bg-[#F2F4F8] text-[#59677D]'
-        }`}
-      >
-        <span className="truncate font-medium" title={scopeMeta.targetLabel}>
-          {scopeMeta.targetLabel}
-        </span>
-        <span className="shrink-0 text-[10.5px] opacity-80">{scopeMeta.contextSummary}</span>
-      </div>
+      {(!mobileInputMode || scopeMeta.cautionApprovalIsolated) && (
+        <div
+          data-composer-scope-banner={scopeMeta.cautionApprovalIsolated ? 'isolated' : 'normal'}
+          className={`mb-1.5 px-2.5 py-1 rounded-lg text-[11px] flex items-center justify-between gap-2 ${
+            scopeMeta.cautionApprovalIsolated
+              ? 'bg-amber-50 border border-amber-200 text-amber-900'
+              : 'bg-[#F2F4F8] text-[#59677D]'
+          }`}
+        >
+          <span className="truncate font-medium" title={scopeMeta.targetLabel}>
+            {scopeMeta.targetLabel}
+          </span>
+          <span className="shrink-0 text-[10.5px] opacity-80">{scopeMeta.contextSummary}</span>
+        </div>
+      )}
       {attachmentBar}
       <div
+        data-mobile-gpt-composer={mobileInputMode ? 'true' : undefined}
+        data-voice-active={voiceState !== 'idle' ? 'true' : undefined}
         onDragEnter={handleComposerDragEnter}
         onDragOver={handleComposerDragOver}
         onDragLeave={handleComposerDragLeave}
@@ -990,15 +1017,109 @@ export const TaskChatComposer = memo(function TaskChatComposer({
               ? mobileInputMode
                 ? t('正在回答，可继续输入并点击加入排队…')
                 : t('正在回答，按 Enter 加入排队…')
-              : t('输入消息，/ 选择技能')
+              : mobileInputMode
+                ? t('问点什么，或点击话筒持续口述…')
+                : t('输入消息，/ 选择技能')
           }
           title={mobileInputMode ? undefined : t('Enter 发送 · Shift + Enter 换行 · 空白时按 ↑ 编辑上次提问')}
           className="chat-composer w-full bg-transparent text-[14px] text-[#1F2329] placeholder:text-[#8F959E] outline-none resize-none leading-[1.55]"
         />
 
+        {mobileInputMode && voiceState !== 'idle' ? (
+          <MobileVoiceDictationBar
+            voiceState={voiceState}
+            audioLevels={audioLevels}
+            elapsedSec={elapsedSec}
+            canSend={Boolean(inputText.trim() || stagedImages.length > 0)}
+            isQueueMode={sending}
+            onCancel={() => void cancelVoiceDictation()}
+            onConfirm={() => void confirmVoiceDictation()}
+            onSend={submitPrimary}
+          />
+        ) : (
         <div className="mt-1.5 flex items-center justify-between gap-2">
-          {/* OpenChamber-style Model + Reasoning Effort Picker */}
-          <div className="flex items-center gap-0.5 min-w-0">
+          {/* OpenChamber-style Model + Reasoning Effort Picker (+ Option A mobile '+' menu) */}
+          <div className="flex items-center gap-1 min-w-0">
+            {mobileInputMode && (
+              <div ref={plusMenuRef} className="relative shrink-0">
+                <button
+                  type="button"
+                  data-mobile-composer-plus=""
+                  aria-label={t('更多操作')}
+                  aria-expanded={plusMenuOpen}
+                  onClick={() => {
+                    setSlashDismissed(true)
+                    setPickerOpen(false)
+                    setPlusMenuOpen((prev) => !prev)
+                  }}
+                  className="mobile-composer-plus-btn w-9 h-9 rounded-full flex items-center justify-center cursor-pointer touch-manipulation"
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+                {plusMenuOpen && (
+                  <div
+                    role="menu"
+                    data-mobile-composer-plus-menu=""
+                    className="mobile-composer-plus-menu absolute left-0 bottom-[calc(100%+10px)] z-40 w-56 rounded-2xl p-1.5 space-y-0.5 text-[13px]"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false)
+                        setTaskQuery('')
+                        setSlashDismissed(true)
+                        setPickerOpen(true)
+                      }}
+                      className="mobile-composer-plus-item w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <AtSign className="w-4 h-4 text-[#245BDB]" />
+                        <span>{t('指定任务')}</span>
+                      </span>
+                      {totalAttached > 0 && (
+                        <span className="text-xs font-mono opacity-75">{totalAttached}</span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={stagedImages.length >= MAX_STAGED_IMAGES}
+                      onClick={() => {
+                        setPlusMenuOpen(false)
+                        onPickImages()
+                      }}
+                      className="mobile-composer-plus-item w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer disabled:opacity-45"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <ImagePlus className="w-4 h-4 text-[#245BDB]" />
+                        <span>{t('添加图片')}</span>
+                      </span>
+                      <span className="text-xs opacity-65">
+                        {stagedImages.length}/{MAX_STAGED_IMAGES}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPlusMenuOpen(false)
+                        onOpenMemoryModal()
+                      }}
+                      className="mobile-composer-plus-item w-full px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Brain className="w-4 h-4 text-[#245BDB]" />
+                        <span>{t('记忆')}</span>
+                      </span>
+                      {memoryStatus && (
+                        <span className="text-xs font-mono opacity-75">{memoryStatus.usagePct}%</span>
+                      )}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
             <LlmModelPickerPopover
               providers={llmProviders}
               agentOptions={agentOptions}
@@ -1020,7 +1141,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {voiceState !== 'idle' && (
+            {!mobileInputMode && voiceState !== 'idle' && (
               <button
                 type="button"
                 role="status"
@@ -1028,11 +1149,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
                 className="@max-[340px]:sr-only inline-flex items-center gap-1 text-[11.5px] text-[#D92D20] font-medium select-none cursor-pointer"
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-[#D92D20] animate-pulse" />
-                {voiceState === 'starting'
-                  ? t('启动语音…')
-                  : mobileInputMode
-                    ? t('持续聆听中…')
-                    : t('聆听中…')}
+                {voiceState === 'starting' ? t('启动语音…') : t('聆听中…')}
               </button>
             )}
             <button
@@ -1051,15 +1168,15 @@ export const TaskChatComposer = memo(function TaskChatComposer({
                   : t('点击停止语音输入 (Esc)')
               }
               className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-                voiceState !== 'idle'
-                  ? 'bg-[#FEE4E2] text-[#D92D20] ring-2 ring-[#D92D20]/20 hover:bg-[#FECDCA]'
-                  : 'text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F2F3F5]'
+                mobileInputMode
+                  ? 'mobile-composer-mic-btn'
+                  : voiceState !== 'idle'
+                    ? 'bg-[#FEE4E2] text-[#D92D20] ring-2 ring-[#D92D20]/20 hover:bg-[#FECDCA]'
+                    : 'text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F2F3F5]'
               }`}
             >
               {voiceState === 'starting' ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : voiceState === 'listening' && mobileInputMode ? (
-                <Square className="w-3 h-3 fill-current" />
               ) : (
                 <Mic className="w-4 h-4" />
               )}
@@ -1102,6 +1219,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
             )}
           </div>
         </div>
+        )}
       </div>
     </div>
   )

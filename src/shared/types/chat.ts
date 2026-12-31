@@ -211,9 +211,10 @@ export interface TaskChatMessage {
 }
 
 export interface VoiceInputEvent {
-  type: 'ready' | 'partial' | 'commit' | 'final' | 'error' | 'stopped'
+  type: 'ready' | 'partial' | 'commit' | 'final' | 'rms' | 'error' | 'stopped'
   text?: string
   error?: string
+  level?: number
 }
 
 export type MemoryProvenance = 'user_confirmed' | 'tool_fact' | 'agent_candidate'

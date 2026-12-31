@@ -806,5 +806,9 @@ export default {
   '授予通知权限': 'Grant Notification Permission',
   '前往系统设置开启通知': 'Open System Notification Settings',
   '正在回答，可继续输入并点击加入排队…': 'Responding… keep typing and tap Queue to send next.',
-  '持续聆听中…': 'Listening continuously…'
+  '持续聆听中…': 'Listening continuously…',
+  '问点什么，或点击话筒持续口述…': 'Ask anything, or tap the mic to dictate continuously…',
+  '更多操作': 'More actions',
+  '取消语音输入': 'Cancel voice input',
+  '完成语音输入并保留文字': 'Finish voice input and keep text'
 } as const

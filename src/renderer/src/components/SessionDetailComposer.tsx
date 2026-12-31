@@ -10,9 +10,10 @@ import {
   useSyncExternalStore,
   type Ref
 } from 'react'
-import { ArrowUp, ImageOff, ImagePlus, Loader2, Mic, Square, X } from 'lucide-react'
+import { ArrowUp, ImageOff, ImagePlus, Loader2, Mic, Plus, Square, X } from 'lucide-react'
 import type { TaskChatImageAttachment, ToolType } from '../../../shared/types'
 import { useVoiceDictation } from '../hooks/useVoiceDictation'
+import { MobileVoiceDictationBar } from './MobileVoiceDictationBar'
 import { isRemoteRendererMode } from './useTaskChatImages'
 import {
   formatImageSize,
@@ -123,7 +124,16 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
     setChatInput(next)
   }, [])
 
-  const { voiceState, toggleVoiceInput, stopVoiceDictation, notifyManualTextChange } = useVoiceDictation({
+  const {
+    voiceState,
+    audioLevels,
+    elapsedSec,
+    toggleVoiceInput,
+    cancelVoiceDictation,
+    confirmVoiceDictation,
+    stopVoiceDictation,
+    notifyManualTextChange
+  } = useVoiceDictation({
     getText: () => inputRef.current,
     setText: syncDraft,
     continuous: mobileInputMode,
@@ -331,6 +341,8 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
 
       {supportsDirectChat && (
         <div
+          data-mobile-gpt-composer={mobileInputMode ? 'true' : undefined}
+          data-voice-active={voiceState !== 'idle' ? 'true' : undefined}
           onDragEnter={handleComposerDragEnter}
           onDragOver={handleComposerDragOver}
           onDragLeave={handleComposerDragLeave}
@@ -444,41 +456,82 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
                 ? mobileInputMode
                   ? t('正在回答，可继续输入并点击加入排队…')
                   : t('正在回答，按 Enter 加入排队…')
-                : t('继续当前任务会话')
+                : mobileInputMode
+                  ? t('问点什么，或点击话筒持续口述…')
+                  : t('继续当前任务会话')
             }
             className="chat-composer w-full bg-transparent text-xs text-[#1F2329] placeholder:text-[#8F959E] outline-none resize-none leading-relaxed disabled:cursor-not-allowed"
           />
 
+          {mobileInputMode && voiceState !== 'idle' ? (
+            <MobileVoiceDictationBar
+              voiceState={voiceState}
+              audioLevels={audioLevels}
+              elapsedSec={elapsedSec}
+              canSend={hasDraftContent}
+              isQueueMode={isBusy}
+              onCancel={() => void cancelVoiceDictation()}
+              onConfirm={() => void confirmVoiceDictation()}
+              onSend={submitPrimary}
+            />
+          ) : (
           <div className="mt-1.5 flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 min-w-0">
-              <span
-                className="text-[11px] text-[#646A73] truncate"
-                title={t('调用官方 {0} 续聊原会话 · 复用本机登录态', cliLabel)}
-              >
-                {cliLabel}
-              </span>
-              <button
-                type="button"
-                disabled={stagedImages.length >= MAX_STAGED_IMAGES}
-                onClick={() => onPickImages()}
-                aria-label={t('添加图片')}
-                title={
-                  stagedImages.length >= MAX_STAGED_IMAGES
-                    ? t('单条消息最多附带 {0} 张图片', MAX_STAGED_IMAGES)
-                    : t('添加图片')
-                }
-                className={`w-6 h-6 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
-                  stagedImages.length > 0
-                    ? 'bg-[#EBF2FF] text-[#245BDB]'
-                    : 'text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F2F3F5]'
-                }`}
-              >
-                <ImagePlus className="w-3.5 h-3.5" />
-              </button>
+              {mobileInputMode ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={stagedImages.length >= MAX_STAGED_IMAGES}
+                    onClick={() => onPickImages()}
+                    aria-label={t('添加图片')}
+                    title={
+                      stagedImages.length >= MAX_STAGED_IMAGES
+                        ? t('单条消息最多附带 {0} 张图片', MAX_STAGED_IMAGES)
+                        : t('添加图片')
+                    }
+                    className="mobile-composer-plus-btn w-9 h-9 rounded-full inline-flex items-center justify-center shrink-0 cursor-pointer touch-manipulation disabled:opacity-45"
+                  >
+                    <Plus className="w-4 h-4" />
+                  </button>
+                  <span
+                    className="mobile-composer-pill-badge text-xs truncate px-2.5 py-1 rounded-full"
+                    title={t('调用官方 {0} 续聊原会话 · 复用本机登录态', cliLabel)}
+                  >
+                    {cliLabel}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <span
+                    className="text-[11px] text-[#646A73] truncate"
+                    title={t('调用官方 {0} 续聊原会话 · 复用本机登录态', cliLabel)}
+                  >
+                    {cliLabel}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={stagedImages.length >= MAX_STAGED_IMAGES}
+                    onClick={() => onPickImages()}
+                    aria-label={t('添加图片')}
+                    title={
+                      stagedImages.length >= MAX_STAGED_IMAGES
+                        ? t('单条消息最多附带 {0} 张图片', MAX_STAGED_IMAGES)
+                        : t('添加图片')
+                    }
+                    className={`w-6 h-6 rounded-md inline-flex items-center justify-center transition-colors shrink-0 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                      stagedImages.length > 0
+                        ? 'bg-[#EBF2FF] text-[#245BDB]'
+                        : 'text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F2F3F5]'
+                    }`}
+                  >
+                    <ImagePlus className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {voiceState !== 'idle' && (
+              {!mobileInputMode && voiceState !== 'idle' && (
                 <button
                   type="button"
                   role="status"
@@ -486,11 +539,7 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
                   className="@max-[340px]:sr-only inline-flex items-center gap-1 text-[11px] text-[#D92D20] font-medium select-none cursor-pointer"
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-[#D92D20] animate-pulse" />
-                  {voiceState === 'starting'
-                    ? t('启动语音…')
-                    : mobileInputMode
-                      ? t('持续聆听中…')
-                      : t('聆听中…')}
+                  {voiceState === 'starting' ? t('启动语音…') : t('聆听中…')}
                 </button>
               )}
               <button
@@ -509,17 +558,17 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
                     : t('点击停止语音输入 (Esc)')
                 }
                 className={`w-7 h-7 rounded-full flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-                  voiceState !== 'idle'
-                    ? 'bg-[#FEE4E2] text-[#D92D20] ring-2 ring-[#D92D20]/20 hover:bg-[#FECDCA]'
-                    : 'text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F2F3F5]'
+                  mobileInputMode
+                    ? 'mobile-composer-mic-btn'
+                    : voiceState !== 'idle'
+                      ? 'bg-[#FEE4E2] text-[#D92D20] ring-2 ring-[#D92D20]/20 hover:bg-[#FECDCA]'
+                      : 'text-[#8F959E] hover:text-[#1F2329] hover:bg-[#F2F3F5]'
                 }`}
               >
                 {voiceState === 'starting' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                ) : voiceState === 'listening' && mobileInputMode ? (
-                  <Square className="w-3 h-3 fill-current" />
                 ) : (
-                  <Mic className="w-3.5 h-3.5" />
+                  <Mic className="w-4 h-4" />
                 )}
               </button>
 
@@ -586,6 +635,7 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
               )}
             </div>
           </div>
+          )}
         </div>
       )}
     </div>

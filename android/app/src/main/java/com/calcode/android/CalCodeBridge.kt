@@ -264,8 +264,14 @@ class CalCodeBridge(
         }
     }
 
-    private fun voiceEvent(type: String, text: String? = null, error: String? = null) {
+    private fun voiceEvent(
+        type: String,
+        text: String? = null,
+        error: String? = null,
+        level: Float? = null
+    ) {
         val event = JSONObject().put("type", type).put("text", text).put("error", error)
+        if (level != null) event.put("level", level.toDouble())
         emitEvent("voice:event", JSONArray().put(event))
     }
 
@@ -364,6 +370,7 @@ class CalCodeBridge(
         speechRecognizer = recognizer
         val listener = object : RecognitionListener {
             private var lastPartial = ""
+            private var lastRmsSentAt = 0L
             private val timeout = Runnable { onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT) }
 
             // Some providers never acknowledge startup or never deliver a terminal callback.
@@ -396,7 +403,14 @@ class CalCodeBridge(
             override fun onBeginningOfSpeech() {
                 webView.removeCallbacks(timeout)
             }
-            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onRmsChanged(rmsdB: Float) {
+                if (speechRecognizer !== recognizer || userStoppingVoice) return
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastRmsSentAt < 90L) return
+                lastRmsSentAt = now
+                val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                voiceEvent("rms", level = normalized)
+            }
             override fun onBufferReceived(buffer: ByteArray?) {}
             // The microphone has stopped, but the transcript is still pending. Sending
             // "stopped" here would release the composer's draft before onResults arrives.

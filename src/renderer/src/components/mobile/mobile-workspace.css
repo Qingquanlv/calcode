@@ -2011,6 +2011,46 @@ html[data-theme='dark'] .mw .axis .daypick[aria-pressed='true'] {
   background-color: var(--m-solid);
 }
 
+.mobile-chat-surface .mobile-composer-plus-btn,
+.mobile-chat-surface .mobile-composer-mic-btn,
+.mobile-chat-surface .mobile-voice-icon-btn {
+  background-color: var(--m-surface);
+  color: var(--m-text-primary);
+  border: 1px solid var(--m-border);
+}
+.mobile-chat-surface .mobile-composer-mic-btn {
+  border-color: transparent;
+}
+.mobile-chat-surface .mobile-composer-pill-badge {
+  background-color: var(--m-surface);
+  color: var(--m-text-secondary);
+}
+.mobile-chat-surface .mobile-composer-plus-menu {
+  background-color: var(--m-surface);
+  border: 1px solid var(--m-border);
+  color: var(--m-text-primary);
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+}
+.mobile-chat-surface .mobile-composer-plus-item {
+  color: var(--m-text-primary);
+}
+.mobile-chat-surface .mobile-composer-plus-item:active {
+  background-color: var(--m-soft);
+}
+.mobile-chat-surface .mobile-voice-bar {
+  border-color: var(--m-border);
+}
+.mobile-chat-surface .mobile-voice-wave-bar {
+  width: 3px;
+  border-radius: 999px;
+  background-color: var(--m-danger);
+  transition: height 110ms ease-out;
+}
+.mobile-chat-surface .mobile-voice-confirm-btn {
+  color: var(--m-text-primary);
+  font-weight: 600;
+}
+
 html[data-theme='dark'] .mobile-toast {
   background: var(--m-soft);
   border: 1px solid var(--m-edge);

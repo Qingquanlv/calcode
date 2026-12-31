@@ -1996,6 +1996,18 @@ describe('Android workspace', () => {
     )
     const textarea = host.querySelector('textarea[aria-label="主会话消息"]') as HTMLTextAreaElement
     expect(textarea.getAttribute('enterkeyhint')).toBe('enter')
+    // Option A mobile capsule hides redundant normal scope banner and exposes '+' action menu
+    expect(host.querySelector('[data-mobile-gpt-composer="true"]')).toBeTruthy()
+    expect(host.querySelector('[data-composer-scope-banner="normal"]')).toBeNull()
+    const plusBtn = host.querySelector('button[data-mobile-composer-plus]') as HTMLButtonElement
+    expect(plusBtn).toBeTruthy()
+    await act(async () => plusBtn.click())
+    const plusMenu = host.querySelector('[data-mobile-composer-plus-menu]')
+    expect(plusMenu?.textContent).toContain('指定任务')
+    expect(plusMenu?.textContent).toContain('添加图片')
+    expect(plusMenu?.textContent).toContain('记忆')
+    await act(async () => plusBtn.click())
+
     await act(async () => {
       textarea.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
     })
@@ -2004,12 +2016,24 @@ describe('Android workspace', () => {
     const micBtn = host.querySelector('button[aria-label="语音输入"]') as HTMLButtonElement
     await act(async () => micBtn.click())
     expect(startVoiceInput).toHaveBeenCalledWith('zh-CN', { continuous: true })
+    // Option A renders dedicated ChatGPT voice dictation bar with waveform, cancel, confirm, and send
+    expect(host.querySelector('[data-mobile-voice-bar][data-voice-state="listening"]')).toBeTruthy()
+    await act(async () => voiceListener?.({ type: 'rms', level: 0.85 } as unknown as { type: string; text?: string }))
     await act(async () => voiceListener?.({ type: 'commit', text: '第一句' }))
     await act(async () => voiceListener?.({ type: 'partial', text: '第二句' }))
     expect(textarea.value).toBe('第一句 第二句')
     // Must stay listening continuously after commit
-    expect(host.querySelector('button[data-voice-state="listening"]')).toBeTruthy()
-    // Clicking send stops continuous voice dictation and submits
+    expect(host.querySelector('[data-mobile-voice-bar][data-voice-state="listening"]')).toBeTruthy()
+    // Clicking Cancel (✕) restores pre-voice draft and exits listening bar
+    const cancelVoiceBtn = host.querySelector('button[data-mobile-voice-cancel]') as HTMLButtonElement
+    await act(async () => cancelVoiceBtn.click())
+    expect(textarea.value).toBe('')
+    expect(host.querySelector('[data-mobile-voice-bar]')).toBeNull()
+
+    // Restart mic, speak, and click Send directly from the voice bar
+    const micBtnAgain = host.querySelector('button[aria-label="语音输入"]') as HTMLButtonElement
+    await act(async () => micBtnAgain.click())
+    await act(async () => voiceListener?.({ type: 'commit', text: '直接发送' }))
     const sendBtn = host.querySelector('button[aria-label="发送消息"]') as HTMLButtonElement
     await act(async () => sendBtn.click())
     expect(stopVoiceInput).toHaveBeenCalled()
