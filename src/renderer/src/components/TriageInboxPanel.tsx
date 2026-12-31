@@ -32,6 +32,7 @@ import {
 } from '../../../shared/triage-handoff-options'
 import { STATUS_META, TOOL_META } from '../utils/ui-tokens'
 import { resolveTriageEntryKey } from '../utils/task-card-lifecycle'
+import { isRemoteRendererMode } from './useTaskChatImages'
 import {
   formatTriageWaitShort,
   TriageDockHeader,
@@ -1411,7 +1412,9 @@ export function TriageInboxPanel({
                         }}
                         placeholder={
                           activeItem.canDirectReply
-                            ? t('其他方案：手工输入指令带回 {0} 执行（Enter 发送）…', activeToolMeta?.shortLabel ?? '')
+                            ? isRemoteRendererMode()
+                              ? t('其他方案：输入指令带回 {0} 执行…', activeToolMeta?.shortLabel ?? '')
+                              : t('其他方案：手工输入指令带回 {0} 执行（Enter 发送）…', activeToolMeta?.shortLabel ?? '')
                             : t('其他方案：手工输入指令，复制并唤起 {0}…', activeToolMeta?.shortLabel ?? '')
                         }
                         className="flex-1 bg-transparent text-[12.5px] text-[#1F2329] placeholder:text-[#8F959E] outline-none resize-none leading-snug max-h-[72px]"

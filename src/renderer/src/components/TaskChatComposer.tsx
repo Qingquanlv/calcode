@@ -110,6 +110,8 @@ export interface TaskChatComposerProps {
   selectedProviderId: string
   apiModel: string
   apiEffort: AgentEffortLevel
+  modelConfigLoading?: boolean
+  hideAddProvider?: boolean
   memoryStatus: TaskChatMemoryStatus | null
   locale: string
   onSelectModel: (providerId: string, model: string) => void
@@ -155,6 +157,8 @@ export const TaskChatComposer = memo(function TaskChatComposer({
   selectedProviderId,
   apiModel,
   apiEffort,
+  modelConfigLoading = false,
+  hideAddProvider = false,
   memoryStatus,
   locale,
   onSelectModel,
@@ -769,7 +773,7 @@ export const TaskChatComposer = memo(function TaskChatComposer({
         </div>
 
         {pickerOpen && (
-          <div className="absolute bottom-full left-0 mb-1.5 w-[290px] max-w-full max-h-[240px] overflow-y-auto bg-white border border-[#DEE0E3] rounded-xl shadow-lg p-1.5 z-30">
+          <div className="absolute bottom-full left-0 mb-1.5 w-[min(360px,100%)] sm:w-[290px] max-w-full max-h-[240px] overflow-y-auto bg-white border border-[#DEE0E3] rounded-xl shadow-lg p-1.5 z-30">
             <input
               autoFocus
               value={taskQuery}
@@ -943,9 +947,13 @@ export const TaskChatComposer = memo(function TaskChatComposer({
         {/* Slash Command Skill Autocomplete Popover */}
         {slashMatch && (
           <div className="absolute left-0 right-0 bottom-[calc(100%+6px)] bg-white border border-[#DEE0E3] rounded-xl shadow-lg p-1.5 z-40">
-            <div className="px-2 py-1 flex items-center justify-between text-[11.5px] text-[#8F959E] border-b border-[#F2F4F7] mb-1">
-              <span>{t('可用 Skill（平时模型也会按需自动调用）')}</span>
-              <span className="font-mono text-[11px]">{t('↑↓ · Tab 补全 · Enter 确认')}</span>
+            <div className="px-2 py-1 flex items-center justify-between gap-2 text-[11.5px] text-[#8F959E] border-b border-[#F2F4F7] mb-1">
+              <span className="truncate">{t('可用 Skill（平时模型也会按需自动调用）')}</span>
+              {!hideAddProvider && (
+                <span className="hidden sm:inline font-mono text-[11px] shrink-0">
+                  {t('↑↓ · Tab 补全 · Enter 确认')}
+                </span>
+              )}
             </div>
             <div
               ref={slashListRef}
@@ -1080,6 +1088,8 @@ export const TaskChatComposer = memo(function TaskChatComposer({
               agentOptions={agentOptions}
               selectedProviderId={selectedProviderId}
               selectedModel={apiModel}
+              loading={modelConfigLoading}
+              hideAddProvider={hideAddProvider}
               onSelect={onSelectModel}
               onAddProvider={onOpenSettings}
             />

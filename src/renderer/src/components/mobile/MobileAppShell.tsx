@@ -9,11 +9,12 @@ import {
 } from 'react'
 import {
   AlertCircle,
+  BarChart3,
   CheckCircle2,
   Home,
   Info,
   ListChecks,
-  MessageSquare,
+  Loader2,
   RefreshCw,
   ShieldAlert,
   User,
@@ -50,7 +51,6 @@ import { closeTopMobileSheet, MobileBottomSheet } from './MobileBottomSheet'
 import { MobileCalendarView } from './MobileCalendarView'
 import { MobileChatView } from './MobileChatView'
 import { MobileDashboardView, type MobileDashboardSection } from './MobileDashboardView'
-import { MobileGanttView } from './MobileGanttView'
 import { findDashboardJumpRow } from '../../utils/dashboard-subtasks'
 import { useHomeAction } from './useHomeAction'
 import { useBriefing } from '../../hooks/useChiefOfStaff'
@@ -64,7 +64,7 @@ import { acceptMobileTask, emptyFilters, filterTasks, localDay, statuses, withTa
 import { MobileTaskListView } from './MobileTaskListView'
 import type { ProgressFilter } from './MobileToday'
 
-export type MobileNavTab = 'home' | 'tasks' | 'chat' | 'profile'
+export type MobileNavTab = 'home' | 'tasks' | 'dashboard' | 'profile'
 export type MobileTasksSubView = 'calendar' | 'gantt'
 
 /** Merge incoming calendar events into existing state by eventId, keeping incoming authoritative and sorted by startAt. */
@@ -136,11 +136,13 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [focusId, setFocusId] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState(0)
   const [mainChat, setMainChat] = useState(false)
-  const [dashboard, setDashboard] = useState<MobileDashboardSection | null>(null)
+  const [dashboardBriefingOpen, setDashboardBriefingOpen] = useState(false)
+  const [dashboardRefreshNonce, setDashboardRefreshNonce] = useState(0)
   const [chatDraft, setChatDraft] = useState<{ text: string; nonce: number } | null>(null)
-  const mainChatReturnRef = useRef<{ tab: MobileNavTab; dashboard?: MobileDashboardSection } | null>(null)
   const { briefing, period, setPeriod } = useBriefing(
-    snapshot.status === 'connected' && (activeTab === 'home' || dashboard) ? snapshot.activeHost?.id ?? null : null
+    snapshot.status === 'connected' && (activeTab === 'home' || activeTab === 'dashboard')
+      ? snapshot.activeHost?.id ?? null
+      : null
   )
   const [memoryMeta, setMemoryMeta] = useState<MemoryEntryMeta[]>([])
   const [memorySheetOpen, setMemorySheetOpen] = useState(false)
@@ -157,6 +159,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
   const [nowMs, setNowMs] = useState(Date.now)
   const [isLoading, setIsLoading] = useState(false)
+  const [calendarRangeLoading, setCalendarRangeLoading] = useState(false)
   const [rows, setRows] = useState<GanttRow[]>([])
   const [triageItems, setTriageItems] = useState<TriageQueueItem[]>([])
   const [calendarEvents, setCalendarEvents] = useState<CalendarEventItem[]>([])
@@ -274,19 +277,12 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         setShowPairFlow(false)
         return true
       }
-      if (dashboard) {
-        setDashboard(null)
+      if (selectedSessionRowId) {
+        setSelectedSessionRowId(null)
         return true
       }
-      if (activeTab === 'chat' && (selectedSessionRowId || mainChat)) {
-        const ret = mainChat ? mainChatReturnRef.current : null
-        mainChatReturnRef.current = null
+      if (mainChat) {
         setMainChat(false)
-        setSelectedSessionRowId(null)
-        if (ret) {
-          if (ret.tab !== 'chat') setActiveTab(ret.tab)
-          if (ret.dashboard) setDashboard(ret.dashboard)
-        }
         return true
       }
       if (activeTab !== 'home') {
@@ -298,7 +294,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     return () => {
       delete window.__calcodeHandleAndroidBack
     }
-  }, [showPairFlow, snapshot.hosts.length, dashboard, activeTab, selectedSessionRowId, mainChat])
+  }, [showPairFlow, snapshot.hosts.length, activeTab, selectedSessionRowId, mainChat])
 
   const anchor = localDay(calendarJumpDateMs ?? nowMs)
   const today = localDay(nowMs)
@@ -318,6 +314,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setCalendarEvents([])
     setRows([])
     setIsLoading(false)
+    setCalendarRangeLoading(false)
     setTriageItems([])
     setAutomations([])
     setProjects([])
@@ -326,9 +323,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setAttachedRows([])
     setAttachedEvents([])
     setMainChat(false)
-    setDashboard(null)
+    setDashboardBriefingOpen(false)
     setChatDraft(null)
-    mainChatReturnRef.current = null
     setUnscheduledSheetKey(0)
     setMemoryMeta([])
     setMemorySheetOpen(false)
@@ -399,6 +395,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       if (isCalendarRangeCovered(loadedCalendarRangesRef.current, startAt, endAt)) return
 
       const reqId = ++calendarRangeReqIdRef.current
+      setCalendarRangeLoading(true)
       try {
         const res = await window.api.listCalendarEvents(startAt, endAt)
         if (reqId !== calendarRangeReqIdRef.current) return
@@ -412,6 +409,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       } catch (err) {
         if (reqId !== calendarRangeReqIdRef.current) return
         showToast(err instanceof Error ? err.message : t('同步桌面端数据失败'), 'error')
+      } finally {
+        if (reqId === calendarRangeReqIdRef.current) setCalendarRangeLoading(false)
       }
     },
     [snapshot.status, showToast, loadWorkspaceData]
@@ -481,6 +480,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       onPaired={() => {
         setShowPairFlow(false)
         setPairPrefill(undefined)
+        setMainChat(false)
+        setSelectedSessionRowId(null)
+        setDashboardBriefingOpen(false)
         setActiveTab('home')
         showToast(t('已成功连接桌面端 CalCode'), 'success')
       }}
@@ -583,7 +585,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setUnscheduledSheetKey(0)
     setTasksSubView(view)
     setDetailKey(null)
-    setDashboard(null)
+    setMainChat(false)
+    setSelectedSessionRowId(null)
+    setDashboardBriefingOpen(false)
     setActiveTab('tasks')
   }
 
@@ -594,7 +598,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       statuses:
         target && !emptyFilters.statuses.includes(target.status) ? [...statuses] : emptyFilters.statuses
     })
-    setDashboard(null)
+    setMainChat(false)
+    setSelectedSessionRowId(null)
+    setDashboardBriefingOpen(false)
     setActiveTab('tasks')
     setDetailKey(null)
     setFocusId(rowId)
@@ -704,20 +710,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     }
   }
 
-  const handleRescheduleRow = async (row: GanttRow, startAt: number, endAt: number) => {
-    const eventId = singlePlannedBlock(row)?.eventId
-    if (!eventId) {
-      showToast(t('该会话未绑定日程，暂不支持直接拖动改期'), 'info')
-      return
-    }
-    const existingEv = eventById.get(eventId)
-    if (!existingEv) {
-      showToast(t('未找到关联日程'), 'error')
-      return
-    }
-    await handleRescheduleEvent(existingEv, startAt, endAt)
-  }
-
   const handleDeleteAutomation = async (eventId: string) => {
     try {
       const res = await window.api.deleteCalendarAutomation(eventId)
@@ -752,16 +744,22 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     return false
   }
 
-  const openSessionForRow = (rowId: string) => {
-    mainChatReturnRef.current = null
-    setDashboard(null)
-    setMainChat(false)
+  const openSessionForRow = (rowId: string, preserveMainChat = false) => {
+    if (!preserveMainChat) setMainChat(false)
     setSelectedSessionRowId(rowId)
-    setActiveTab('chat')
+  }
+
+  const openDashboard = (section: MobileDashboardSection = 'overview') => {
+    setMainChat(false)
+    setSelectedSessionRowId(null)
+    setDashboardBriefingOpen(section === 'briefing')
+    setActiveTab('dashboard')
   }
 
   const openCalendar = (ms: number) => {
-    setDashboard(null)
+    setMainChat(false)
+    setSelectedSessionRowId(null)
+    setDashboardBriefingOpen(false)
     setFilters(emptyFilters)
     setFocusId(null)
     setCalendarJumpDateMs(ms)
@@ -773,6 +771,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setPendingConfirm(null)
   }
 
+  const workspaceBusy = isLoading || calendarRangeLoading || snapshot.status === 'connecting'
   const warnHttp = snapshot.status === 'connected' && snapshot.isInsecureHttp
   const renderHeader = (heading?: ReactNode) => (
     <>
@@ -810,41 +809,55 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             )}
             <button
               type="button"
-              onClick={() => void loadWorkspaceData()}
+              onClick={() => {
+                void loadWorkspaceData()
+                if (activeTab === 'dashboard') setDashboardRefreshNonce((n) => n + 1)
+              }}
               aria-label={t('刷新同步')}
               className="square"
             >
-              <RefreshCw size={18} className={isLoading ? 'animate-spin' : ''} />
+              <RefreshCw size={18} className={workspaceBusy ? 'animate-spin' : ''} />
             </button>
           </div>
         )}
       </header>
-      {/* Offline / Reconnecting / Revoked Status Banner */}
+      {/* Connecting / Offline / Reconnecting / Revoked Status Banner */}
       {snapshot.status !== 'connected' && (
         <div
           role="status"
           className="px-3.5 py-2 flex items-center justify-between gap-2 text-mobile-meta shrink-0"
           style={{
             backgroundColor:
-              snapshot.status === 'revoked' || snapshot.status === 'protocol_mismatch'
-                ? 'var(--m-danger-container)'
-                : 'var(--m-warn-container)',
+              snapshot.status === 'connecting'
+                ? 'var(--m-primary-container)'
+                : snapshot.status === 'revoked' || snapshot.status === 'protocol_mismatch'
+                  ? 'var(--m-danger-container)'
+                  : 'var(--m-warn-container)',
             color:
-              snapshot.status === 'revoked' || snapshot.status === 'protocol_mismatch'
-                ? 'var(--m-danger)'
-                : 'var(--m-warn)'
+              snapshot.status === 'connecting'
+                ? 'var(--m-primary)'
+                : snapshot.status === 'revoked' || snapshot.status === 'protocol_mismatch'
+                  ? 'var(--m-danger)'
+                  : 'var(--m-warn)'
           }}
         >
-          <span className="truncate">
-            {snapshot.status === 'revoked'
-              ? t('设备授权已撤销，请重新配对')
-              : snapshot.status === 'protocol_mismatch'
-                ? snapshot.lastError || t('协议版本不兼容')
-                : snapshot.status === 'reconnecting'
-                  ? t('连接中断，正在重连并补偿消息 (#{0})...', snapshot.reconnectAttempt)
-                  : t('电脑离线或网络不可达，恢复后将自动重连')}
+          <span className="inline-flex items-center gap-1.5 min-w-0">
+            {(snapshot.status === 'connecting' || snapshot.status === 'reconnecting') && (
+              <Loader2 size={14} className="animate-spin shrink-0" />
+            )}
+            <span className="truncate">
+              {snapshot.status === 'connecting'
+                ? t('正在连接电脑…')
+                : snapshot.status === 'revoked'
+                  ? t('设备授权已撤销，请重新配对')
+                  : snapshot.status === 'protocol_mismatch'
+                    ? snapshot.lastError || t('协议版本不兼容')
+                    : snapshot.status === 'reconnecting'
+                      ? t('连接中断，正在重连并补偿消息 (#{0})...', snapshot.reconnectAttempt)
+                      : t('电脑离线或网络不可达，恢复后将自动重连')}
+            </span>
           </span>
-          {snapshot.status === 'revoked' ? (
+          {snapshot.status === 'connecting' ? null : snapshot.status === 'revoked' ? (
             <button
               type="button"
               onClick={() => {
@@ -910,15 +923,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     }
   }
 
-  const openMainChat = (opts?: {
-    draftText?: string
-    returnTo?: { tab: MobileNavTab; dashboard?: MobileDashboardSection } | null
-  }) => {
-    mainChatReturnRef.current = opts?.returnTo ?? null
-    setDashboard(null)
+  const openMainChat = (opts?: { draftText?: string }) => {
     setSelectedSessionRowId(null)
     setMainChat(true)
-    setActiveTab('chat')
     if (opts?.draftText) {
       setChatDraft({ text: opts.draftText, nonce: Date.now() })
     }
@@ -935,169 +942,29 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
 
   // The toolbar scrolls with each workspace. Keep connection errors and chat details pinned.
   const toolbar = snapshot.status === 'connected' ? renderHeader() : null
-  const inConversation =
-    activeTab === 'chat' && (mainChat || rows.some((row) => row.rowId === selectedSessionRowId))
+  const selectedSessionRow = selectedSessionRowId
+    ? (rows.find((row) => row.rowId === selectedSessionRowId) ?? null)
+    : null
+  const inConversation = mainChat || selectedSessionRow !== null
   return (
     <div className="mobile-root mobile-safe-top flex flex-col overflow-hidden" data-mobile-shell="">
-      {!dashboard && activeTab !== 'chat' && !toolbar && renderHeader()}
+      {!inConversation && !toolbar && renderHeader()}
 
       {/* Main Content Area */}
-      <main className="flex-1 flex flex-col min-h-0 overflow-hidden">
-        {dashboard ? (
-          <MobileDashboardView
-            key={snapshot.activeHost?.id}
-            renderHeader={renderHeader}
-            onBack={() => setDashboard(null)}
-            briefing={briefing}
-            briefingPeriod={period}
-            onBriefingPeriodChange={setPeriod}
-            briefingOpen={dashboard === 'briefing'}
-            onToggleBriefing={() => setDashboard(dashboard === 'briefing' ? 'overview' : 'briefing')}
-            memoryPendingCount={memoryPendingCount}
-            onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
-            onOpenMainChat={(draftText) => openMainChat({ draftText, returnTo: { tab: activeTab, dashboard } })}
-            onSelectSubtask={(subtask) => {
-              const matched = findDashboardJumpRow(rows, subtask)
-              if (matched) {
-                setDetailKey({
-                  rowId: matched.rowId,
-                  eventId: matched.plannedBlocks[0]?.eventId ?? null
-                })
-                return
-              }
-              const targetMs = subtask.plannedStartAt ?? subtask.plannedEndAt ?? subtask.startedAt
-              if (targetMs != null && Number.isFinite(targetMs)) {
-                openCalendar(targetMs)
-                return
-              }
-              showToast(t('当前时段未找到对应任务，请刷新会话'), 'info')
-            }}
-            isReadOnly={isReadOnly}
-          />
-        ) : (
-          <>
-        {activeTab === 'home' && (
-          <MobileHomeView
-            key={snapshot.activeHost?.id}
-            toolbar={toolbar}
-            rows={rows}
-            progressFilter={homeProgress}
-            setProgressFilter={setHomeProgress}
-            onRangeChange={handleCalendarRangeChange}
-            overview={overview}
-            events={taskEvents}
-            onOpenDay={openCalendar}
-            isLoading={isLoading}
-            isReadOnly={isReadOnly}
-            nowMs={nowMs}
-            onOpenSession={openSessionForRow}
-            onOpenTaskDetail={({ row, eventId }) => {
-              setDetailKey({
-                rowId: row?.rowId ?? null,
-                eventId: eventId ?? row?.plannedBlocks[0]?.eventId ?? null
-              })
-            }}
-            deferAction={homeAction.defer}
-            pendingAction={homeAction.busy}
-            onQuickReplyTriage={handleQuickReplyTriage}
-            onSendSessionReply={handleSendFollowup}
-            onRetryTask={handleRetryTask}
-            onStopTask={handleStopTask}
-            onAcceptTask={handleAcceptTask}
-            hostId={snapshot.activeHost?.id}
-            briefing={briefing}
-            onOpenDashboard={setDashboard}
-            quotaSnapshot={quota.snapshot ?? null}
-            quotaBusy={quota.busy}
-            onRefreshQuota={() => void quota.refresh(true)}
-            onToast={showToast}
+      <main className="relative flex-1 flex flex-col min-h-0 overflow-hidden">
+        {workspaceBusy && !inConversation && (
+          <div
+            className="mobile-loading-bar"
+            role="progressbar"
+            aria-label={t('加载中…')}
+            data-mobile-loading-bar=""
           />
         )}
-
-        {activeTab === 'tasks' && (
-          <MobileTaskListView
-            key={focusKey}
-            toolbar={toolbar}
-            rows={rows}
-            events={taskEvents}
-            nowMs={nowMs}
-            day={anchor}
-            view={tasksSubView}
-            filters={filters}
-            focusId={focusId}
-            openUnscheduledKey={unscheduledSheetKey}
-            onConsumeUnscheduled={() => setUnscheduledSheetKey(0)}
-            isReadOnly={isReadOnly}
-            onQuickCreate={openQuickCreate}
-            onFilters={(next) => {
-              setFocusId(null)
-              setFilters(next)
-            }}
-            onView={setTasksSubView}
-            onSchedule={isReadOnly ? undefined : setScheduling}
-            onDay={(ms) => {
-              setFocusId(null)
-              setCalendarJumpDateMs(ms)
-            }}
-            onSelectRow={(row, eventId) => setDetailKey({ rowId: row.rowId, eventId })}
-            onOpenSession={openSessionForRow}
-            renderAdvanced={(visible, ganttGroupBy, initialScale) => {
-              const ids = new Set(visible.flatMap((row) => row.plannedBlocks.map((b) => b.eventId)))
-              return tasksSubView === 'calendar' ? (
-                <MobileCalendarView
-                  events={taskEvents.filter((e) => ids.has(e.eventId))}
-                  rows={visible}
-                  nowMs={nowMs}
-                  isReadOnly={isReadOnly}
-                  day={anchor}
-                  onDayChange={setCalendarJumpDateMs}
-                  onSelectEvent={(event, row) => setDetailKey({ rowId: row?.rowId, eventId: event.eventId })}
-                  onCreateAtSlot={(ms) => {
-                    setQuickCreateStartAt(ms)
-                    setQuickCreateOpen(true)
-                  }}
-                  onRescheduleEvent={handleRescheduleEvent}
-                  onRangeChange={handleCalendarRangeChange}
-                />
-              ) : (
-                <MobileGanttView
-                  day={anchor}
-                  onDayChange={setCalendarJumpDateMs}
-                  rows={visible}
-                  tags={tags}
-                  nowMs={nowMs}
-                  initialScale={initialScale}
-                  initialGroupBy={ganttGroupBy}
-                  isReadOnly={isReadOnly}
-                  onSelectRow={(row) => setDetailKey({ rowId: row.rowId })}
-                  onRescheduleRow={handleRescheduleRow}
-                />
-              )
-            }}
-          />
-        )}
-
-        {activeTab === 'chat' && (
+        {inConversation ? (
           <MobileChatView
             key={snapshot.activeHost?.id}
-            toolbar={toolbar}
-            hostId={snapshot.activeHost?.id}
             mainChat={mainChat}
-            onMainChat={(open) => {
-              if (open) {
-                mainChatReturnRef.current = null
-                setMainChat(true)
-                return
-              }
-              const ret = mainChatReturnRef.current
-              mainChatReturnRef.current = null
-              setMainChat(false)
-              if (ret) {
-                if (ret.tab !== 'chat') setActiveTab(ret.tab)
-                if (ret.dashboard) setDashboard(ret.dashboard)
-              }
-            }}
-            memoryPendingCount={memoryPendingCount}
+            onMainChat={setMainChat}
             onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
             onQuickCreate={openQuickCreate}
             draftInjection={chatDraft}
@@ -1129,7 +996,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             windowStart={windowStart}
             windowEnd={windowEnd}
             nowMs={nowMs}
-            onSelectRowById={(rowId) => openSessionForRow(rowId)}
+            onSelectRowById={(rowId) => openSessionForRow(rowId, mainChat)}
             onOpenCalendarDate={(startAt, eventId) => {
               openCalendar(startAt)
               if (eventId) {
@@ -1144,6 +1011,128 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             }}
             onToast={showToast}
           />
+        ) : (
+          <>
+        {activeTab === 'home' && (
+          <MobileHomeView
+            key={snapshot.activeHost?.id}
+            toolbar={toolbar}
+            rows={rows}
+            progressFilter={homeProgress}
+            setProgressFilter={setHomeProgress}
+            onRangeChange={handleCalendarRangeChange}
+            overview={overview}
+            onOpenDay={openCalendar}
+            isLoading={isLoading || snapshot.status === 'connecting'}
+            isReadOnly={isReadOnly}
+            nowMs={nowMs}
+            onOpenSession={openSessionForRow}
+            onOpenTaskDetail={({ row, eventId }) => {
+              setDetailKey({
+                rowId: row?.rowId ?? null,
+                eventId: eventId ?? row?.plannedBlocks[0]?.eventId ?? null
+              })
+            }}
+            deferAction={homeAction.defer}
+            pendingAction={homeAction.busy}
+            onQuickReplyTriage={handleQuickReplyTriage}
+            onSendSessionReply={handleSendFollowup}
+            onRetryTask={handleRetryTask}
+            onStopTask={handleStopTask}
+            onAcceptTask={handleAcceptTask}
+            onRefreshWorkspace={() => void loadWorkspaceData()}
+            hostId={snapshot.activeHost?.id}
+            briefing={briefing}
+            onOpenDashboard={openDashboard}
+            quotaSnapshot={quota.snapshot ?? null}
+            quotaBusy={quota.busy}
+            onRefreshQuota={() => void quota.refresh(true)}
+            onToast={showToast}
+          />
+        )}
+
+        {activeTab === 'tasks' && (
+          <MobileTaskListView
+            key={focusKey}
+            toolbar={toolbar}
+            rows={rows}
+            events={taskEvents}
+            nowMs={nowMs}
+            day={anchor}
+            view={tasksSubView}
+            filters={filters}
+            focusId={focusId}
+            openUnscheduledKey={unscheduledSheetKey}
+            onConsumeUnscheduled={() => setUnscheduledSheetKey(0)}
+            isLoading={workspaceBusy}
+            isReadOnly={isReadOnly}
+            onQuickCreate={openQuickCreate}
+            onFilters={(next) => {
+              setFocusId(null)
+              setFilters(next)
+            }}
+            onView={setTasksSubView}
+            onSchedule={isReadOnly ? undefined : setScheduling}
+            onDay={(ms) => {
+              setFocusId(null)
+              setCalendarJumpDateMs(ms)
+            }}
+            onSelectRow={(row, eventId) => setDetailKey({ rowId: row.rowId, eventId })}
+            onOpenSession={openSessionForRow}
+            renderAdvanced={(visible) => {
+              const ids = new Set(visible.flatMap((row) => row.plannedBlocks.map((b) => b.eventId)))
+              return (
+                <MobileCalendarView
+                  events={taskEvents.filter((e) => ids.has(e.eventId))}
+                  rows={visible}
+                  nowMs={nowMs}
+                  isReadOnly={isReadOnly}
+                  day={anchor}
+                  onDayChange={setCalendarJumpDateMs}
+                  onSelectEvent={(event, row) => setDetailKey({ rowId: row?.rowId, eventId: event.eventId })}
+                  onCreateAtSlot={(ms) => {
+                    setQuickCreateStartAt(ms)
+                    setQuickCreateOpen(true)
+                  }}
+                  onRescheduleEvent={handleRescheduleEvent}
+                  onRangeChange={handleCalendarRangeChange}
+                />
+              )
+            }}
+          />
+        )}
+
+        {activeTab === 'dashboard' && (
+          <MobileDashboardView
+            key={snapshot.activeHost?.id}
+            toolbar={toolbar}
+            refreshNonce={dashboardRefreshNonce}
+            briefing={briefing}
+            briefingPeriod={period}
+            onBriefingPeriodChange={setPeriod}
+            briefingOpen={dashboardBriefingOpen}
+            onToggleBriefing={() => setDashboardBriefingOpen((open) => !open)}
+            memoryPendingCount={memoryPendingCount}
+            onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
+            onOpenMainChat={(draftText) => openMainChat({ draftText })}
+            onSelectSubtask={(subtask) => {
+              const matched = findDashboardJumpRow(rows, subtask)
+              if (matched) {
+                setDetailKey({
+                  rowId: matched.rowId,
+                  eventId: matched.plannedBlocks[0]?.eventId ?? null
+                })
+                return
+              }
+              const targetMs = subtask.plannedStartAt ?? subtask.plannedEndAt ?? subtask.startedAt
+              if (targetMs != null && Number.isFinite(targetMs)) {
+                openCalendar(targetMs)
+                return
+              }
+              showToast(t('当前时段未找到对应任务，请刷新会话'), 'info')
+            }}
+            isReadOnly={isReadOnly}
+          />
         )}
 
         {activeTab === 'profile' && (
@@ -1152,11 +1141,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             toolbar={toolbar}
             controller={controller}
             snapshot={snapshot}
-            quotaSnapshot={quota.snapshot ?? null}
-            quotaBusy={quota.busy}
-            nowMs={nowMs}
-            onRefreshQuota={() => void quota.refresh(true)}
-            onOpenDashboard={() => setDashboard('overview')}
             onOpenPairFlow={(prefill) => {
               setPairPrefill(prefill)
               setShowPairFlow(true)
@@ -1168,7 +1152,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         )}
       </main>
 
-      {!inConversation && !dashboard && (
+      {!inConversation && (
         <nav
           data-mobile-nav=""
           aria-label={t('移动端主导航')}
@@ -1200,7 +1184,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
                 type="button"
                 data-mobile-main-chat-cta=""
                 aria-label={t('进入主会话')}
-                onClick={() => openMainChat({ returnTo: { tab: activeTab } })}
+                onClick={() => openMainChat()}
                 className="relative size-11 rounded-xl text-white flex items-center justify-center cursor-pointer touch-manipulation"
                 style={{ backgroundColor: 'var(--m-solid)' }}
               >
@@ -1232,15 +1216,13 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             </div>
 
             <NavButton
-              id="chat"
-              label={t('会话')}
-              icon={MessageSquare}
-              active={activeTab === 'chat'}
+              id="dashboard"
+              label={t('效能')}
+              icon={BarChart3}
+              active={activeTab === 'dashboard'}
               onClick={() => {
-                mainChatReturnRef.current = null
-                setSelectedSessionRowId(null)
-                setMainChat(false)
-                setActiveTab('chat')
+                setDashboardBriefingOpen(false)
+                setActiveTab('dashboard')
               }}
             />
             <NavButton

@@ -443,14 +443,6 @@ html[data-theme="dark"] {
   display: none;
 }
 
-.mobile-gantt-track {
-  contain: layout style;
-}
-
-[data-mobile-gantt] ::-webkit-scrollbar-corner {
-  background: var(--m-surface);
-}
-
 /* Reader and composer are shared with the narrower desktop side panel. */
 .mobile-chat-surface .chat-viewport {
   background: var(--m-soft);

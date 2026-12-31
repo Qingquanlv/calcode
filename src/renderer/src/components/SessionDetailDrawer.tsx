@@ -1626,7 +1626,10 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
                     </span>
                     <div className="ml-auto flex flex-wrap justify-end items-center gap-2">
                       {loadingDetail && (
-                        <span className="text-[#8F959E]">{t('同步最新消息...')}</span>
+                        <span className="inline-flex items-center gap-1 text-[#8F959E]">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          <span>{t('同步最新消息...')}</span>
+                        </span>
                       )}
                       {canContinue && row.tool && (
                         <div
@@ -1678,9 +1681,21 @@ export const SessionDetailDrawer = memo(function SessionDetailDrawer({
                     </button>
                   </div>
                 ) : timeline.persistedTurns.length === 0 && !liveUserPrompt ? (
-                  <div className="bg-white border border-[#DEE0E3] rounded-lg p-6 text-center text-xs text-[#8F959E]">
-                    {t('暂未解析到该会话的问答轮次记录')}
-                  </div>
+                  loadingDetail ? (
+                    <div
+                      role="status"
+                      aria-busy="true"
+                      data-session-detail-loading=""
+                      className="bg-white border border-[#DEE0E3] rounded-lg p-6 flex flex-col items-center justify-center gap-2.5 text-xs text-[#646A73]"
+                    >
+                      <Loader2 className="w-5 h-5 animate-spin text-[#245BDB]" />
+                      <span>{t('加载中…')}</span>
+                    </div>
+                  ) : (
+                    <div className="bg-white border border-[#DEE0E3] rounded-lg p-6 text-center text-xs text-[#8F959E]">
+                      {t('暂未解析到该会话的问答轮次记录')}
+                    </div>
+                  )
                 ) : (
                   <div className="space-y-2.5">
                     {showEarlier && (

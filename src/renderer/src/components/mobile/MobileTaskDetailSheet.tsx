@@ -516,6 +516,15 @@ export function MobileTaskDetailSheet({
         )}
         {(loadingDelivery || delivery?.worktree || delivery?.pr || automation?.prUrl) && (
           <div className="detail-delivery" aria-busy={loadingDelivery}>
+            {loadingDelivery && !delivery?.worktree && !delivery?.pr && !automation?.prUrl && (
+              <div
+                role="status"
+                className="flex items-center gap-1.5 text-mobile-meta text-[var(--m-text-muted)]"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                <span>{t('加载中…')}</span>
+              </div>
+            )}
             {delivery?.worktree && (
               <div className="flex gap-1.5">
                 <GitBranch className="size-3.5 mt-0.5 shrink-0" />

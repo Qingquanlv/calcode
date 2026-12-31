@@ -641,6 +641,7 @@ export default {
   '决策选项': 'Decision options',
   '推荐': 'Recommended',
   '其他方案：手工输入指令带回 {0} 执行（Enter 发送）…': 'Other: type custom instruction for {0} (Enter to send)…',
+  '其他方案：输入指令带回 {0} 执行…': 'Other: type instruction for {0}…',
   '其他方案：手工输入指令，复制并唤起 {0}…': 'Other: type custom instruction to copy & open {0}…',
   '问主会话': 'Ask Main Chat',
   '采纳建议并继续执行': 'Adopt suggestion & continue',

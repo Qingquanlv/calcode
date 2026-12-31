@@ -3,6 +3,7 @@ import { memo, useCallback, useLayoutEffect, useRef, useState, type ReactNode } 
 import { ArrowDown, X } from 'lucide-react'
 import { appendChatDraft } from '../utils/chat-draft'
 import { computePrependedScrollTop } from '../utils/chat-history'
+import { isRemoteRendererMode } from './useTaskChatImages'
 
 const DRAWER_SCROLL_STORAGE_KEY = 'calcode:detail-drawer-scroll'
 const MAX_SCROLL_ENTRIES = 100
@@ -213,7 +214,9 @@ export const ChatHistory = memo(function ChatHistory({
       {active && showJump && (
         <button
           type="button"
-          className="absolute bottom-3 left-1/2 -translate-x-1/2 rounded-full border border-[#DEE0E3] shadow-sm bg-white text-[#646A73] hover:text-[#245BDB] p-1.5 cursor-pointer"
+          className={`absolute bottom-3 rounded-full border border-[#DEE0E3] shadow-sm bg-white text-[#646A73] hover:text-[#245BDB] p-1.5 cursor-pointer ${
+            isRemoteRendererMode() ? 'right-3' : 'left-1/2 -translate-x-1/2'
+          }`}
           title={t('回到最新消息')}
           aria-label={t('回到最新消息')}
           onClick={jumpToLatest}

@@ -29,9 +29,6 @@ const mobileCalendarMod = await vi.importActual<Record<string, unknown>>(
 const mobileAppShellMod = await vi.importActual<Record<string, unknown>>(
   '../src/renderer/src/components/mobile/MobileAppShell'
 )
-const mobileGanttMod = await vi.importActual<Record<string, unknown>>(
-  '../src/renderer/src/components/mobile/MobileGanttView'
-)
 const mobileCreateMod = await vi.importActual<Record<string, unknown>>(
   '../src/renderer/src/components/mobile/MobileQuickCreateSheet'
 )
@@ -39,8 +36,8 @@ const mobileHomeMod = await vi.importActual<Record<string, unknown>>(
   '../src/renderer/src/components/mobile/MobileHomeView'
 )
 const { buildToday } = await vi.importActual<{
-  buildToday: (rows: unknown[], events: unknown[], now: number, running: Set<string>) => {
-    today: GanttRow[], completed: GanttRow[], running: GanttRow[], agenda: CalendarEventItem[], preview: CalendarEventItem[]
+  buildToday: (rows: unknown[], now: number, running: Set<string>) => {
+    today: GanttRow[], completed: GanttRow[], running: GanttRow[]
   }
 }>('../src/renderer/src/components/mobile/MobileToday')
 const mobileOnboardingMod = await vi.importActual<Record<string, unknown>>(
@@ -118,7 +115,6 @@ const mergeCalendarRanges = mobileAppShellMod.mergeCalendarRanges as (
   next: { start: number; end: number }
 ) => Array<{ start: number; end: number }>
 
-const MobileGanttView = mobileGanttMod.MobileGanttView as ComponentType<Record<string, unknown>>
 const buildHomeOverview = mobileHomeMod.buildHomeOverview as (
   rows: unknown[], triage: unknown[], automations: unknown[], nowMs?: number
 ) => { attentionCount: number; cards: { id: string; bucket: string; row?: unknown }[] }
@@ -316,10 +312,10 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     const html = renderHome(false)
     expect(html).toContain('交付文件 验收报告')
     expect(html).not.toContain('review notes.md')
-    expect(html).toContain('aria-label="编辑回复"')
-    expect(html).not.toContain('<textarea')
+    expect(html).toContain('data-triage-custom-input=""')
     expect(html.match(/aria-label="查看会话 · 核对结果"/g)).toHaveLength(1)
-    expect(renderHome(true)).not.toContain('aria-label="编辑回复"')
+    expect(renderHome(true)).not.toContain('data-triage-custom-input=""')
+    expect(renderHome(true)).not.toContain('data-mobile-triage-submit=""')
     expect(row.turns[0].waitingPrompt).toBe(waitingPrompt)
     const noSession = { ...row, sessionId: null, tool: null, plannedBlocks: [{ eventId: 'plan' }] }
     const noSessionTriage = [{
@@ -329,7 +325,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     const noReply = renderToStaticMarkup(createElement(MobileHomeView, {
       overview: buildHomeOverview([noSession], noSessionTriage, []), nowMs: 0, isReadOnly: false, onSendSessionReply: vi.fn()
     }))
-    expect(noReply).not.toContain('aria-label="编辑回复"')
+    expect(noReply).not.toContain('data-triage-custom-input=""')
   })
 
   it('shows multiple independent decisions on home and keeps unrelated tasks in the full list', () => {
@@ -346,19 +342,19 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       }))
     const home = renderToStaticMarkup(createElement(MobileHomeView, {
       overview: buildHomeOverview(rows, triage, []), nowMs, isReadOnly: true,
-      rows, events: [{ eventId: 'meeting', title: '早会', startAt: nowMs, endAt: nowMs + 900000 }]
+      rows
     }))
-    expect(home).toContain('需要我处理')
-    expect(home.match(/<article class="mobile-decision"/g)).toHaveLength(4)
+    expect(home).toContain('待决策')
+    expect(home.match(/data-mobile-triage-card="/g)).toHaveLength(1)
+    expect(home).toContain('>1/4<')
+    expect(home).toContain('data-mobile-triage-next=""')
     expect(home).toContain('核对清单 0')
-    expect(home).toContain('早会')
-    expect(home).toContain('进行中')
+    expect(home).not.toContain('今日日程')
+    expect(home).not.toContain('查看全天')
     expect(home).toContain('交付包…')
     expect(home).not.toContain('report/file')
-    expect(home).toContain('核对清单 2')
-    expect(home).toContain('核对清单 3')
     expect(home).not.toContain('核对清单 4')
-    expect(home).not.toContain('确认验收')
+    expect(home).not.toContain('data-mobile-triage-submit=""')
     const scheduledRows = rows.map((row, i) => ({
       ...row,
       plannedBlocks: [{ eventId: `ev-${i}`, startAt: nowMs + i * 3600_000, endAt: nowMs + (i + 1) * 3600_000, calendarName: 'Work' }]
@@ -386,20 +382,10 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       { rowId: 'later', status: 'unlinked', plannedBlocks: [{ startAt: at(24), endAt: at(25) }] },
       { rowId: 'cancelled', status: 'cancelled', plannedBlocks: blocks }
     ]
-    const day = buildToday(rows, [], at(12), new Set(['live']))
+    const day = buildToday(rows, at(12), new Set(['live']))
     expect(day.today.map(row => row.rowId)).toEqual(['done', 'live', 'reply'])
     expect(day.completed.map(row => row.rowId)).toEqual(['done'])
     expect(day.running.map(row => row.rowId)).toEqual(['live'])
-  })
-
-  it('previews current and next appointments without losing all-day and cross-year agenda entries', () => {
-    const at = (h: number) => new Date(2026, 11, 31, h).getTime()
-    const events = [[15, 16], [-1, 0], [24, 25], [0, 24], [10, 13], [11, 14], [-1, 4]].map(([start, end]) =>
-      ({ startAt: at(start), endAt: at(end), eventId: String(start), allDay: start === 0 }))
-    const day = buildToday([], events, at(12), new Set())
-    expect(day.agenda.map(event => event.startAt)).toEqual([-1, 0, 10, 11, 15].map(at))
-    expect(day.preview.map(event => event.startAt)).toEqual([at(10), at(15)])
-    expect(events[0].startAt).toBe(at(15))
   })
 
   it('keeps every decision category discoverable even when one queue is long', () => {
@@ -411,13 +397,14 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       category: r.status, tool: 'codex', sessionId: `s-${r.rowId}`, reasons: []
     }))
     const html = renderToStaticMarkup(createElement(MobileHomeView, {
-      rows, overview: buildHomeOverview(rows, triage, []), nowMs: 0, events: []
+      rows, overview: buildHomeOverview(rows, triage, []), nowMs: 0
     }))
-    expect(html.match(/<article class="mobile-decision"/g)).toHaveLength(4)
-    expect(html).toContain('处理事项0')
-    expect(html).toContain('处理事项7')
-    expect(html).toContain('处理事项8')
-    expect(html).toContain('查看全部 9 条')
+    expect(html.match(/data-mobile-triage-card="/g)).toHaveLength(1)
+    expect(html).toContain('>1/9<')
+    expect(html).toContain('全部 9')
+    expect(html).toContain('阻塞 8')
+    expect(html).toContain('待验收 1')
+    expect(html).toContain('左右滑动切换')
   })
 
   it('shows the calendar and gantt view switcher with shared filters collapsed', () => {
@@ -497,7 +484,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(rows[0].plannedBlocks[0]).toEqual(block)
   })
 
-  it('keeps view and settings panels collapsed and formats both mobile timelines in the selected language', () => {
+  it('keeps the calendar view panel collapsed and formats the mobile calendar in the selected language', () => {
     const previous = getLanguagePreference()
     const nowMs = new Date(2026, 11, 28, 12).getTime()
     try {
@@ -506,14 +493,10 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
         const calendar = renderToStaticMarkup(createElement(MobileCalendarView, {
           events: [], rows: [], nowMs, day: nowMs, isReadOnly: true
         }))
-        const gantt = renderToStaticMarkup(createElement(MobileGanttView, { rows: [], nowMs }))
-        for (const html of [calendar, gantt]) {
-          expect(html).toContain(locale === 'en' ? 'Dec 2026' : '2026年12月')
-          expect(html).toContain('aria-expanded="false"')
-          expect(html).not.toContain('aria-expanded="true"')
-        }
+        expect(calendar).toContain(locale === 'en' ? 'Dec 2026' : '2026年12月')
+        expect(calendar).toContain('aria-expanded="false"')
+        expect(calendar).not.toContain('aria-expanded="true"')
         expect(calendar).toContain(locale === 'en' ? '>M<' : '>一<')
-        expect(gantt).toContain(locale === 'en' ? 'Gantt settings' : '甘特图设置')
       }
     } finally {
       setLanguagePreference(previous)
@@ -533,34 +516,6 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       const range = computeCalendarFetchRange(anchor, 'month')
       expect(range.startAt).toBe(days[0])
       expect(range.endAt).toBeGreaterThan(days[days.length - 1])
-    }
-  })
-
-  it('fits complete Gantt ticks on phones and positions labels using the visible part of each bar', () => {
-    const columnWidth = mobileGanttMod.ganttColumnWidth as (scale: string, width: number, zoom: number) => number
-    const layout = mobileGanttMod.ganttLabelLayout as (
-      left: number, width: number, scroll: number, viewport: number
-    ) => { visibleWidth: number; labelBefore: boolean; labelWidth: number }
-    for (const width of [320, 360, 411, 424]) {
-      expect(columnWidth('week', width, 1) * 7).toBeCloseTo(width)
-      expect(columnWidth('3day', width, 1) * 3).toBeCloseTo(width)
-      expect(columnWidth('day', width, 0.65)).toBeGreaterThanOrEqual(44)
-    }
-    expect(layout(50, 300, 300, 360)).toEqual({ visibleWidth: 50, labelBefore: false, labelWidth: 280 })
-    expect(layout(600, 300, 300, 360)).toEqual({ visibleWidth: 60, labelBefore: true, labelWidth: 280 })
-    expect(layout(100, 900, 300, 360).visibleWidth).toBe(360)
-  })
-
-  it('keeps short and clipped Gantt bars inside the timeline on phones', () => {
-    const bounds = mobileGanttMod.ganttBarBounds as (
-      left: number, duration: number, width: number
-    ) => { barLeft: number; barWidth: number }
-    for (const width of [320, 424, 424.35]) {
-      const last = bounds(width - 1, 1, width)
-      expect(last.barWidth).toBeCloseTo(32)
-      expect(last.barLeft + last.barWidth).toBeCloseTo(width)
-      expect(bounds(width - 70, 100, width).barWidth).toBeCloseTo(70)
-      expect(bounds(10, 60, width)).toEqual({ barLeft: 10, barWidth: 60 })
     }
   })
 
@@ -712,9 +667,10 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     const html = renderToStaticMarkup(createElement(MobileHomeView, {
       overview, isReadOnly: true, nowMs: 0
     }))
-    expect(html).toContain('需要我处理')
-    expect(html.match(/<article class="mobile-decision"/g)).toHaveLength(2)
-    expect(html).not.toContain('确认验收')
+    expect(html).toContain('待决策')
+    expect(html.match(/data-mobile-triage-card="/g)).toHaveLength(1)
+    expect(html).toContain('>1/2<')
+    expect(html).not.toContain('data-mobile-triage-submit=""')
   })
 
   it('uses triageItems as the sole attention source and excludes stale historical answering rows from running', () => {
@@ -1220,6 +1176,9 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     })
     const readOnlyChatHtml = renderToStaticMarkup(
       createElement(MobileChatView, {
+        mainChat: true,
+        onMainChat: () => {},
+        onTask: () => {},
         rows: [],
         triageItems: [],
         attachedRows: [],
@@ -1246,38 +1205,7 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(readOnlyChatHtml).toContain('mobile-chat-surface')
     expect(readOnlyChatHtml).toContain('当前设备为只读权限')
 
-    // MobileGanttView shows off-window indicator instead of clamping out-of-range tasks to day 0
     const nowMs = Date.UTC(2026, 11, 28, 12, 0, 0)
-    const farFutureRow = {
-      rowId: 'r-future',
-      taskKey: 'k-future',
-      taskTitle: 'Far Future Task',
-      projectName: 'calcode',
-      status: 'unlinked',
-      tool: null,
-      sessionId: null,
-      turns: [],
-      plannedBlocks: [
-        {
-          eventId: 'ev-future',
-          title: 'Far Future Task',
-          startAt: nowMs + 90 * 86_400_000,
-          endAt: nowMs + 91 * 86_400_000,
-          allDay: false
-        }
-      ]
-    } as unknown as GanttRow
-
-    const ganttHtml = renderToStaticMarkup(
-      createElement(MobileGanttView, {
-        rows: [farFutureRow],
-        nowMs,
-        onSelectRow: () => {}
-      })
-    )
-    expect(ganttHtml).toContain('排期在当前窗口之后')
-    expect(ganttHtml).toContain('data-mobile-gantt-scale="week" aria-pressed="true"')
-
     // MobileHomeView & MobileCalendarView & MobileAppShell SSR smoke
     const homeHtml = renderToStaticMarkup(
       createElement(MobileHomeView, {
@@ -1510,6 +1438,8 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(mainActivity).toContain('scheme == "http" || scheme == "ws"')
     expect(bridge).toContain('requestAudioPermission')
     expect(bridge).toContain('isSecureStorageEncrypted')
+    expect(bridge).toContain('withSecurePrefs')
+    expect(bridge).toContain('fallbackPrefs')
     expect(existsSync(resolve(root, 'android/app/proguard-rules.pro'))).toBe(true)
     expect(existsSync(resolve(root, 'android/gradle/wrapper/gradle-wrapper.properties'))).toBe(true)
     const res = resolve(root, 'android/app/src/main/res')
@@ -1519,5 +1449,90 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(existsSync(resolve(res, 'drawable/calcode.xml'))).toBe(true)
     expect(existsSync(resolve(root, 'android/capacitor.config.json'))).toBe(false)
     expect(existsSync(resolve(root, '.github/workflows/android-apk.yml'))).toBe(true)
+  })
+
+  it('persists mobile Main Chat model/effort choices locally and recovers from SSE ticket or background stream stalls', async () => {
+    const storage = createMemoryStorage()
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      if (url.endsWith('/api/auth/me')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            identity: {
+              deviceId: 'dev-1',
+              deviceName: 'Pixel',
+              devicePlatform: 'android',
+              scope: 'operate',
+              hostName: 'MacBook',
+              platform: 'macos',
+              protocolVersion: 1,
+              serverTime: Date.now()
+            }
+          }),
+          { status: 200 }
+        )
+      }
+      if (url.endsWith('/api/events/ticket')) {
+        return new Response(JSON.stringify({ ok: false, error: 'ticket failed' }), { status: 503 })
+      }
+      return new Response('{}', { status: 404 })
+    })
+
+    const controller = new RemoteClientController({
+      storage,
+      secureStorage: storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      createEventSource: () => ({
+        readyState: 1,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        onerror: null,
+        onopen: null,
+        close: () => undefined
+      })
+    })
+    try {
+      // 1. Mobile Main Chat model/effort preferences persist locally across reads without hitting host RPC
+      const saved = (await controller.api.saveSettings({
+        activeLlmProviderId: 'agent:codex',
+        activeLlmModel: 'gpt-6.2-astra',
+        activeLlmEffort: 'high',
+        apiKey: 'should-be-ignored'
+      })) as { activeLlmProviderId?: string; activeLlmModel?: string; activeLlmEffort?: string }
+      expect(saved.activeLlmProviderId).toBe('agent:codex')
+      expect(saved.activeLlmModel).toBe('gpt-6.2-astra')
+      expect(saved.activeLlmEffort).toBe('high')
+      expect(fetchMock).not.toHaveBeenCalled()
+
+      const reloaded = (await controller.api.getSettings()) as {
+        activeLlmProviderId?: string
+        activeLlmModel?: string
+        activeLlmEffort?: string
+      }
+      expect(reloaded.activeLlmProviderId).toBe('agent:codex')
+      expect(reloaded.activeLlmModel).toBe('gpt-6.2-astra')
+      expect(reloaded.activeLlmEffort).toBe('high')
+
+      // 2. When /api/auth/me succeeds but SSE ticket fails (503), status must become 'reconnecting', not stay 'connected'
+      await controller.addOrSelectHost({
+        baseUrl: 'https://calcode.example.com',
+        deviceId: 'dev-1',
+        token: 'tok-1',
+        identity: {
+          deviceId: 'dev-1',
+          deviceName: 'Pixel',
+          devicePlatform: 'android',
+          scope: 'operate',
+          hostName: 'MacBook',
+          platform: 'macos',
+          protocolVersion: 1,
+          serverTime: Date.now()
+        }
+      })
+      expect(controller.getSnapshot().status).toBe('reconnecting')
+    } finally {
+      controller.dispose()
+    }
   })
 })

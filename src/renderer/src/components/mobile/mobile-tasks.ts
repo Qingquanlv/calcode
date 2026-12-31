@@ -10,7 +10,6 @@ import {
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import { getLocale, t } from '../../../../shared/i18n'
-import { deriveTagRollupStatus, type TagRollupStatus } from '../../../../shared/workbench'
 import type {
   CalendarEventAutomation,
   CalendarEventItem,
@@ -18,8 +17,6 @@ import type {
   GanttRow,
   PlannedBlock,
   SessionStatus,
-  SubtaskRunState,
-  TagRecord,
   TaskPriority
 } from '../../../../shared/types'
 
@@ -53,32 +50,12 @@ export function canLaunchTask(auto?: CalendarEventAutomation | null) {
     auto.status !== 'running' && auto.status !== 'preparing' && auto.runState !== 'stopping' && !auto.closedAt
 }
 
-const tagRunStates: Partial<Record<SessionStatus, SubtaskRunState>> = {
-  answering: 'running',
-  questioning: 'waiting_human',
-  error: 'failed',
-  completed: 'completed'
-}
-
-export function mobileTagRollup(rows: GanttRow[]) {
-  const tasks = rows.map(({ status, completion }) => ({
-    runState: completion ? 'completed' : tagRunStates[status]
-  }))
-  return deriveTagRollupStatus(tasks, [])
-}
-
-export const tagRollupLabels: Partial<Record<TagRollupStatus, () => string>> = {
-  waiting_reply: () => t('待答复'),
-  error: () => t('已报错'),
-  waiting_review: () => t('待验收')
-}
-
 export const taskStyles = {
   answering: { tone: 'brand', icon: Activity, label: () => t('运行中') },
   questioning: { tone: 'violet', icon: MessageSquareReply, label: () => t('待回复') },
   error: { tone: 'coral', icon: TriangleAlert, label: () => t('待修复') },
   answered: { tone: 'teal', icon: ClipboardCheck, label: () => t('待验收') },
-  unlinked: { tone: 'brand', icon: CircleDashed, label: () => t('未开始') },
+  unlinked: { tone: 'sub', icon: CircleDashed, label: () => t('未开始') },
   completed: { tone: 'sub', icon: CircleCheck, label: () => t('已完成') },
   cancelled: { tone: 'sub', icon: CircleX, label: () => t('已取消') }
 } as const
@@ -196,6 +173,21 @@ export function taskSlots(rows: GanttRow[], start: number, end: number) {
 export function weekSpan(block: PlannedBlock, days: number[]) {
   const columns = days.flatMap((day, i) => (overlaps(block, day, localDay(day, 1)) ? [i + 1] : []))
   return columns.length ? { start: columns[0], length: columns.length } : null
+}
+
+export function hourSpan(
+  block: Pick<PlannedBlock, 'startAt' | 'endAt'>,
+  dayStart: number,
+  dayEnd: number
+): { leftPct: number; widthPct: number } | null {
+  const duration = dayEnd - dayStart
+  if (duration <= 0 || block.endAt <= dayStart || block.startAt >= dayEnd) return null
+  const clippedStart = Math.max(block.startAt, dayStart)
+  const clippedEnd = Math.min(block.endAt, dayEnd)
+  const leftPct = ((clippedStart - dayStart) / duration) * 100
+  const rawWidth = ((clippedEnd - clippedStart) / duration) * 100
+  const widthPct = Math.min(100 - leftPct, Math.max(0.5, rawWidth))
+  return { leftPct, widthPct }
 }
 
 export function toLocalInput(ms: number): string {

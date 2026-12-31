@@ -22,9 +22,16 @@ async function start() {
     document.documentElement.lang = getLocale()
   })
 
+  const bootFallback = (
+    <div className="calcode-boot-loader" role="status" aria-live="polite">
+      <div className="calcode-boot-spinner" aria-hidden="true" />
+      <span>CalCode</span>
+    </div>
+  )
+
   createRoot(rootElement).render(
     <StrictMode>
-      <Suspense fallback={null}>
+      <Suspense fallback={bootFallback}>
         {controller ? <MobileAppShell controller={controller} /> : <DesktopApp />}
       </Suspense>
     </StrictMode>

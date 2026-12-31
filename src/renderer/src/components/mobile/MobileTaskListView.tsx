@@ -7,6 +7,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Folder,
+  Loader2,
   MessageSquare,
   Plus,
   Search,
@@ -25,6 +26,7 @@ import {
   emptyFilters,
   filterTasks,
   formatStatusSelectionLabel,
+  hourSpan,
   isAllStatusesSelected,
   isDefaultStatusSelection,
   localDay,
@@ -54,12 +56,13 @@ interface MobileTaskListViewProps {
   focusId?: string | null
   openUnscheduledKey?: number
   onConsumeUnscheduled?: () => void
+  isLoading?: boolean
   isReadOnly?: boolean
   onQuickCreate?: () => void
   onSchedule?: (row: GanttRow) => void
   onSelectRow: (row: GanttRow, eventId?: string) => void
   onOpenSession: (rowId: string) => void
-  renderAdvanced: (rows: GanttRow[], ganttGroupBy?: 'tag' | 'project', initialScale?: '15min') => ReactNode
+  renderAdvanced: (rows: GanttRow[]) => ReactNode
 }
 
 export function TaskViewButtons({ view, onView }: Pick<MobileTaskListViewProps, 'view' | 'onView'>) {
@@ -86,6 +89,9 @@ export function TaskViewButtons({ view, onView }: Pick<MobileTaskListViewProps, 
   )
 }
 
+const GANTT_HOURS = Array.from({ length: 24 }, (_, h) => h)
+const GANTT_HOUR_COL_WIDTH = 44
+
 export function MobileTaskListView({
   toolbar,
   rows,
@@ -104,6 +110,7 @@ export function MobileTaskListView({
   focusId,
   openUnscheduledKey,
   onConsumeUnscheduled,
+  isLoading = false,
   isReadOnly = false,
   onQuickCreate
 }: MobileTaskListViewProps) {
@@ -114,21 +121,32 @@ export function MobileTaskListView({
     onConsumeUnscheduled?.()
   }, [openUnscheduledKey, onConsumeUnscheduled])
   const [search, setSearch] = useState(false)
-  const [advanced, setAdvanced] = useState<false | 'default' | '15min'>(false)
+  const [advanced, setAdvanced] = useState(false)
   const [ganttGroupBy, setGanttGroupBy] = useState<'tag' | 'project'>('tag')
+  const [ganttScale, setGanttScale] = useState<'day' | 'hour'>('day')
   const [folded, setFolded] = useState<Record<string, boolean>>({})
   const scroller = useRef<HTMLDivElement>(null)
+  const hourScroller = useRef<HTMLDivElement>(null)
   const matching = useMemo(() => filterTasks(rows, filters), [rows, filters])
   const firstDay = localDay(day)
   const days = taskWeek(firstDay)
   const end = localDay(firstDay, 1)
   const weekEnd = localDay(days[6], 1)
   const today = localDay(nowMs)
+  const calendar = view === 'calendar'
+  const hourGantt = !calendar && ganttScale === 'hour'
+  const showAdvanced = calendar && advanced
   const unscheduled = matching.filter((row) => !row.plannedBlocks?.length)
   const allDay = new Set(events.filter((e) => e.allDay).map((e) => e.eventId))
   const scheduled = matching.filter((row) =>
     row.plannedBlocks?.some((block) => overlaps(block, days[0], weekEnd))
   )
+  const ganttScheduled = hourGantt
+    ? matching.filter((row) => row.plannedBlocks?.some((block) => overlaps(block, firstDay, end)))
+    : scheduled
+  const nowHour = firstDay === today ? new Date(nowMs).getHours() : -1
+  const nowPct =
+    firstDay === today && end > firstDay ? ((nowMs - firstDay) / (end - firstDay)) * 100 : null
   const slots = view === 'calendar' ? taskSlots(scheduled, firstDay, end) : []
   const update = (changes: Partial<TaskFilters>) => onFilters({ ...filters, ...changes })
   const projectCounts = new Map<string, number>()
@@ -154,6 +172,27 @@ export function MobileTaskListView({
     if (target && target.getBoundingClientRect().bottom > el.getBoundingClientRect().bottom)
       target.scrollIntoView({ block: 'center' })
   }, [view, firstDay, focusId, filters, advanced])
+
+  useEffect(() => {
+    if (!hourGantt) return
+    const el = hourScroller.current
+    if (!el) return
+    let targetHour = 8
+    if (firstDay === today) {
+      targetHour = Math.max(0, new Date(nowMs).getHours() - 2)
+    } else {
+      let earliest: number | null = null
+      for (const row of ganttScheduled) {
+        for (const b of row.plannedBlocks) {
+          if (!overlaps(b, firstDay, end)) continue
+          const startHour = new Date(Math.max(b.startAt, firstDay)).getHours()
+          if (earliest === null || startHour < earliest) earliest = startHour
+        }
+      }
+      if (earliest !== null) targetHour = Math.max(0, Math.min(18, earliest - 1))
+    }
+    el.scrollLeft = targetHour * GANTT_HOUR_COL_WIDTH
+  }, [hourGantt, firstDay])
 
   const session = (row: GanttRow) =>
     row.sessionId && (
@@ -202,13 +241,15 @@ export function MobileTaskListView({
     )
   }
   const ganttItem = (row: GanttRow) => {
-    const blocks = row.plannedBlocks.filter((b) => overlaps(b, days[0], weekEnd))
+    const windowStart = hourGantt ? firstDay : days[0]
+    const windowEnd = hourGantt ? end : weekEnd
+    const blocks = row.plannedBlocks.filter((b) => overlaps(b, windowStart, windowEnd))
     const block = blocks.find((b) => overlaps(b, firstDay, end)) ?? blocks[0]
     const { tone, label } = taskStyles[row.status]
     return (
       <button
         key={row.rowId}
-        className={'tableline' + focus(row)}
+        className={'tableline' + (hourGantt ? ' is-hour' : '') + focus(row)}
         data-tone={tone}
         aria-label={[
           row.taskTitle,
@@ -221,20 +262,43 @@ export function MobileTaskListView({
         onClick={() => open(row, block)}
       >
         <span className="gtitle">{row.taskTitle}</span>
-        <span className="axis">
-          {blocks.map((b) => {
-            const span = weekSpan(b, days)
-            return (
-              span && (
-                <span
-                  key={b.eventId}
-                  className="spanbar"
-                  style={{ gridColumn: span.start + ' / span ' + span.length }}
-                />
+        {hourGantt ? (
+          <span
+            className={'axis is-hour' + (nowHour >= 0 ? ' has-now' : '')}
+            style={nowHour >= 0 ? ({ '--hour-col': nowHour } as CSSProperties) : undefined}
+          >
+            {nowPct !== null && (
+              <span className="nowline" aria-hidden="true" style={{ left: `${nowPct}%` }} />
+            )}
+            {blocks.map((b) => {
+              const span = hourSpan(b, firstDay, end)
+              return (
+                span && (
+                  <span
+                    key={b.eventId}
+                    className="spanbar is-hour"
+                    style={{ left: `${span.leftPct}%`, width: `${span.widthPct}%` }}
+                  />
+                )
               )
-            )
-          })}
-        </span>
+            })}
+          </span>
+        ) : (
+          <span className="axis">
+            {blocks.map((b) => {
+              const span = weekSpan(b, days)
+              return (
+                span && (
+                  <span
+                    key={b.eventId}
+                    className="spanbar"
+                    style={{ gridColumn: span.start + ' / span ' + span.length }}
+                  />
+                )
+              )
+            })}
+          </span>
+        )}
       </button>
     )
   }
@@ -248,7 +312,7 @@ export function MobileTaskListView({
     if (ganttGroupBy === 'tag') {
       const byTag = new Map<string, { name: string; items: GanttRow[] }>()
       const standalone: GanttRow[] = []
-      for (const row of scheduled) {
+      for (const row of ganttScheduled) {
         const tagName = row.tagName?.trim()
         if (!row.tagId && !tagName) {
           standalone.push(row)
@@ -267,7 +331,7 @@ export function MobileTaskListView({
       }
     } else {
       const byProject = new Map<string, GanttRow[]>()
-      for (const row of scheduled) {
+      for (const row of ganttScheduled) {
         const name = projectLabel(row)
         const list = byProject.get(name)
         if (list) list.push(row)
@@ -284,7 +348,7 @@ export function MobileTaskListView({
     return (
       <div key={key} className="branch">
         <button
-          className="groupname"
+          className={'groupname' + (hourGantt ? ' is-hour' : '')}
           aria-expanded={!collapsed}
           onClick={() => setFolded({ ...folded, [key]: !collapsed })}
         >
@@ -313,7 +377,7 @@ export function MobileTaskListView({
       <button
         aria-label={t('更多筛选条件')}
         aria-expanded={sheet === 'filter'}
-        className={'square' + (filterActive || advanced ? ' mark' : '')}
+        className={'square' + (filterActive ? ' mark' : '')}
         onClick={() => setSheet('filter')}
       >
         <SlidersHorizontal size={19} />
@@ -350,7 +414,7 @@ export function MobileTaskListView({
           <X size={15} />
         </button>
       )}
-      {advanced && (
+      {showAdvanced && (
         <button className="clear" onClick={() => setAdvanced(false)}>
           {t('返回简洁视图')}
           <X size={15} />
@@ -370,20 +434,38 @@ export function MobileTaskListView({
       />
     </div>
   )
-  const calendar = view === 'calendar'
-  const title = calendar
-    ? dayLabel(firstDay)
-    : [new Date(days[0]), new Date(days[6])].map((d) => d.getMonth() + 1 + '/' + d.getDate()).join(' – ')
-  const empty = <p className="empty">{t('没有符合筛选条件的任务')}</p>
+  const title =
+    calendar || hourGantt
+      ? dayLabel(firstDay)
+      : [new Date(days[0]), new Date(days[6])].map((d) => d.getMonth() + 1 + '/' + d.getDate()).join(' – ')
+  const empty =
+    isLoading && !rows.length ? (
+      <div
+        role="status"
+        aria-busy="true"
+        data-mobile-tasks-loading=""
+        className="space-y-2.5 py-4 animate-pulse"
+      >
+        <div className="h-14 rounded-2xl bg-[var(--m-soft)]" />
+        <div className="h-14 rounded-2xl bg-[var(--m-soft)]" />
+        <div className="h-14 rounded-2xl bg-[var(--m-soft)]" />
+        <p className="flex items-center justify-center gap-1.5 pt-1 text-xs text-[var(--sub)]">
+          <Loader2 size={14} className="animate-spin" />
+          <span>{t('加载中…')}</span>
+        </p>
+      </div>
+    ) : (
+      <p className="empty">{t('没有符合筛选条件的任务')}</p>
+    )
   return (
     <>
       <div
         ref={scroller}
-        data-work-view={advanced ? undefined : view}
-        className={'mw ' + (advanced ? 'shrink-0' : 'flex-1 min-h-0 mobile-scroll-y pb-4')}
+        data-work-view={showAdvanced ? undefined : view}
+        className={'mw ' + (showAdvanced ? 'shrink-0' : 'flex-1 min-h-0 mobile-scroll-y pb-4')}
       >
         {toolbar}
-        {!advanced && (
+        {!showAdvanced && (
           <div className="subbar">
             <button type="button" className="scope-pill" onClick={() => setSheet('project')}>
               <span>
@@ -396,17 +478,25 @@ export function MobileTaskListView({
         {tools}
         {searchField}
         {chips}
-        {!advanced && (
+        {!showAdvanced && (
           <div className="dayline">
-            <button className="step" aria-label={t('上一周')} onClick={() => onDay(localDay(firstDay, -7))}>
+            <button
+              className="step"
+              aria-label={hourGantt ? t('前一天') : t('上一周')}
+              onClick={() => onDay(localDay(firstDay, hourGantt ? -1 : -7))}
+            >
               <ChevronLeft size={16} />
             </button>
             <strong>{title}</strong>
-            <button className="step" aria-label={t('下一周')} onClick={() => onDay(localDay(firstDay, 7))}>
+            <button
+              className="step"
+              aria-label={hourGantt ? t('后一天') : t('下一周')}
+              onClick={() => onDay(localDay(firstDay, hourGantt ? 1 : 7))}
+            >
               <ChevronRight size={16} />
             </button>
             <span className="count">
-              {t('{0} 项', calendar ? new Set(slots.map((s) => s.row.rowId)).size : scheduled.length)}
+              {t('{0} 项', calendar ? new Set(slots.map((s) => s.row.rowId)).size : ganttScheduled.length)}
             </span>
             <button className="link" onClick={() => onDay(today)}>
               {t('今天')}
@@ -419,7 +509,7 @@ export function MobileTaskListView({
             )}
           </div>
         )}
-        {!advanced &&
+        {!showAdvanced &&
           (calendar ? (
             <>
               <div className="week">
@@ -488,7 +578,11 @@ export function MobileTaskListView({
               </div>
             </>
           ) : (
-            <div className="sectionwrap" style={{ '--col': days.indexOf(firstDay) } as CSSProperties}>
+            <div
+              className="sectionwrap"
+              data-mobile-gantt-scale={ganttScale}
+              style={{ '--col': days.indexOf(firstDay) } as CSSProperties}
+            >
               <div className="gtoolbar">
                 <div className="mobile-segments" role="group">
                   {(
@@ -508,35 +602,28 @@ export function MobileTaskListView({
                     </button>
                   ))}
                 </div>
-                <button type="button" className="link ml-auto min-w-11" data-mobile-gantt-shortcut="15min"
-                  onClick={() => setAdvanced('15min')}>
-                  {t('15分')}
-                </button>
-              </div>
-              <div className="tableline">
-                <strong className="sub">{t('任务名称')}</strong>
-                <div className="axis">
-                  {days.map((d) => (
+                <div className="mobile-segments" role="group">
+                  {(
+                    [
+                      ['day', t('按天')],
+                      ['hour', t('按小时')]
+                    ] as const
+                  ).map(([id, label]) => (
                     <button
-                      className="daypick"
-                      key={d}
-                      aria-pressed={d === firstDay}
-                      onClick={() => {
-                        onDay(d)
-                        switchView('calendar')
-                      }}
+                      type="button"
+                      key={id}
+                      data-mobile-gantt-scale-btn={id}
+                      aria-pressed={ganttScale === id}
+                      onClick={() => setGanttScale(id)}
                     >
-                      <span>
-                        {new Date(d).toLocaleDateString(getLocale(), { weekday: 'narrow' })}
-                        <b>{new Date(d).getDate()}</b>
-                      </span>
+                      {label}
                     </button>
                   ))}
                 </div>
               </div>
               <div className="glegend">
                 {statuses
-                  .filter((status) => scheduled.some((r) => r.status === status))
+                  .filter((status) => ganttScheduled.some((r) => r.status === status))
                   .map((status) => (
                     <span data-tone={taskStyles[status].tone} key={status}>
                       <i />
@@ -544,12 +631,59 @@ export function MobileTaskListView({
                     </span>
                   ))}
               </div>
-              {groups.map(group)}
-              {!groups.length && empty}
+              {hourGantt ? (
+                <>
+                  <div className="gantt-hour-scroll" ref={hourScroller}>
+                    <div className="gantt-hour-inner">
+                      <div className="tableline is-hour">
+                        <strong className="sub">{t('任务名称')}</strong>
+                        <div className="axis is-hour">
+                          {GANTT_HOURS.map((h) => (
+                            <span
+                              key={h}
+                              className={'hourpick' + (h === nowHour ? ' is-now' : '')}
+                            >
+                              {String(h).padStart(2, '0')}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                      {groups.map(group)}
+                    </div>
+                  </div>
+                  {!groups.length && empty}
+                </>
+              ) : (
+                <>
+                  <div className="tableline">
+                    <strong className="sub">{t('任务名称')}</strong>
+                    <div className="axis">
+                      {days.map((d) => (
+                        <button
+                          className="daypick"
+                          key={d}
+                          aria-pressed={d === firstDay}
+                          onClick={() => {
+                            onDay(d)
+                            switchView('calendar')
+                          }}
+                        >
+                          <span>
+                            {new Date(d).toLocaleDateString(getLocale(), { weekday: 'narrow' })}
+                            <b>{new Date(d).getDate()}</b>
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {groups.map(group)}
+                  {!groups.length && empty}
+                </>
+              )}
             </div>
           ))}
       </div>
-      {advanced && renderAdvanced(matching, ganttGroupBy, advanced === '15min' ? '15min' : undefined)}
+      {showAdvanced && renderAdvanced(matching)}
       <MobileBottomSheet
         isOpen={!!sheet}
         title={sheet === 'filter' ? t('更多筛选条件') : sheet === 'project' ? t('全部项目') : t('未排期')}
@@ -574,16 +708,18 @@ export function MobileTaskListView({
           {sheet === 'unscheduled' && <div className="sectionwrap">{unscheduled.map(listItem)}</div>}
           {sheet === 'filter' && (
             <>
-              <button
-                className="pick"
-                onClick={() => {
-                  setAdvanced(advanced ? false : 'default')
-                  close()
-                }}
-              >
-                {advanced ? t('返回简洁视图') : calendar ? t('时间网格') : t('高级甘特图')}
-                <ChevronRight size={16} />
-              </button>
+              {calendar && (
+                <button
+                  className="pick"
+                  onClick={() => {
+                    setAdvanced(!advanced)
+                    close()
+                  }}
+                >
+                  {advanced ? t('返回简洁视图') : t('时间网格')}
+                  <ChevronRight size={16} />
+                </button>
+              )}
               <div className="grid grid-cols-2 gap-2 my-2">
                 <select
                   className="mobile-search-field px-2"

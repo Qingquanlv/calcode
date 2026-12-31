@@ -35,8 +35,14 @@ class CalCodeBridge(
 ) {
     private var secureStorageEncrypted = false
 
-    private val securePrefs: SharedPreferences by lazy {
-        try {
+    private fun fallbackPrefs(): SharedPreferences =
+        context.getSharedPreferences("calcode_remote_fallback", Context.MODE_PRIVATE)
+
+    private var activeSecurePrefs: SharedPreferences? = null
+
+    private fun resolveSecurePrefs(): SharedPreferences {
+        activeSecurePrefs?.let { return it }
+        val prefs = try {
             val masterKey = MasterKey.Builder(context)
                 .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
                 .build()
@@ -52,7 +58,22 @@ class CalCodeBridge(
         } catch (err: Throwable) {
             secureStorageEncrypted = false
             Log.w("CalCodeBridge", "EncryptedSharedPreferences unavailable; falling back to private prefs", err)
-            context.getSharedPreferences("calcode_remote_fallback", Context.MODE_PRIVATE)
+            fallbackPrefs()
+        }
+        activeSecurePrefs = prefs
+        return prefs
+    }
+
+    private fun <T> withSecurePrefs(block: (SharedPreferences) -> T): T {
+        return try {
+            block(resolveSecurePrefs())
+        } catch (err: Throwable) {
+            // Keystore keys can become invalid after OS/backup restore; degrade to private prefs instead of throwing.
+            secureStorageEncrypted = false
+            val fallback = fallbackPrefs()
+            activeSecurePrefs = fallback
+            Log.w("CalCodeBridge", "Secure prefs operation failed; falling back to private prefs", err)
+            block(fallback)
         }
     }
 
@@ -68,24 +89,24 @@ class CalCodeBridge(
     @JavascriptInterface
     fun isSecureStorageEncrypted(): Boolean {
         // Trigger lazy initialization so the reported status is accurate
-        securePrefs
+        resolveSecurePrefs()
         return secureStorageEncrypted
     }
 
     @JavascriptInterface
     fun getSecureItem(key: String): String? {
-        return securePrefs.getString(key, null)
+        return withSecurePrefs { it.getString(key, null) }
     }
 
     @JavascriptInterface
     fun setSecureItem(key: String, value: String): Boolean {
-        securePrefs.edit().putString(key, value).apply()
+        withSecurePrefs { it.edit().putString(key, value).apply() }
         return true
     }
 
     @JavascriptInterface
     fun removeSecureItem(key: String): Boolean {
-        securePrefs.edit().remove(key).apply()
+        withSecurePrefs { it.edit().remove(key).apply() }
         return true
     }
 
