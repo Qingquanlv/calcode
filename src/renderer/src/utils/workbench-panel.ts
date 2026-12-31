@@ -8,7 +8,6 @@ export interface PanelRoute {
   tab: PanelTab
   threadId: PanelThreadId
   reviewKey: string | null
-  windowId: string | null
   sourceRowId?: string | null
   scrollTop?: number
 }
@@ -26,9 +25,9 @@ export type PanelAction =
   | { type: 'set_open'; open: boolean }
   | { type: 'set_width'; widthPx: number; viewportWidth?: number }
   | { type: 'reset_width' }
-  | { type: 'open_inbox'; windowId?: string | null }
+  | { type: 'open_inbox' }
   | { type: 'open_chat'; threadId: PanelThreadId }
-  | { type: 'open_review'; threadId: PanelThreadId; reviewKey: string; windowId?: string | null }
+  | { type: 'open_review'; threadId: PanelThreadId; reviewKey: string }
   | { type: 'push_source'; sourceRowId: string; scrollTop?: number }
   | { type: 'push_side'; scrollTop?: number }
   | { type: 'pop_detail' }
@@ -60,7 +59,6 @@ export function createInitialPanelState(opts?: {
       tab: 'chat',
       threadId: 'main',
       reviewKey: null,
-      windowId: null,
       sourceRowId: null,
       scrollTop: 0
     },
@@ -87,8 +85,7 @@ export function reducePanel(state: PanelState, action: PanelAction): PanelState 
         staleSelectionNotice: null,
         current: {
           ...state.current,
-          tab: 'inbox',
-          windowId: action.windowId ?? state.current.windowId
+          tab: 'inbox'
         }
       }
     case 'open_chat':
@@ -101,7 +98,6 @@ export function reducePanel(state: PanelState, action: PanelAction): PanelState 
           tab: 'chat',
           threadId: action.threadId,
           reviewKey: null,
-          windowId: state.current.windowId,
           sourceRowId: null,
           scrollTop: 0
         }
@@ -116,7 +112,6 @@ export function reducePanel(state: PanelState, action: PanelAction): PanelState 
           tab: 'chat',
           threadId: action.threadId,
           reviewKey: action.reviewKey,
-          windowId: action.windowId ?? state.current.windowId,
           sourceRowId: null,
           scrollTop: 0
         }

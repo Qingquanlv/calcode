@@ -1,14 +1,12 @@
 import { t } from './i18n'
 import type {
   CalendarEventAutomation,
-  CalendarEventItem,
   GanttRow,
   TagRecord,
   TaskChatState,
   TriageQueueItem
 } from './types'
 
-export type WorkEvent = Pick<CalendarEventItem, 'eventId' | 'title' | 'startAt' | 'endAt' | 'reviewScope'>
 export type WorkTask = Pick<
   CalendarEventAutomation,
   | 'eventId'
@@ -23,13 +21,14 @@ export type WorkTask = Pick<
   | 'autoCreateSession'
   | 'closedAt'
 > & { title: string; endAt: number; queueReason?: string }
+
 export interface WorkSnapshot {
-  events: WorkEvent[]
   tasks: WorkTask[]
   completedManualEventIds?: string[]
   tags: TagRecord[]
   projects?: Array<{ id: string; name: string }>
 }
+
 export interface ReviewEntry {
   key: string
   title: string
@@ -38,13 +37,12 @@ export interface ReviewEntry {
   projectId?: string | null
   item?: TriageQueueItem
   chat?: { thread: 'main'; reason: 'question' | 'error' }
-  at?: number
-  windowId?: string
   minutes: number
   range?: HumanReviewRange
   readyAt: number
   impact: number
 }
+
 export function needsAttention(entry: ReviewEntry) {
   return Boolean(entry.chat || entry.item)
 }
@@ -53,53 +51,28 @@ export function reviewReason(entry: ReviewEntry) {
   if (entry.chat) {
     return entry.chat.reason === 'question' ? t('待答复') : t('已报错')
   }
-  if (!entry.item) return t('预计')
+  if (!entry.item) return t('待人工介入')
   switch (entry.item.category) {
-    case 'answered': case 'ready_review': return t('待验收')
-    case 'questioning': return t('待答复')
-    case 'error': return t('已报错')
-    default: return t('待人工介入')
+    case 'answered':
+    case 'ready_review':
+      return t('待验收')
+    case 'questioning':
+      return t('待答复')
+    case 'error':
+      return t('已报错')
+    default:
+      return t('待人工介入')
   }
 }
-export interface ReviewWindow extends WorkEvent {
-  entries: (ReviewEntry & { at: number })[]
-  used: number
-  capacity: number
-  available: number
-  bufferMinutes?: number
-}
-export function inScope(scope: string | null | undefined, task: Pick<ReviewEntry, 'tagId' | 'projectId'>) {
-  return (
-    scope === 'all' ||
-    !!(task.tagId && scope === `tag:${task.tagId}`) ||
-    !!(task.projectId && scope === `project:${task.projectId}`)
-  )
-}
 
-const minute = 60_000
 export function buildReviewAgenda(
-  { events, tasks, tags, completedManualEventIds = [] }: WorkSnapshot,
+  { tasks, tags, completedManualEventIds = [] }: WorkSnapshot,
   items: TriageQueueItem[],
   now: number,
   chatStates: Readonly<Record<string, TaskChatState>> = {}
 ) {
-  const windows: ReviewWindow[] = events
-    .filter((e) => e.reviewScope && e.endAt > now && e.endAt > e.startAt)
-    .sort((a, b) => a.startAt - b.startAt || a.endAt - b.endAt || a.eventId.localeCompare(b.eventId))
-    .map((e) => {
-      const capacity = Math.floor((e.endAt - e.startAt) / minute)
-      return {
-        ...e,
-        entries: [],
-        used: 0,
-        available: 0,
-        capacity,
-        // The smallest review takes five minutes. Keep shorter windows usable.
-        bufferMinutes: capacity >= 25 ? Math.round(capacity * 0.2) : 0
-      }
-    })
   const taskMap = new Map(tasks.map((task) => [task.eventId, task]))
-  const tagProjects = new Map(tags.map((t) => [t.id, t.projectId]))
+  const tagProjects = new Map(tags.map((tag) => [tag.id, tag.projectId]))
   const impact = new Map<string, number>()
   const closed = (task?: WorkTask) =>
     task?.closedAt || ['cancelled', 'completed', 'dropped'].includes(task?.runState ?? '')
@@ -112,7 +85,7 @@ export function buildReviewAgenda(
   }
   for (const task of tasks) {
     if (closed(task) || !task.dependsOnEventIds?.length) continue
-    const remaining = [...new Set(task.dependsOnEventIds)].filter(id => !completed.has(id))
+    const remaining = [...new Set(task.dependsOnEventIds)].filter((id) => !completed.has(id))
     if (remaining.length !== 1) continue
     const [id] = remaining
     impact.set(id, (impact.get(id) ?? 0) + 1)
@@ -137,8 +110,9 @@ export function buildReviewAgenda(
   }
   for (const [key, item] of latest) {
     const task = taskMap.get(key)
-    if (closed(task) || ['cancelled', 'completed', 'dropped'].includes(item.automation?.runState ?? ''))
+    if (closed(task) || ['cancelled', 'completed', 'dropped'].includes(item.automation?.runState ?? '')) {
       continue
+    }
     const tagId = task ? task.tagId : item.tagId
     queue.push({
       key,
@@ -161,34 +135,6 @@ export function buildReviewAgenda(
       })
     })
   }
-  const horizon = windows.reduce((last, w) => Math.max(last, w.endAt), now)
-  for (const task of tasks) {
-    const key = task.eventId
-    if (
-      closed(task) ||
-      latest.has(key) ||
-      !task.autoCreateSession ||
-      task.endAt <= now ||
-      task.endAt > horizon ||
-      !(
-        task.runState === 'running' ||
-        task.runState === 'queued' ||
-        (!task.runState && ['running', 'pending', 'preparing', 'queued'].includes(task.status))
-      )
-    )
-      continue
-    queue.push({
-      key,
-      title: task.title,
-      tagId: task.tagId,
-      tagName: task.tagName,
-      projectId: task.projectId ?? tagProjects.get(task.tagId ?? ''),
-      readyAt: task.endAt,
-      minutes: 10,
-      range: estimateHumanReviewRange({ kind: 'code_review' }),
-      impact: impact.get(key) ?? 0
-    })
-  }
   const rank = (e: ReviewEntry) =>
     e.chat ? 0 : !e.item ? 2 : ['ready_review', 'answered'].includes(e.item.category) ? 1 : 0
   queue.sort(
@@ -200,53 +146,7 @@ export function buildReviewAgenda(
       a.readyAt - b.readyAt ||
       a.key.localeCompare(b.key)
   )
-  // One person, even when different calendar windows overlap. Keep gaps usable by shorter reviews.
-  const occupied: { at: number; end: number }[] = []
-  const pending: ReviewEntry[] = []
-  // Intervals are disjoint and sorted by start (and therefore also by end).
-  const firstBusyAfter = (time: number) => {
-    let left = 0
-    let right = occupied.length
-    while (left < right) {
-      const mid = (left + right) >>> 1
-      if (occupied[mid].end <= time) left = mid + 1
-      else right = mid
-    }
-    return left
-  }
-  for (const entry of queue) {
-    const duration = entry.minutes * minute
-    const slot = windows.find((w) => {
-      if (w.used + entry.minutes > w.capacity - (w.bufferMinutes ?? 0) || !inScope(w.reviewScope, entry)) return false
-      let at = Math.max(w.startAt, Math.ceil(entry.readyAt / minute) * minute)
-      let index = firstBusyAfter(at)
-      while (index < occupied.length && occupied[index].at < at + duration) {
-        at = occupied[index++].end
-        if (at + duration > w.endAt) return false
-      }
-      if (at + duration > w.endAt) return false
-      entry.at = at
-      entry.windowId = w.eventId
-      w.entries.push({ ...entry, at })
-      w.used += entry.minutes
-      occupied.splice(index, 0, { at, end: at + duration })
-      return true
-    })
-    if (!slot && needsAttention(entry)) pending.push(entry)
-  }
-  for (const window of windows) {
-    window.entries.sort((a, b) => a.at - b.at)
-    const start = Math.max(window.startAt, Math.ceil(now / minute) * minute)
-    let free = window.endAt - start
-    for (let i = firstBusyAfter(start); i < occupied.length && occupied[i].at < window.endAt; i++) {
-      free -= Math.min(window.endAt, occupied[i].end) - Math.max(start, occupied[i].at)
-    }
-    window.available = Math.max(0, Math.floor(free / minute))
-  }
-  const attention = queue.filter(needsAttention).sort((a, b) =>
-    (a.at ?? Number.MAX_SAFE_INTEGER) - (b.at ?? Number.MAX_SAFE_INTEGER)
-  )
-  return { windows, pending, attention }
+  return { attention: queue.filter(needsAttention) }
 }
 
 /** Match real decision records even if a refreshed board has assigned a different row ID. */
@@ -274,7 +174,10 @@ export function indexAttention(entries: ReviewEntry[], rows: GanttRow[]) {
     const row = item && (byEvent.get(entry.key) ?? rowIds.get(item.rowId))
     if (item && row) byRow.set(row.rowId, item)
     else standalone.push(entry)
-    for (const [map, id] of [[byTag, entry.tagId ?? row?.tagId], [byProject, entry.projectId ?? row?.projectId]] as const) {
+    for (const [map, id] of [
+      [byTag, entry.tagId ?? row?.tagId],
+      [byProject, entry.projectId ?? row?.projectId]
+    ] as const) {
       if (!id) continue
       const list = map.get(id)
       if (list) list.push(entry)

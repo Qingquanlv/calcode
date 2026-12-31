@@ -1,4 +1,4 @@
-import { ALL_REVIEWS, AttentionChips, clockTime, groupAttention, shortDate, type Workbench } from './Workbench'
+import { AttentionChips, clockTime, groupAttention, type Workbench } from './Workbench'
 import { ganttWindow, layoutGanttGroups, type GanttWindow } from '../utils/gantt-window'
 import { t } from '../../../shared/i18n'
 import { memo, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
@@ -202,30 +202,6 @@ export function GanttTimeline({
   const visibleEnd = Math.min(rangeEnd, visibleStart + viewportWidth * msPerPixel)
   const nowGeo = computeBarGeometry(nowMs, nowMs, rangeStart, rangeEnd, totalWidthPx, 1)
 
-  const dependencyLines = useMemo(()=>{
-    const selected = workbench?.selected
-    if (!selected || !workbench?.affected.size) return null
-    const mark = workbench.marks.get(selected.key)
-    if (!mark) return null
-    let sourceY: number | undefined
-    const targets: {x:number;y:number;key:string}[] = []
-    for (const card of visible.cards) {
-      card.rows.forEach((row,index)=>{
-        const y = card.rowsTop + card.beforeRows + (index+0.5)*TASK_ROW_HEIGHT
-        for (const block of row.plannedBlocks) {
-          if (block.eventId===selected.key) sourceY=y
-          if (workbench.affected.has(block.eventId)) {
-            targets.push({x:(block.startAt-rangeStart)/msPerPixel,y,key:block.eventId})
-          }
-        }
-      })
-    }
-    const x = (mark.at+mark.minutes*60000-rangeStart)/msPerPixel
-    if (sourceY===undefined || x<0 || x>totalWidthPx) return null
-    return targets.filter(target=>target.x>=x && target.x<=totalWidthPx).map(target=>
-      <path key={target.key} d={`M${x} ${sourceY} V${target.y} H${target.x} l-4 -3 m4 3 l-4 3`}
-        fill="none" stroke="#9464DC" strokeWidth={1.25} />)
-  },[visible,workbench?.selected,workbench?.affected,workbench?.marks,rangeStart,msPerPixel,totalWidthPx])
   const gridBackdrop = useMemo(() => {
     // A midnight cut can shorten even the first slot. Restart the repeating
     // background after each partial slot so its lines still match the ruler.
@@ -267,7 +243,6 @@ export function GanttTimeline({
       className="flex-1 min-w-0 overflow-x-auto overflow-y-hidden pr-3 pt-3 pb-6 relative"
     >
       <div style={{ width: totalWidthPx }} className="relative">
-        {dependencyLines && <svg aria-hidden="true" className="absolute inset-0 h-full w-full pointer-events-none z-20">{dependencyLines}</svg>}
         {/* Continuous #3370FF Today/Now Vertical Indicator Line */}
         {nowGeo.visible && (
           <div
@@ -313,10 +288,9 @@ export function GanttTimeline({
                         {first && <button
                           type="button"
                           title={waiting.map(entry => entry.title).join('\n')}
-                          onClick={() => workbench.open('review', first.windowId ?? ALL_REVIEWS, first.key)}
+                          onClick={() => workbench.open('review', first.key)}
                           className="cursor-pointer font-medium text-amber-700 hover:underline">
                           {t('需要我')} {waiting.length}
-                          {!showChips && first.at && <span className="ml-2 text-violet-700" title={shortDate(first.at)}>{clockTime(first.at)}</span>}
                         </button>}
                       </div>
                     )}
@@ -374,22 +348,6 @@ export function GanttTimeline({
 
                       {workbench && row.plannedBlocks.some(b => workbench.affected.has(b.eventId)) &&
                         <div className="absolute inset-0 pointer-events-none bg-amber-100/50"/>}
-                      {workbench?.agenda.windows.map(w => {
-                        const geo = computeBarGeometry(w.startAt,w.endAt,rangeStart,rangeEnd,totalWidthPx)
-                        return geo.visible && <span key={w.eventId} style={{left:geo.left,width:geo.width}}
-                          className="absolute inset-y-0 bg-violet-400/10 pointer-events-none" />
-                      })}
-                      {row.plannedBlocks.map(block => {
-                        const mark = workbench?.marks.get(block.eventId)
-                        if (!workbench || !mark) return null
-                        const geo = computeBarGeometry(mark.at,mark.at+60000*mark.minutes,rangeStart,rangeEnd,totalWidthPx,6)
-                        return geo.visible && <button type="button" key={block.eventId} title={t('集中验收')}
-                          style={{left:geo.left,width:geo.width,background:mark.item?'#B7A2ED':'repeating-linear-gradient(135deg,#B7A2ED 0 3px,#F1ECFF 3px 6px)'}}
-                          className="absolute z-30 h-4 top-1/2 -translate-y-1/2 rounded-sm cursor-pointer hover:ring-2 ring-violet-500"
-                          onClick={e=>{e.stopPropagation();workbench.open('review',mark.windowId,mark.key)}}>
-                          <span className="absolute text-[10px] text-violet-700 left-full pl-1 top-0 whitespace-nowrap">{t('{0} 分',mark.minutes)}</span>
-                        </button>
-                      })}
                       {/* Layer 1: Calendar Planned Blocks (dashed light blue) */}
                       {row.plannedBlocks.map((block) => {
                         const geo = computeBarGeometry(

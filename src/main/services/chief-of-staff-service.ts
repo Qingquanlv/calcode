@@ -78,7 +78,6 @@ export class ChiefOfStaffService {
     return events.some(
       (ev) =>
         !ev.allDay &&
-        !ev.reviewScope &&
         !automationIds.has(ev.eventId) &&
         ev.startAt <= nowMs &&
         nowMs < ev.endAt
@@ -95,7 +94,6 @@ export class ChiefOfStaffService {
     const snap = workSnapshot(cache)
     const chats = this.deps.getChatStates?.() ?? {}
     const agenda = buildReviewAgenda(snap, items, input.nowMs, chats)
-    const activeWindow = agenda.windows[0]
     const automations = cache.listCalendarAutomations()
     const activeConcurrency = automations.filter(a =>
       !a.closedAt && (a.runState === 'running' || a.status === 'running')).length
@@ -141,8 +139,8 @@ export class ChiefOfStaffService {
       headline,
       metrics: {
         waitingCount: waiting,
-        windowUsedMin: activeWindow?.used ?? 0,
-        windowTotalMin: activeWindow?.capacity ?? 0,
+        windowUsedMin: 0,
+        windowTotalMin: 0,
         flowEfficiencyPct: this.deps.getFlowEfficiencyPct?.(input.nowMs, input.kind) ?? null,
         activeConcurrency,
         pendingMemories

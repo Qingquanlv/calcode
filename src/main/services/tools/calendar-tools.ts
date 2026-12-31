@@ -1,4 +1,3 @@
-import { validScope } from '../workbench'
 import type {
   AgentEffortLevel,
   CalendarAutomationSnapshot,
@@ -58,7 +57,6 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
-          reviewScope: { type:'string', description:'仅集中验收日程使用，跨标签为 all，指定范围为 tag:ID 或 project:ID。勿同时指定自动化任务。' },
           projectName: {
             type: 'string',
             description: '项目名，无则留空'
@@ -171,7 +169,6 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '来自 list_calendar_events 的 eventId'
           },
-          reviewScope: { type:'string', description:'集中验收范围 all、tag:ID 或 project:ID，传空字符串取消集中验收，省略则保持。' },
           projectName: {
             type: 'string',
             description: '可选项目名'
@@ -284,7 +281,6 @@ export function executeCalendarTool(
         truncated: events.length > 120,
         events: events.slice(0, 120).map((ev) => ({
           eventId: ev.eventId,
-          reviewScope: ev.reviewScope,
           projectName: ev.projectName,
           title: ev.title,
           priority: automationsByEventId.get(ev.eventId)?.priority ?? 'P1',
@@ -417,14 +413,11 @@ export function executeCalendarTool(
         rawArgs.launchMode ||
         hasExplicitExecutionSkill
     )
-    const reviewScope = typeof rawArgs.reviewScope === 'string' ? rawArgs.reviewScope : undefined
-    if (rawArgs.reviewScope != null && (!reviewScope || allDay || hasAutomation ||
-        (reviewScope !== 'all' && !validScope(ctx.cache,reviewScope)))) throw new Error(t('集中验收仅适用于不含自动化任务的分时日程'))
     let created: ReturnType<typeof ctx.cache.createLocalCalendarEvent>
     try {
       created = ctx.cache.runInTransaction(() => {
         const item = ctx.cache.createLocalCalendarEvent({
-          projectName, title, startAt, endAt, allDay, notes, calendarName, reviewScope
+          projectName, title, startAt, endAt, allDay, notes, calendarName
         })
         if (hasAutomation) {
           ctx.cache.upsertCalendarAutomation(item.eventId, {
@@ -491,7 +484,6 @@ export function executeCalendarTool(
         created: true,
         source: 'local_sqlite',
         eventId: created.eventId,
-        reviewScope,
         title: created.title,
         projectName: created.projectName,
         priority: priority ?? 'P1',
@@ -534,7 +526,6 @@ export function executeCalendarTool(
     const span: CalendarMutationSpan =
       rawArgs.span === 'futureEvents' ? 'futureEvents' : 'thisEvent'
     const previousPayload = {
-      ...(existing.reviewScope || rawArgs.reviewScope !== undefined ? {reviewScope:existing.reviewScope ?? null} : {}),
       projectName: existing.projectName ?? '',
       title: existing.title,
       startAt: existing.startAt,
@@ -627,9 +618,6 @@ export function executeCalendarTool(
       nextAllowEarlyStart !== undefined ||
       nextDependsOnEventIds !== undefined
 
-    const reviewScope = rawArgs.reviewScope === undefined ? existing.reviewScope : rawArgs.reviewScope || null
-    if (reviewScope != null && (typeof reviewScope !== 'string' || hasAutomationUpdate || existingAuto || allDay ||
-      (reviewScope !== 'all' && !validScope(ctx.cache,reviewScope)))) throw new Error(t('集中验收仅适用于不含自动化任务的分时日程'))
     let updated: ReturnType<typeof ctx.cache.updateLocalCalendarEvent>
     try {
       updated = ctx.cache.runInTransaction(() => {
@@ -638,7 +626,6 @@ export function executeCalendarTool(
           baseEventId: existing.baseEventId,
           occurrenceAt: existing.occurrenceAt,
           span,
-          reviewScope,
           projectName,
           title,
           startAt,
@@ -737,7 +724,6 @@ export function executeCalendarTool(
       result: {
         source: 'local_sqlite',
         eventId: updated.eventId,
-        reviewScope,
         title: updated.title,
         projectName: updated.projectName,
         priority: effectivePriority,

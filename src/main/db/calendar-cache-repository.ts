@@ -1382,7 +1382,6 @@ export class CalendarCacheRepository {
     const cleanProj = input.projectName?.trim()
     const cleanTitle = input.title.trim()
     const normalizedInput: CreateCalendarEventInput = {
-      ...(input.reviewScope && { reviewScope: input.reviewScope }),
       projectName: cleanProj,
       title: cleanTitle,
       startAt: input.startAt,
@@ -1416,14 +1415,9 @@ export class CalendarCacheRepository {
     const draft = local.pendingOps.find((op) => op.kind === 'create' && op.tempId === eventId)
     const cleanProj = input.projectName?.trim()
     const cleanTitle = input.title.trim()
-    const previous = local.pendingOps.find(op => op.kind !== 'delete' && pendingEventId(op) === eventId)
-    if (input.reviewScope === undefined && previous && previous.kind !== 'delete') {
-      input = { ...input, reviewScope: previous.input.reviewScope }
-    }
     let nextOps: PendingCalendarOp[]
     if (draft?.kind === 'create') {
       const edited: CreateCalendarEventInput = {
-        ...(input.reviewScope && { reviewScope: input.reviewScope }),
         projectName: cleanProj,
         title: cleanTitle,
         startAt: input.startAt,
@@ -1532,7 +1526,6 @@ export class CalendarCacheRepository {
       notes: row.notes,
       isRecurring: Boolean(row.is_recurring),
       occurrenceAt: row.occurrence_at ?? undefined,
-      ...(row.review_scope && { reviewScope: row.review_scope }),
       isReadOnly: Boolean(row.is_read_only)
     }))
   }
@@ -1593,7 +1586,7 @@ export class CalendarCacheRepository {
       // A display placeholder must never become a project name or a matching key.
       const previous = findKey.get(event.eventId)
       const linked = previous?.explicit_task || auto?.tag_id || auto?.agent_tool || auto?.created_session_id
-      if (event.reviewScope || (!projectName && !linked) || !event.title.trim()) {
+      if ((!projectName && !linked) || !event.title.trim()) {
         removed.add(event.eventId)
         continue
       }
@@ -1650,7 +1643,6 @@ export class CalendarCacheRepository {
       return (
         !old ||
         old.projectName !== ev.projectName ||
-        old.reviewScope !== ev.reviewScope ||
         old.title !== ev.title ||
         old.calendarName !== ev.calendarName ||
         old.startAt !== ev.startAt ||
@@ -1715,7 +1707,7 @@ export class CalendarCacheRepository {
           ev.notes ?? '',
           ev.isRecurring ? 1 : 0,
           ev.occurrenceAt ?? null,
-          ev.reviewScope ?? null,
+          null,
           ev.isReadOnly ? 1 : 0,
           now
         )

@@ -151,19 +151,10 @@ describe('Task 2: review version verification, safe queue advance, and ETR range
     expect(calibrated.maxMinutes).toBeGreaterThanOrEqual(smallGreenDiff.maxMinutes)
   })
 
-  it('populates honest range estimates and 20% window buffers in buildReviewAgenda', () => {
+  it('populates honest range estimates in buildReviewAgenda', () => {
     const now = Date.UTC(2026, 11, 28, 10, 0)
     const agenda = buildReviewAgenda(
       {
-        events: [
-          {
-            eventId: 'win-1',
-            title: '集中验收',
-            startAt: now,
-            endAt: now + 60 * 60_000,
-            reviewScope: 'all'
-          }
-        ],
         tasks: [],
         tags: []
       },
@@ -171,7 +162,6 @@ describe('Task 2: review version verification, safe queue advance, and ETR range
       now,
       { main: 'question' }
     )
-    expect(agenda.windows[0].bufferMinutes).toBe(12)
     expect(agenda.attention[0].range).toBeDefined()
     expect(agenda.attention[0].range!.minMinutes).toBeLessThan(agenda.attention[0].range!.maxMinutes)
   })
