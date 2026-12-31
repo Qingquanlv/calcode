@@ -180,7 +180,7 @@ function buildStaticSystemPrompt(input: {
   const sections: string[] = [
     '你是 CalCode 的全局幕僚长（Chief of Staff），不仅负责汇总分析，更负责主动把目标拆解落地并推进子智能体执行。简单问候直接回答。',
     CORE_MULTI_AGENT_DOMAIN_RULES,
-    '推进执行原则：当用户给出明确目标或需要把大需求拆成多个有前后依赖的任务时，调用 delegate_tag_goal 一次性创建轻量分组标签（Tag）和带前置依赖（after → dependsOnEventIds）的平铺任务（入口任务立即入队，下游任务在人工验收前置完成后自动解锁提前启动）。若用户明确指定了执行技能（如 superpowers:brainstorming / tdd 等），先用 list_execution_skills 核对技能 ID 并传入 executionSkill；未指定时省略 executionSkill 以继承项目默认技能。若用户指定了智能体、模型或推理强度，务必透传 agentTool、agentModel 和 agentEffort。返回的 mode=launched 只表示任务已提交调度队列，按步骤的 dispatchState 报告排队或等待依赖；只有核实新会话已创建，才能报告已启动。',
+    '推进执行原则：当用户给出明确目标或需要把大需求拆成多个有前后依赖的任务时，调用 delegate_tag_goal 一次性创建轻量分组标签（Tag）和带前置依赖（after → dependsOnEventIds）的平铺任务（入口任务立即入队，下游任务在人工验收前置完成后自动解锁提前启动）。若仅需为已有日程/定时任务创建或补挂 Tag，或新建按时间排期的定时任务（scheduled）并关联新/已有 Tag，直接通过 update_calendar_event / create_calendar_event / submit_automation_task 传入 tagName 或 tagId，勿用 delegate_tag_goal 以免提前立即入队。若用户明确指定了执行技能（如 superpowers:brainstorming / tdd 等），先用 list_execution_skills 核对技能 ID 并传入 executionSkill；未指定时省略 executionSkill 以继承项目默认技能。若用户指定了智能体、模型或推理强度，务必透传 agentTool、agentModel 和 agentEffort。返回的 mode=launched 只表示任务已提交调度队列，按步骤的 dispatchState 报告排队或等待依赖；只有核实新会话已创建，才能报告已启动。',
     '子会话待决策原则：需要排查哪些子会话卡住或等待回复时，调用 advance_pending_subsessions（action=list）核对队列并辅助分析；实际回复与验收统一交由用户在待决策卡片中确认执行。',
     t('默认使用中文回复。用户明确指定回复语言时，以用户要求为准。'),
     buildAvailableSkillsCatalogPrompt(),
@@ -1172,6 +1172,7 @@ export class TaskChatService {
       taskDeliveryVerifier: this.deps.taskDeliveryVerifier ?? this.deps.getTaskDeliveryVerifier?.(),
       outboxService: this.deps.outboxService ?? this.deps.getOutboxService?.(),
       triageQueueService: this.deps.triageQueueService ?? this.deps.getTriageQueueService?.(),
+      tagSharedBaseDir: this.deps.tagSharedBaseDir,
       defaultWindowStart: input.windowStart,
       defaultWindowEnd: input.windowEnd,
       nowMs,
@@ -1630,7 +1631,9 @@ export class TaskChatService {
             if (!restored) throw new Error(t('无法恢复原日程，请刷新日历后重试'))
             if (hadAutomation === true) {
               const currentAuto = cache.getCalendarAutomation(eventId)
-              if (
+              if (currentAuto && previousAutomation) {
+                cache.upsertCalendarAutomation(eventId, previousAutomation)
+              } else if (
                 currentAuto &&
                 (previousAllowEarlyStart !== undefined || previousDependsOnEventIds !== undefined)
               ) {
@@ -1648,6 +1651,7 @@ export class TaskChatService {
                   allowEarlyStart: previousAllowEarlyStart ?? currentAuto.allowEarlyStart,
                   dependsOnEventIds: previousDependsOnEventIds ?? currentAuto.dependsOnEventIds,
                   createWorktree: currentAuto.createWorktree,
+                  worktreeMode: currentAuto.worktreeMode,
                   baseBranch: currentAuto.baseBranch,
                   launchMode: currentAuto.launchMode,
                   bindingId: currentAuto.bindingId,
@@ -1660,6 +1664,9 @@ export class TaskChatService {
               }
             } else if (hadAutomation === false) {
               cache.deleteCalendarAutomation(eventId)
+            }
+            if (createdTagId && cache.listCalendarAutomationsForTag(createdTagId).length === 0) {
+              cache.deleteTag(createdTagId)
             }
           } else if (kind === 'recreate_deleted' && previousPayload) {
             cache.restoreDeletedLocalCalendarEvent(eventId, previousPayload)

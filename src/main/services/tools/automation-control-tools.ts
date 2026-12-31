@@ -11,10 +11,25 @@ import {
 } from '../../../shared/types'
 import type { OpenAiToolDefinition } from '../openai-client'
 import {
+  CHAT_AGENT_EFFORT_PARAMETER,
+  CHAT_AGENT_MODEL_PARAMETER,
   CHAT_AGENT_PARAMETER,
+  CHAT_ALLOW_EARLY_START_PARAMETER,
+  CHAT_DEPENDS_ON_PARAMETER,
+  CHAT_WORKTREE_MODE_PARAMETER,
+  findExistingChatTag,
+  formatAutomationFields,
+  normalizeChatAgentEffort,
+  normalizeChatAgentModel,
+  normalizeChatExecutionSkill,
+  normalizeChatWorktreeMode,
   notifyAutomationSaved,
+  parseChatTagArgs,
+  parseDependsOnArg,
   resolveChatAgent,
   resolveChatProject,
+  resolveOrCreateChatTag,
+  tryResolveTagSharedDir,
   formatLocalIso,
   formatShortRange,
   parseSafeSourceUrl,
@@ -93,7 +108,11 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
           },
           tagId: {
             type: 'string',
-            description: '可选，已有标签 ID，仅在明确追加时段时指定'
+            description: '可选，已有标签 ID（同标签任务共用 ~/.calcode/shared/<tagId>/ 共享目录）'
+          },
+          tagName: {
+            type: 'string',
+            description: '可选，标签名称；未传 tagId 时自动复用同名标签或新建标签并绑定（配合 launchMode=scheduled 与 startAt 仅按定时排期，不会提前启动）'
           },
           sourceKind: {
             type: 'string',
@@ -114,10 +133,13 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             description: '优先级，默认 P1'
           },
           agentTool: CHAT_AGENT_PARAMETER,
+          agentModel: CHAT_AGENT_MODEL_PARAMETER,
+          agentEffort: CHAT_AGENT_EFFORT_PARAMETER,
           createWorktree: {
             type: 'boolean',
             description: '是否创建独立 Git Worktree，默认 true（当关联本地 Git 项目时）'
           },
+          worktreeMode: CHAT_WORKTREE_MODE_PARAMETER,
           baseBranch: {
             type: 'string',
             description: '可选，Worktree 源分支（如 main）'
@@ -127,6 +149,8 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             enum: ['immediate', 'scheduled'],
             description: '默认 immediate（立即入队受全局并发管控）；scheduled 按 startAt 排期'
           },
+          allowEarlyStart: CHAT_ALLOW_EARLY_START_PARAMETER,
+          dependsOnEventIds: CHAT_DEPENDS_ON_PARAMETER,
           durationMin: {
             type: 'number',
             description: '预计时长（分钟），默认 45'
@@ -403,7 +427,7 @@ export async function executeAutomationControlTool(
             projectName: s.projectName,
             sourceKind: s.sourceKind ?? 'manual',
             sourceRef: s.sourceRef ?? null,
-            agentTool: s.agentTool,
+            ...formatAutomationFields(s),
             sessionId: s.createdSessionId ?? null,
             worktreeBranch: s.worktreeBranch ?? null,
             prNumber: s.prNumber ?? null,
@@ -427,13 +451,13 @@ export async function executeAutomationControlTool(
 
     const projectId = resolveChatProject(cache, args, true)
     const requestedName = typeof args.projectName === 'string' ? args.projectName.trim() : ''
-    const tagId = (typeof args.tagId === 'string' && args.tagId.trim()) ||
-      (typeof args.taskId === 'string' && args.taskId.trim()) || null
+    const parsedTag = parseChatTagArgs(args, { allowLegacyTaskId: true })
+    const preMatchedTag = findExistingChatTag(cache, parsedTag, projectId)
     const sourceUrl = parseSafeSourceUrl(args.sourceUrl)
     const dedup = resolveOrBlockSourceRefTask(cache, {
       sourceKind: args.sourceKind,
       sourceRef: args.sourceRef,
-      tagId,
+      tagId: preMatchedTag?.id ?? null,
       projectId
     })
     if (dedup.blocked) {
@@ -448,14 +472,18 @@ export async function executeAutomationControlTool(
       }
     }
 
-    const effectiveTagId = tagId ?? dedup.existingTagId ?? null
-    const effectiveProjectId = projectId ?? dedup.resolvedProjectId ?? null
+    const effectiveProjectId = projectId ?? dedup.resolvedProjectId ?? preMatchedTag?.projectId ?? null
     const matchedProject = effectiveProjectId ? cache.getProjectById(effectiveProjectId) : null
     const projectName = matchedProject?.name || requestedName || null
     const description = typeof args.description === 'string' ? args.description.trim() : ''
     const agentTool = resolveChatAgent(args.agentTool)
+    const agentModel = normalizeChatAgentModel(args.agentModel) ?? null
+    const agentEffort = normalizeChatAgentEffort(args.agentEffort) ?? null
     const priority: TaskPriority = isTaskPriority(args.priority) ? args.priority : 'P1'
     const launchMode: CalendarLaunchMode = args.launchMode === 'scheduled' ? 'scheduled' : 'immediate'
+    const allowEarlyStart = args.allowEarlyStart === true
+    const dependsOnEventIds = parseDependsOnArg(args.dependsOnEventIds) ?? []
+    const worktreeMode = normalizeChatWorktreeMode(args.worktreeMode)
     const rawBaseBranch =
       typeof args.baseBranch === 'string' && args.baseBranch.trim() ? args.baseBranch.trim() : null
     const resolvedBinding = dedup.resolvedBindingId
@@ -471,10 +499,9 @@ export async function executeAutomationControlTool(
       resolvedBinding?.deliveryMode ?? matchedProject?.deliveryMode ?? 'local_only'
     const effectivePreRunPrompt =
       (resolvedBinding ? resolvedBinding.preRunPrompt : matchedProject?.preRunPrompt) ?? null
+    const parsedExecutionSkill = normalizeChatExecutionSkill(args.executionSkill)
     const effectiveExecutionSkill = resolveEffectiveExecutionSkill({
-      taskSkill: args.executionSkill !== undefined
-        ? (typeof args.executionSkill === 'string' ? args.executionSkill : null)
-        : undefined,
+      taskSkill: args.executionSkill !== undefined ? parsedExecutionSkill : undefined,
       bindingSkill: resolvedBinding?.executionSkill,
       projectSkill: matchedProject?.executionSkill
     })
@@ -507,30 +534,50 @@ export async function executeAutomationControlTool(
         ? args.subtaskTitle.trim()
         : title
 
-    const created = ctx.workTaskService.createScheduledTask({
-      tagId: effectiveTagId,
-      title: taskTitle,
-      description,
-      notes: description,
-      projectId: effectiveProjectId,
-      projectName,
-      sourceKind: dedup.effectiveSourceKind,
-      sourceRef: dedup.normalizedSourceRef,
-      sourceUrl,
-      priority,
-      agentTool,
-      autoCreateSession,
-      createWorktree,
-      baseBranch,
-      launchMode: explicitStartAt !== null ? 'scheduled' : launchMode,
-      bindingId: resolvedBinding?.id ?? null,
-      preRunPrompt: effectivePreRunPrompt,
-      executionSkill: effectiveExecutionSkill,
-      deliveryMode: effectiveDeliveryMode,
-      durationMin,
-      ...(explicitStartAt !== null && explicitEndAt !== null
-        ? { startAt: explicitStartAt, endAt: explicitEndAt }
-        : {})
+    let createdTagId: string | undefined
+    const created = cache.runInTransaction(() => {
+      let resolvedTagId: string | null = dedup.existingTagId ?? null
+      let resolvedTagName: string | null = dedup.existingTagName ?? null
+      if (parsedTag.tagId || parsedTag.tagName) {
+        const resolvedTag = resolveOrCreateChatTag(cache, parsedTag, {
+          projectId: effectiveProjectId,
+          projectName: matchedProject?.name ?? null
+        })
+        resolvedTagId = resolvedTag.tag?.id ?? null
+        resolvedTagName = resolvedTag.tag?.name ?? null
+        createdTagId = resolvedTag.createdTagId
+      }
+      return ctx.workTaskService!.createScheduledTask({
+        tagId: resolvedTagId,
+        tagName: resolvedTagName,
+        title: taskTitle,
+        description,
+        notes: description,
+        projectId: effectiveProjectId,
+        projectName,
+        sourceKind: dedup.effectiveSourceKind,
+        sourceRef: dedup.normalizedSourceRef,
+        sourceUrl,
+        priority,
+        agentTool,
+        agentModel,
+        agentEffort,
+        autoCreateSession,
+        allowEarlyStart,
+        dependsOnEventIds,
+        createWorktree,
+        worktreeMode,
+        baseBranch,
+        launchMode: explicitStartAt !== null ? 'scheduled' : launchMode,
+        bindingId: resolvedBinding?.id ?? null,
+        preRunPrompt: effectivePreRunPrompt,
+        executionSkill: effectiveExecutionSkill,
+        deliveryMode: effectiveDeliveryMode,
+        durationMin,
+        ...(explicitStartAt !== null && explicitEndAt !== null
+          ? { startAt: explicitStartAt, endAt: explicitEndAt }
+          : {})
+      })
     })
 
     ctx.createdCalendarEventIds?.push(created.event.eventId)
@@ -551,16 +598,22 @@ export async function executeAutomationControlTool(
     ctx.undoEntries.push({
       kind: 'delete_created',
       eventId: created.event.eventId,
-      baseEventId: created.event.baseEventId
+      baseEventId: created.event.baseEventId,
+      ...(createdTagId ? { createdTagId } : {})
     })
     notifyAutomationSaved(ctx)
+
+    const effectiveTagId = created.tag?.id ?? created.automation.tagId ?? null
+    const effectiveTagName = created.tag?.name ?? created.automation.tagName ?? null
+    const tagSharedDir = tryResolveTagSharedDir(effectiveTagId, ctx.tagSharedBaseDir)
 
     return {
       ok: true,
       result: {
         created: true,
-        tagId: created.tag?.id ?? null,
-        tagName: created.tag?.name ?? null,
+        tagId: effectiveTagId,
+        tagName: effectiveTagName,
+        ...(tagSharedDir ? { tagSharedDir } : {}),
         calendarEventId: created.event.eventId,
         eventId: created.event.eventId,
         projectId: created.automation.projectId,
@@ -570,10 +623,7 @@ export async function executeAutomationControlTool(
         sourceKind: created.automation.sourceKind,
         sourceRef: created.automation.sourceRef,
         priority: created.automation.priority,
-        agentTool: created.automation.agentTool,
-        launchMode: created.automation.launchMode,
-        createWorktree: created.automation.createWorktree,
-        baseBranch: created.automation.baseBranch
+        ...formatAutomationFields(created.automation)
       }
     }
   }

@@ -2,55 +2,39 @@ import { existsSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { AGENT_DEFAULT_MODEL_ID, LAUNCHER_TOOLS, parseAgentProviderId } from '../../../shared/agents'
 import { t } from '../../../shared/i18n'
-import { isTaskPriority, type AgentEffortLevel, type AgentLauncherTool, type TaskPriority } from '../../../shared/types'
+import {
+  isTaskPriority,
+  type AgentEffortLevel,
+  type AgentLauncherTool,
+  type TaskPriority,
+  type WorktreeMode
+} from '../../../shared/types'
 import type { OpenAiToolDefinition } from '../openai-client'
 import { listGitBranches } from '../project-git-service'
 import { WorkTaskService } from '../work-task-service'
 import {
   CHAT_AGENT_PARAMETER,
+  CHAT_WORKTREE_MODE_PARAMETER,
   clipText,
   formatShortRange,
+  normalizeChatAgentEffort,
+  normalizeChatAgentModel,
+  normalizeChatExecutionSkill,
+  normalizeChatWorktreeMode,
   notifyAutomationSaved,
+  parseChatTagArgs,
   resolveChatAgent,
   resolveChatProject,
+  resolveOrCreateChatTag,
+  tryResolveTagSharedDir,
   type ToolExecutionContext
 } from './tool-context'
 
 const MAX_STEPS_PER_DELEGATION = 10
-const VALID_EFFORTS = new Set<AgentEffortLevel>(['default', 'low', 'medium', 'high', 'xhigh', 'max'])
 
 function matchesAgentProvider(providerId: string | null | undefined, tool: AgentLauncherTool): boolean {
   const cliTool = parseAgentProviderId(providerId)
   return Boolean(cliTool && (cliTool === tool || (cliTool === 'agy' && tool === 'antigravity')))
-}
-
-function normalizeModelValue(raw: unknown): string | null | undefined {
-  if (raw === undefined) return undefined
-  if (raw === null) return null
-  if (typeof raw !== 'string') throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
-  const trimmed = raw.trim()
-  if (!trimmed || trimmed === AGENT_DEFAULT_MODEL_ID) return null
-  if (trimmed.length > 128) throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
-  return trimmed
-}
-
-function normalizeEffortValue(raw: unknown): AgentEffortLevel | null | undefined {
-  if (raw === undefined) return undefined
-  if (raw === null || raw === '') return null
-  if (typeof raw !== 'string') throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
-  const normalized = raw.trim().toLowerCase() as AgentEffortLevel
-  if (!VALID_EFFORTS.has(normalized)) {
-    throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
-  }
-  return normalized === 'default' ? null : normalized
-}
-
-function normalizeSkillValue(raw: unknown): string | null | undefined {
-  if (raw === undefined) return undefined
-  if (raw === null) return null
-  if (typeof raw !== 'string') throw new Error(t('任务参数无效，请检查模型、推理强度或执行技能设置'))
-  const trimmed = raw.trim()
-  return trimmed ? trimmed.slice(0, 128) : null
 }
 
 function resolveInheritedModelAndEffort(
@@ -117,6 +101,7 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '可选，各步骤默认执行技能 ID（如 superpowers:brainstorming、tdd）。仅在用户明确要求时传入。'
           },
+          worktreeMode: CHAT_WORKTREE_MODE_PARAMETER,
           steps: {
             type: 'array',
             minItems: 1,
@@ -141,6 +126,7 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
                   type: 'string',
                   description: '可选，本步执行技能 ID（覆盖默认技能；传空字符串禁用技能）'
                 },
+                worktreeMode: CHAT_WORKTREE_MODE_PARAMETER,
                 durationMin: { type: 'number', description: '预计时长（分钟），默认 45' },
                 priority: { type: 'string', enum: ['P0', 'P1', 'P2'], description: '优先级，默认 P1' },
                 after: {
@@ -237,6 +223,7 @@ interface NormalizedDelegationStep {
   agentModel: string | null
   agentEffort: AgentEffortLevel | null
   executionSkill: string | null | undefined
+  worktreeMode: WorktreeMode | undefined
   durationMin: number
   priority: TaskPriority
   after: number[]
@@ -249,6 +236,7 @@ function parseDelegationSteps(
     defaultModel: string | null | undefined
     defaultEffort: AgentEffortLevel | null | undefined
     defaultSkill: string | null | undefined
+    defaultWorktreeMode: WorktreeMode | undefined
     activeLlm: {
       activeLlmProviderId?: string | null
       activeLlmModel?: string | null
@@ -273,8 +261,8 @@ function parseDelegationSteps(
     }
     const explicitStepAgent = resolveChatAgent(obj.agentTool)
     const agentTool = explicitStepAgent ?? options.defaultAgent
-    const rawStepModel = normalizeModelValue(obj.agentModel)
-    const rawStepEffort = normalizeEffortValue(obj.agentEffort)
+    const rawStepModel = normalizeChatAgentModel(obj.agentModel)
+    const rawStepEffort = normalizeChatAgentEffort(obj.agentEffort)
     const sameAsDefaultTool = !explicitStepAgent || explicitStepAgent === options.defaultAgent
     const inherited = resolveInheritedModelAndEffort(agentTool, options.activeLlm)
     const agentModel =
@@ -289,8 +277,10 @@ function parseDelegationSteps(
         : sameAsDefaultTool && options.defaultEffort !== undefined
           ? options.defaultEffort
           : inherited.agentEffort
-    const stepSkill = normalizeSkillValue(obj.executionSkill)
+    const stepSkill = normalizeChatExecutionSkill(obj.executionSkill)
     const executionSkill = stepSkill !== undefined ? stepSkill : options.defaultSkill
+    const stepWorktreeMode = normalizeChatWorktreeMode(obj.worktreeMode)
+    const worktreeMode = stepWorktreeMode ?? options.defaultWorktreeMode
 
     const rawDuration = typeof obj.durationMin === 'number' && Number.isFinite(obj.durationMin)
       ? Math.round(obj.durationMin)
@@ -318,6 +308,7 @@ function parseDelegationSteps(
       agentModel,
       agentEffort,
       executionSkill,
+      worktreeMode,
       durationMin,
       priority,
       after
@@ -339,9 +330,10 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
   const projectName = project?.name ?? null
   const explicitDefaultAgent = resolveChatAgent(args.agentTool)
   const defaultAgent = explicitDefaultAgent ?? resolveDefaultLauncherAgent(ctx)
-  const defaultModel = normalizeModelValue(args.agentModel)
-  const defaultEffort = normalizeEffortValue(args.agentEffort)
-  const defaultSkill = normalizeSkillValue(args.executionSkill)
+  const defaultModel = normalizeChatAgentModel(args.agentModel)
+  const defaultEffort = normalizeChatAgentEffort(args.agentEffort)
+  const defaultSkill = normalizeChatExecutionSkill(args.executionSkill)
+  const defaultWorktreeMode = normalizeChatWorktreeMode(args.worktreeMode)
   const settings = ctx.settingsStore.getSettings()
   const activeLlm = {
     activeLlmProviderId: settings.activeLlmProviderId,
@@ -359,6 +351,7 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
     agentModel: args.agentModel,
     agentEffort: args.agentEffort,
     executionSkill: args.executionSkill,
+    worktreeMode: args.worktreeMode,
     steps: args.steps
   }
   const previous = ctx.delegationResults?.find((entry) => isDeepStrictEqual(entry.request, request))
@@ -369,6 +362,7 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
     defaultModel,
     defaultEffort,
     defaultSkill,
+    defaultWorktreeMode,
     activeLlm
   })
 
@@ -391,13 +385,14 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
     'Work'
   const service = ctx.workTaskService ?? new WorkTaskService({ cache, now: () => now })
 
+  let createdTagId: string | undefined
   const result = cache.runInTransaction(() => {
-    const existing = cache.findDuplicateTag(tagName, projectId)
-    const tag = cache.upsertTag({
-      id: existing?.id,
-      name: tagName,
-      projectId
+    const resolvedTag = resolveOrCreateChatTag(cache, parseChatTagArgs({ tagName }), {
+      projectId,
+      projectName
     })
+    const tag = resolvedTag.tag!
+    createdTagId = resolvedTag.createdTagId
 
     const eventIds: string[] = []
     const stepEndAt: number[] = []
@@ -409,6 +404,7 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
       agentModel: string | null
       agentEffort: AgentEffortLevel | null
       executionSkill: string | null
+      worktreeMode: WorktreeMode
       dispatchState: 'queued' | 'waiting_dependency'
       launchMode: 'immediate' | 'scheduled'
       dependsOn: string[]
@@ -446,6 +442,7 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
         autoCreateSession: Boolean(step.agentTool),
         allowEarlyStart: hasDeps,
         createWorktree: Boolean(project && base && step.agentTool),
+        worktreeMode: step.worktreeMode,
         baseBranch: project && base && step.agentTool ? base : null,
         dependsOnEventIds,
         launchMode,
@@ -464,15 +461,19 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
         agentModel: step.agentModel,
         agentEffort: step.agentEffort,
         executionSkill: created.automation.executionSkill ?? null,
+        worktreeMode: created.automation.worktreeMode ?? 'isolated',
         dispatchState: hasDeps ? 'waiting_dependency' : 'queued',
         launchMode,
         dependsOn: dependsOnEventIds
       })
     }
 
+    const tagSharedDir = tryResolveTagSharedDir(tag.id, ctx.tagSharedBaseDir)
+
     return {
       tagId: tag.id,
       tagName: tag.name,
+      ...(tagSharedDir ? { tagSharedDir } : {}),
       projectId,
       projectName,
       mode: 'launched' as const,
@@ -483,7 +484,9 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
 
   ctx.delegationResults ??= []
   ctx.delegationResults.push({ request, result })
-  for (const event of cache.getEffectiveCalendarEvents(new Set(result.eventIds))) {
+  const createdEvents = cache.getEffectiveCalendarEvents(new Set(result.eventIds))
+  for (let i = 0; i < createdEvents.length; i += 1) {
+    const event = createdEvents[i]
     ctx.createdCalendarEventIds?.push(event.eventId)
     ctx.calendarActions.push({
       kind: 'create',
@@ -495,7 +498,11 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
       endAt: event.endAt,
       ok: true
     })
-    ctx.undoEntries.push({ kind: 'delete_created', eventId: event.eventId })
+    ctx.undoEntries.push({
+      kind: 'delete_created',
+      eventId: event.eventId,
+      ...(i === 0 && createdTagId ? { createdTagId } : {})
+    })
   }
   ctx.calendarSessionScheduler?.requestTick(150)
   notifyAutomationSaved(ctx)
