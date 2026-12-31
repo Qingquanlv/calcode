@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import {
   BarChart3,
   CheckCircle2,
@@ -26,7 +26,7 @@ import {
   t,
   type LanguagePreference
 } from '../../../../shared/i18n'
-import type { QuotaSnapshot, RemoteWorkerSummary } from '../../../../shared/types'
+import type { QuotaSnapshot } from '../../../../shared/types'
 import type { RemoteTestConnectionResult } from '../../../../shared/types/remote'
 import {
   applyThemeMode,
@@ -36,6 +36,7 @@ import {
   type RemoteClientController,
   type RemoteClientSnapshot
 } from '../../platform/remote-client'
+import { useRemoteWorkers } from '../../hooks/useRemoteWorkers'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileQuotaButton } from './MobileQuotaSection'
 
@@ -72,27 +73,11 @@ export function MobileProfileView({
   const [editLabel, setEditLabel] = useState('')
   const [editUrl, setEditUrl] = useState('')
   const [pendingUnbind, setPendingUnbind] = useState<{ hostId: string; label: string } | null>(null)
-  const [remoteWorkers, setRemoteWorkers] = useState<RemoteWorkerSummary[]>([])
-
-  useEffect(() => {
-    if (snapshot.status !== 'connected') {
-      setRemoteWorkers([])
-      return
-    }
-    let cancelled = false
-    void window.api?.listRemoteWorkers?.()
-      .then((list) => {
-        if (!cancelled) setRemoteWorkers(list)
-      })
-      .catch(() => undefined)
-    const unsub = window.api?.onRemoteWorkersUpdated?.((list) => {
-      if (!cancelled) setRemoteWorkers(list)
-    })
-    return () => {
-      cancelled = true
-      unsub?.()
-    }
-  }, [snapshot.status, snapshot.activeHost?.id])
+  const remoteWorkers = useRemoteWorkers({
+    enabled: snapshot.status === 'connected',
+    resetWhenDisabled: true,
+    refreshKey: snapshot.activeHost?.id ?? null
+  })
 
   const [panel, setPanel] = useState<'devices' | 'security' | 'about' | 'language' | null>(null)
   const activeHost = snapshot.activeHost

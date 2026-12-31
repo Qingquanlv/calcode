@@ -100,6 +100,14 @@ describe('Backend paginated queryTags & queryPrerequisiteCandidates (max 20 per 
       const exactSearch = cache.queryTags({ query: 'ALPHA-TAG-05', projectId: projA.id, limit: 20, offset: 0 })
       expect(exactSearch.items.map((t) => t.name)).toEqual(['alpha-tag-05'])
       expect(exactSearch.exactMatch?.name).toBe('alpha-tag-05')
+
+      // Exact match works even when >20 tags share the same leading token
+      const target = cache.upsertTag({ name: 'sprint  review', projectId: projA.id, projectName: projA.name })
+      for (let i = 0; i < 25; i++) {
+        cache.upsertTag({ name: `sprint item ${i}`, projectId: projA.id, projectName: projA.name })
+      }
+      const multiTokenExact = cache.queryTags({ query: 'sprint review', projectId: projA.id, limit: 20, offset: 0 })
+      expect(multiTokenExact.exactMatch?.id).toBe(target.id)
     } finally {
       cache.close()
     }
@@ -452,5 +460,134 @@ describe('CalendarEventModal paginated backend Tag & Prerequisite pickers', () =
     const chip = host.querySelector('[data-prerequisite-chip="dep-24"]')
     expect(chip).not.toBeNull()
     expect(chip?.textContent).toContain('Target Special Prereq')
+  })
+
+  it('opens delete confirmation and refreshes TagManagerDialog when deleting a tag beyond page 1', async () => {
+    const { CalendarEventModal } = await vi.importActual<{
+      CalendarEventModal: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/CalendarEventModal')
+
+    const project: ProjectRecord = {
+      id: 'proj-1',
+      name: 'calcode',
+      rootPath: '/workspace/calcode',
+      isGitRepo: true,
+      createdAt: BASE_TS,
+      updatedAt: BASE_TS
+    }
+
+    let remoteTags: TagRecord[] = Array.from({ length: 26 }, (_, i) => ({
+      id: `tag-${i + 1}`,
+      name: i === 24 ? 'Beyond Page One Tag' : `Tag ${String(i + 1).padStart(2, '0')}`,
+      projectId: project.id,
+      projectName: project.name,
+      createdAt: BASE_TS + i,
+      updatedAt: BASE_TS + i
+    }))
+
+    const queryTags = vi.fn(async (input?: QueryTagsInput): Promise<QueryTagsResult> => {
+      const limit = Math.min(20, input?.limit ?? 20)
+      const offset = input?.offset ?? 0
+      const needle = (input?.query ?? '').trim().toLowerCase()
+      const filtered = needle
+        ? remoteTags.filter((t) => t.name.toLowerCase().includes(needle))
+        : remoteTags
+      const items = filtered.slice(offset, offset + limit)
+      return {
+        items,
+        total: filtered.length,
+        hasMore: offset + items.length < filtered.length,
+        nextOffset: offset + items.length,
+        exactMatch: filtered.find((t) => t.name.toLowerCase() === needle) ?? null
+      }
+    })
+    const onDeleteTag = vi.fn(async ({ tagId }: { tagId: string; deleteTasks: boolean }) => {
+      remoteTags = remoteTags.filter((t) => t.id !== tagId)
+      return { ok: true, deletedTagId: tagId, deletedEventIds: [], unlinkedEventIds: [] }
+    })
+
+    ;(window as unknown as { api: Record<string, unknown> }).api = {
+      queryTags,
+      listProjectGitBranches: vi.fn(async () => ({
+        isGitRepo: true,
+        defaultBranch: 'main',
+        branches: ['main']
+      })),
+      listExecutionSkills: vi.fn(async () => []),
+      listRemoteWorkers: vi.fn(async () => [])
+    }
+
+    await act(async () => {
+      root.render(
+        createElement(CalendarEventModal, {
+          isOpen: true,
+          mode: 'create',
+          initialStartAt: BASE_TS,
+          initialEndAt: BASE_TS + 3600_000,
+          calendars: [{ name: 'Work', type: 'local', allowsModifications: true, isDefault: true }],
+          projects: [project],
+          // Parent only preloads first 20 tags, so tag-25 is NOT in the `tags` prop
+          tags: remoteTags.slice(0, 20),
+          allEvents: [],
+          automationsByEventId: {},
+          agentLaunchOptions: [{ tool: 'codex', label: 'Codex', detected: true, models: [] }],
+          onDeleteTag,
+          onClose: vi.fn(),
+          onCreate: vi.fn(),
+          onUpdate: vi.fn(),
+          onDelete: vi.fn()
+        })
+      )
+    })
+
+    // Open TagManagerDialog via "标签管理" button
+    const manageBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('标签管理')
+    ) as HTMLButtonElement
+    await act(async () => {
+      manageBtn.click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+
+    // Search for tag-25 (outside the initial 20 tags prop)
+    const searchInput = host.querySelector('[aria-label="搜索标签"]') as HTMLInputElement
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(
+        searchInput,
+        'Beyond Page One'
+      )
+      searchInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 160))
+    })
+
+    const row = host.querySelector('[data-tag-manager-row="tag-25"]')
+    expect(row).not.toBeNull()
+    const deleteRowBtn = row!.querySelector('[aria-label="删除标签"]') as HTMLButtonElement
+    await act(async () => {
+      deleteRowBtn.click()
+    })
+
+    // TagDeleteConfirmDialog MUST open even though tag-25 was not in the 20-item `tags` prop
+    const confirmDialog = host.querySelector('[role="dialog"][aria-label="删除标签"]')
+    expect(confirmDialog).not.toBeNull()
+    expect(confirmDialog?.textContent).toContain('Beyond Page One Tag')
+
+    // Confirm deletion -> TagManagerDialog immediately refreshes and removes tag-25
+    const confirmDeleteBtn = Array.from(confirmDialog!.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('确认删除')
+    ) as HTMLButtonElement
+    await act(async () => {
+      confirmDeleteBtn.click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 160))
+    })
+
+    expect(onDeleteTag).toHaveBeenCalledWith({ tagId: 'tag-25', deleteTasks: false })
+    expect(host.querySelector('[data-tag-manager-row="tag-25"]')).toBeNull()
   })
 })

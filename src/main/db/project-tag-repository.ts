@@ -297,9 +297,9 @@ export class ProjectTagRepository {
     const offset = Math.max(0, Math.floor(input?.offset ?? 0))
     const projectId = input?.projectId?.trim() || null
     const trimmedQuery = (input?.query ?? '').trim()
-    const escapedLike = trimmedQuery
-      ? `%${trimmedQuery.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`
-      : null
+    const escapeLike = (s: string) => s.replace(/[\\%_]/g, (ch) => `\\${ch}`)
+    const normalizeName = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase()
+    const escapedLike = trimmedQuery ? `%${escapeLike(trimmedQuery.toLowerCase())}%` : null
 
     const whereClause = escapedLike
       ? `WHERE (LOWER(t.name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(p.name, t.project_name, '')) LIKE ? ESCAPE '\\')`
@@ -338,29 +338,26 @@ export class ProjectTagRepository {
     const items = rows.map((r) => this.mapTagRow(r))
 
     let exactMatch: TagRecord | null = null
-    if (trimmedQuery) {
-      const normalized = trimmedQuery.replace(/\s+/g, ' ').toLowerCase()
-      const exactRows = this.db
-        .prepare(
-          `
-          SELECT * FROM tags
-          WHERE LOWER(TRIM(name)) LIKE ? ESCAPE '\\'
-          ORDER BY
-            CASE WHEN ? IS NOT NULL AND project_id = ? THEN 0 ELSE 1 END ASC,
-            updated_at DESC,
-            rowid DESC
-          LIMIT 20
-          `
-        )
-        .all(
-          `%${normalized.split(' ')[0].replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`,
-          projectId,
-          projectId
-        ) as unknown as TagRow[]
-      const found = exactRows.find(
-        (r) => r.name.trim().replace(/\s+/g, ' ').toLowerCase() === normalized
-      )
-      exactMatch = found ? this.mapTagRow(found) : null
+    if (trimmedQuery && offset === 0) {
+      const normalized = normalizeName(trimmedQuery)
+      exactMatch = items.find((item) => normalizeName(item.name) === normalized) ?? null
+      if (!exactMatch) {
+        const tokenLike = normalized.split(' ').map(escapeLike).join('%')
+        const exactRows = this.db
+          .prepare(
+            `
+            SELECT * FROM tags
+            WHERE LOWER(TRIM(name)) LIKE ? ESCAPE '\\'
+            ORDER BY
+              CASE WHEN ? IS NOT NULL AND project_id = ? THEN 0 ELSE 1 END ASC,
+              updated_at DESC,
+              rowid DESC
+            `
+          )
+          .all(tokenLike, projectId, projectId) as unknown as TagRow[]
+        const found = exactRows.find((r) => normalizeName(r.name) === normalized)
+        exactMatch = found ? this.mapTagRow(found) : null
+      }
     }
 
     const nextOffset = offset + items.length

@@ -2,6 +2,7 @@ import { t } from '../../shared/i18n'
 import { TOOL_LABELS } from '../../shared/agents'
 import { isSubtaskClosed } from '../../shared/calendar-events'
 import { outboxTarget } from '../../shared/outbox-policy'
+import { resolveEffectiveWorkerId } from '../../shared/remote-worker-session'
 import type {
   CalendarEventAutomation,
   GithubTriggerBinding,
@@ -158,6 +159,13 @@ export class TaskDeliveryVerifier {
     })
   }
 
+  private resolveWorkContext(automation: CalendarEventAutomation) {
+    const project = automation.projectId ? this.deps.cache.getProjectById(automation.projectId) : null
+    const effectiveWorkerId = resolveEffectiveWorkerId(automation, project)
+    const workDir = automation.worktreePath || project?.rootPath || automation.projectPath || ''
+    return { project, effectiveWorkerId, workDir }
+  }
+
   private async resolveRemoteTarget(
     automation: CalendarEventAutomation,
     binding: GithubTriggerBinding | null
@@ -179,8 +187,7 @@ export class TaskDeliveryVerifier {
     }
     const workDir = automation.worktreePath || automation.projectPath || ''
     if (!workDir) return null
-    const project = automation.projectId ? this.deps.cache.getProjectById(automation.projectId) : null
-    const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
+    const { effectiveWorkerId } = this.resolveWorkContext(automation)
     const resolveRemote = this.deps.resolveRemoteSource ?? resolveProjectRemoteSource
     const parsed: ProjectRemoteInfo | null = await resolveRemote(workDir, effectiveWorkerId)
     if (!parsed) return null
@@ -225,8 +232,7 @@ export class TaskDeliveryVerifier {
           ? t('智能体超过 10 分钟无输出已超时中断')
           : t('智能体已达 45 分钟最大执行时长上限并中断')
       if (automation.worktreePath) {
-        const project = automation.projectId ? this.deps.cache.getProjectById(automation.projectId) : null
-        const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
+        const { effectiveWorkerId } = this.resolveWorkContext(automation)
         const inspectWt = this.deps.getWorktreeSummary ?? getWorktreeSummary
         const wt = await inspectWt(
           automation.worktreePath,
@@ -349,9 +355,7 @@ export class TaskDeliveryVerifier {
     if (!outcome) return automation
 
     // Inspect local or remote Worktree facts before running Hook 3 / Hook 4
-    const project = automation.projectId ? cache.getProjectById(automation.projectId) : null
-    const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
-    const workDir = automation.worktreePath || project?.rootPath || automation.projectPath || ''
+    const { project, effectiveWorkerId, workDir } = this.resolveWorkContext(automation)
     if (workDir) {
       const inspectWt = this.deps.getWorktreeSummary ?? getWorktreeSummary
       const wt = await inspectWt(
@@ -503,10 +507,8 @@ export class TaskDeliveryVerifier {
   async inspectDelivery(eventId: string): Promise<SubtaskDeliverySnapshot | null> {
     const automation = this.deps.cache.getCalendarAutomation(eventId)
     if (!automation) return null
-    const project = automation.projectId ? this.deps.cache.getProjectById(automation.projectId) : null
-    const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
+    const { project, effectiveWorkerId, workDir } = this.resolveWorkContext(automation)
     const binding = findSubtaskBinding(this.deps.cache, automation)
-    const workDir = automation.worktreePath || project?.rootPath || automation.projectPath || ''
     const inspectWt = this.deps.getWorktreeSummary ?? getWorktreeSummary
     const worktree = workDir ? await inspectWt(workDir, automation.baseBranch, effectiveWorkerId) : null
     const resolveRemote = this.deps.resolveRemoteSource ?? resolveProjectRemoteSource
@@ -561,9 +563,7 @@ export class TaskDeliveryVerifier {
     if (!automation) {
       return { ok: false, error: t('未找到对应的任务记录') }
     }
-    const project = automation.projectId ? cache.getProjectById(automation.projectId) : null
-    const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
-    const workDir = automation.worktreePath || project?.rootPath || automation.projectPath || ''
+    const { project, effectiveWorkerId, workDir } = this.resolveWorkContext(automation)
     const binding = findSubtaskBinding(cache, automation)
 
     if (input.action === 'verify_delivery') {

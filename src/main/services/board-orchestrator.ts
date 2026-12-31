@@ -605,10 +605,8 @@ export class BoardOrchestrator {
       // All sessions share one occurrence, even when activity outlives its scheduled day.
       const block = singlePlannedBlock(task)
       const automation = block && automationsByEventId.get(block.eventId)
-      const autoWorkerId = automation?.workerId ?? null
-      const autoWorkerName =
-        automation?.workerName ??
-        (autoWorkerId ? this.remoteWorkerSessions?.getWorkerName(autoWorkerId) ?? null : null)
+      const { workerId: autoWorkerId, workerName: autoWorkerName } =
+        this.resolveAutomationWorker(automation)
       const taskFields = {
         taskKey: task.taskKey,
         projectName: task.projectName,
@@ -685,17 +683,8 @@ export class BoardOrchestrator {
           if (!installedByTool.has(session.tool)) {
             installedByTool.set(session.tool, this.checkDesktopAppInstalled(session.tool))
           }
-          const sessionWorkerId =
-            session.workerId ??
-            parseRemoteSessionId(session.sessionId)?.workerId ??
-            taskFields.workerId ??
-            null
-          const sessionWorkerName =
-            sessionWorkerId === taskFields.workerId && taskFields.workerName
-              ? taskFields.workerName
-              : sessionWorkerId
-                ? this.remoteWorkerSessions?.getWorkerName(sessionWorkerId) ?? null
-                : null
+          const { workerId: sessionWorkerId, workerName: sessionWorkerName } =
+            this.resolveSessionWorker(session, taskFields.workerId, taskFields.workerName)
           const row: GanttRow = {
             rowId: `${task.taskKey}::${session.tool}::${session.sessionId}`,
             ...taskFields,
@@ -868,10 +857,8 @@ export class BoardOrchestrator {
     const bindings = links.get(taskKey)?.bindings ?? []
     const block = singlePlannedBlock(task)
     const automation = block ? this.cache.getCalendarAutomation(block.eventId) : null
-    const autoWorkerId = automation?.workerId ?? null
-    const autoWorkerName =
-      automation?.workerName ??
-      (autoWorkerId ? this.remoteWorkerSessions?.getWorkerName(autoWorkerId) ?? null : null)
+    const { workerId: autoWorkerId, workerName: autoWorkerName } =
+      this.resolveAutomationWorker(automation)
     const taskFields = {
       taskKey: task.taskKey,
       projectName: task.projectName,
@@ -927,17 +914,8 @@ export class BoardOrchestrator {
         : state
           ? this.enrichRuntimeState(state, summary).status
           : 'answered'
-      const sessionWorkerId =
-        session.workerId ??
-        parseRemoteSessionId(session.sessionId)?.workerId ??
-        taskFields.workerId ??
-        null
-      const sessionWorkerName =
-        sessionWorkerId === taskFields.workerId && taskFields.workerName
-          ? taskFields.workerName
-          : sessionWorkerId
-            ? this.remoteWorkerSessions?.getWorkerName(sessionWorkerId) ?? null
-            : null
+      const { workerId: sessionWorkerId, workerName: sessionWorkerName } =
+        this.resolveSessionWorker(session, taskFields.workerId, taskFields.workerName)
       rows.push({
         rowId: `${taskKey}::${session.tool}::${session.sessionId}`,
         ...taskFields,
@@ -1629,6 +1607,33 @@ export class BoardOrchestrator {
 
   listReviewReports(input?: ListReviewReportsInput): ReviewReport[] {
     return this.cache.listReviewReports(input)
+  }
+
+  private resolveAutomationWorker(automation?: { workerId?: string | null; workerName?: string | null } | null) {
+    const workerId = automation?.workerId ?? null
+    const workerName =
+      automation?.workerName ??
+      (workerId ? this.remoteWorkerSessions?.getWorkerName(workerId) ?? null : null)
+    return { workerId, workerName }
+  }
+
+  private resolveSessionWorker(
+    session: Pick<SessionIndexItem, 'sessionId' | 'workerId'>,
+    fallbackWorkerId: string | null,
+    fallbackWorkerName: string | null
+  ) {
+    const workerId =
+      session.workerId ??
+      parseRemoteSessionId(session.sessionId)?.workerId ??
+      fallbackWorkerId ??
+      null
+    const workerName =
+      workerId === fallbackWorkerId && fallbackWorkerName
+        ? fallbackWorkerName
+        : workerId
+          ? this.remoteWorkerSessions?.getWorkerName(workerId) ?? null
+          : null
+    return { workerId, workerName }
   }
 
   async getSettings(): Promise<AppSettings> {

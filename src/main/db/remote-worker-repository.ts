@@ -82,7 +82,7 @@ export class RemoteWorkerRepository {
     if (!sshHost) {
       throw new Error(t('请输入 SSH 主机地址或别名'))
     }
-    if (/[\r\n\0]/.test(sshHost) || sshHost.startsWith('-')) {
+    if (/[\r\n\0\s]/.test(sshHost) || sshHost.startsWith('-')) {
       throw new Error(t('无效的 SSH 主机格式'))
     }
     const sshUser = sanitizeOptionalText(input.sshUser, 128)

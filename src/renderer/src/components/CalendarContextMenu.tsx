@@ -18,7 +18,6 @@ import type {
   CalendarEventAutomation,
   CalendarEventItem,
   GanttRow,
-  SessionStatus,
   TriageQueueItem
 } from '../../../shared/types'
 import { endOfDay } from '../utils/calendar-range'
@@ -105,7 +104,6 @@ export interface CalendarContextMenuProps {
   rangeEndAt: number
   automationsMap?: Record<string, CalendarEventAutomation>
   completedManualEventIds?: ReadonlySet<string>
-  liveRowStatusByEventId?: ReadonlyMap<string, SessionStatus>
   boardRowsByEventId?: ReadonlyMap<string, readonly GanttRow[]>
   triageCategoryByEventId?: ReadonlyMap<string, TriageQueueItem['category']>
   triageByRowId?: ReadonlyMap<string, Pick<TriageQueueItem, 'category'>>
@@ -142,7 +140,6 @@ export function CalendarContextMenu({
   rangeEndAt,
   automationsMap,
   completedManualEventIds,
-  liveRowStatusByEventId,
   boardRowsByEventId,
   triageCategoryByEventId,
   triageByRowId,
@@ -347,7 +344,6 @@ export function CalendarContextMenu({
               event: ev,
               automation: auto,
               completedManualEventIds,
-              liveRowStatus: liveRowStatusByEventId?.get(ev.eventId) ?? null,
               matchedRows: boardRowsByEventId?.get(ev.eventId),
               triageCategory: triageCategoryByEventId?.get(ev.eventId) ?? null,
               triageByRowId

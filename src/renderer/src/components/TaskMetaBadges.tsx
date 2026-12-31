@@ -170,6 +170,7 @@ const STATUS_ICONS: Record<UnifiedTaskStatusKind, LucideIcon> = {
 const READY_REVIEW_STYLE = {
   bg: '#ECFDF5',
   text: '#047857',
+  dot: '#047857',
   border: '#6EE7B7',
   dashed: false
 }
@@ -181,7 +182,7 @@ const SPINNING_STATUS_KINDS = new Set<UnifiedTaskStatusKind>([
   'stopping'
 ])
 
-function resolveBadgeStyle(kind: UnifiedTaskStatusKind) {
+export function resolveStatusBadgeStyle(kind: UnifiedTaskStatusKind) {
   switch (kind) {
     case 'ready_review':
       return READY_REVIEW_STYLE
@@ -262,7 +263,7 @@ export function TaskStatusBadge({
   )
   const Icon = STATUS_ICONS[displayKind]
   const showError = displayKind === 'error' || displayKind === 'launch_failed'
-  const meta = resolveBadgeStyle(displayKind)
+  const meta = resolveStatusBadgeStyle(displayKind)
   const label =
     labelOverride ??
     (unified

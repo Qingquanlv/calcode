@@ -108,6 +108,17 @@ export type RowCompletionOutcome =
   | { kind: 'reopened'; message: string }
   | { kind: 'error'; message: string }
 
+export function applyLocalCompletionToRow(item: GanttRow, completed: boolean): GanttRow {
+  if (completed) {
+    return { ...item, completion: 'local', status: 'completed' }
+  }
+  return {
+    ...item,
+    completion: undefined,
+    status: item.tool === null && item.sessionId === null ? 'unlinked' : 'answered'
+  }
+}
+
 export async function executeRowCompletionToggle(
   row: GanttRow,
   deps: ExecuteRowCompletionDeps
@@ -155,14 +166,7 @@ export async function executeRowCompletionToggle(
         ) {
           return item
         }
-        if (completing) {
-          return { ...item, completion: 'local', status: 'completed' }
-        }
-        return {
-          ...item,
-          completion: undefined,
-          status: item.tool === null && item.sessionId === null ? 'unlinked' : 'answered'
-        }
+        return applyLocalCompletionToRow(item, completing)
       })
     )
     deps.showToast(result.message, 'success')
@@ -238,52 +242,17 @@ export function resolveCalendarEventCompletionControl(input: {
     return hidden
   }
 
-  if (rows.length === 1) {
-    const row = rows[0]
-    const rowControl = resolveRowCompletionControl(row)
-    if (
-      rowControl.disabled ||
-      rowControl.mode === 'answering' ||
-      rowControl.mode === 'native_archived'
-    ) {
-      return hidden
-    }
-    if (rowControl.canReopenLocally) {
-      return {
-        visible: true,
-        completed: true,
-        needsQuestioningConfirm: false,
-        matchedSingleRow: row
-      }
-    }
-    if (taskStatus.isCompleted) {
-      return {
-        visible: true,
-        completed: true,
-        needsQuestioningConfirm: false,
-        matchedSingleRow: null
-      }
-    }
-    if (rowControl.canCompleteLocally) {
-      return {
-        visible: true,
-        completed: false,
-        needsQuestioningConfirm: row.status === 'questioning',
-        matchedSingleRow: row
-      }
-    }
-    return hidden
-  }
-
-  if (rows.length > 1) {
+  if (rows.length > 0) {
     const controls = rows.map(resolveRowCompletionControl)
     if (controls.some((c) => c.mode === 'answering')) return hidden
     const actionable = controls.filter((c) => !c.disabled && c.mode !== 'native_archived')
     if (actionable.length === 0) return hidden
 
+    const singleRow = rows.length === 1 ? rows[0] : null
     const allDone = taskStatus.isCompleted || actionable.every((c) => c.completed)
     if (allDone) {
       const canReopen =
+        Boolean(singleRow) ||
         actionable.some((c) => c.canReopenLocally) ||
         automation?.runState === 'completed' ||
         Boolean(completedManualEventIds?.has(event.eventId))
@@ -292,7 +261,7 @@ export function resolveCalendarEventCompletionControl(input: {
         visible: true,
         completed: true,
         needsQuestioningConfirm: false,
-        matchedSingleRow: null
+        matchedSingleRow: singleRow && controls[0].canReopenLocally ? singleRow : null
       }
     }
 
@@ -301,23 +270,14 @@ export function resolveCalendarEventCompletionControl(input: {
       visible: true,
       completed: false,
       needsQuestioningConfirm: rows.some((r) => r.status === 'questioning'),
-      matchedSingleRow: null
-    }
-  }
-
-  if (taskStatus.isCompleted) {
-    return {
-      visible: true,
-      completed: true,
-      needsQuestioningConfirm: false,
-      matchedSingleRow: null
+      matchedSingleRow: singleRow
     }
   }
 
   return {
     visible: true,
-    completed: false,
-    needsQuestioningConfirm: taskStatus.isQuestioning,
+    completed: taskStatus.isCompleted,
+    needsQuestioningConfirm: !taskStatus.isCompleted && taskStatus.isQuestioning,
     matchedSingleRow: null
   }
 }

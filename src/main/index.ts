@@ -27,7 +27,7 @@ import { AppCacheDb } from './db/app-cache'
 import { isSubtaskClosed } from '../shared/calendar-events'
 import { IPC_EVENTS, type IpcEventArgs } from '../shared/ipc'
 import { isRemoteSessionId } from '../shared/remote-worker-session'
-import type { CalendarEventAutomation, ToolType } from '../shared/types'
+import type { CalendarEventAutomation, SessionChatStreamEvent, ToolType } from '../shared/types'
 import { registerIpcHandlers } from './ipc'
 import { AgentLauncherService, type FirstTurnOutcome } from './services/agent-launcher-service'
 import { createDesktopQuotaService } from './services/provider-quota-service'
@@ -537,28 +537,37 @@ app.whenReady().then(async () => {
     }
   }
 
+  const handleSessionStream = (event: SessionChatStreamEvent) => {
+    if (event.started) {
+      notifier.markAnswering(event.tool, event.sessionId)
+    }
+    triageQueueService?.handleSessionStreamEvent(event)
+    streams.session(event)
+  }
+
+  const handleTurnCompleted = (
+    tool: ToolType,
+    sessionId: string,
+    outcome: FirstTurnOutcome,
+    origin?: 'automation' | 'manual_chat'
+  ) => {
+    void syncTurnFinishedNotification(tool, sessionId, outcome)
+    const matched = cache
+      .listCalendarAutomationsForSession(tool, sessionId)
+      .find((a) => !isSubtaskClosed(a))
+    if (matched && taskDeliveryVerifierRef) {
+      void taskDeliveryVerifierRef.verifySubtaskAfterTurn(matched.eventId, outcome, { origin })
+    }
+  }
+
   const sshWorkerManager = new SshWorkerManager({
     cache,
     workerBundlePath: join(app.getAppPath(), 'out', 'worker', 'calcode-worker.mjs'),
     onWorkersUpdated: (workers) => {
       send('onRemoteWorkersUpdated', workers)
     },
-    onSessionStream: (event) => {
-      if (event.started) {
-        notifier.markAnswering(event.tool, event.sessionId)
-      }
-      triageQueueService?.handleSessionStreamEvent(event)
-      streams.session(event)
-    },
-    onRemoteTurnCompleted: (tool, sessionId, outcome, origin) => {
-      void syncTurnFinishedNotification(tool, sessionId, outcome)
-      const matched = cache
-        .listCalendarAutomationsForSession(tool, sessionId)
-        .find((a) => !isSubtaskClosed(a))
-      if (matched && taskDeliveryVerifierRef) {
-        void taskDeliveryVerifierRef.verifySubtaskAfterTurn(matched.eventId, outcome, { origin })
-      }
-    },
+    onSessionStream: handleSessionStream,
+    onRemoteTurnCompleted: handleTurnCompleted,
     onRemoteTurnCancelled: handleTurnCancelled,
     onRemoteSessionsChanged: () => {
       if (quitting || !orchestratorRef) return
@@ -623,8 +632,7 @@ app.whenReady().then(async () => {
     },
     isSessionBusy: (tool, id) =>
       sessionChatService.isSending(tool, id) ||
-      calendarSessionScheduler.isStartingSession(tool, id) ||
-      sshWorkerManager.isSessionBusy(tool, id),
+      calendarSessionScheduler.isStartingSession(tool, id),
     isSubtaskDelivering: (eventId) => Boolean(taskDeliveryVerifierRef?.isDelivering(eventId)),
     onAutomationUpdated: automation => {
       send('onCalendarAutomationUpdated', automation)
@@ -769,22 +777,8 @@ app.whenReady().then(async () => {
       waitForSendDone: (tool, sessionId, timeoutMs) =>
         sshWorkerManager.waitForSessionIdle(tool, sessionId, timeoutMs)
     },
-    onStream: event => {
-      if (event.started) {
-        notifier.markAnswering(event.tool, event.sessionId)
-      }
-      triageQueueService?.handleSessionStreamEvent(event)
-      streams.session(event)
-    },
-    onTurnCompleted: (tool, sessionId, outcome, origin) => {
-      void syncTurnFinishedNotification(tool, sessionId, outcome)
-      const matched = cache
-        .listCalendarAutomationsForSession(tool, sessionId)
-        .find((a) => !isSubtaskClosed(a))
-      if (matched && taskDeliveryVerifierRef) {
-        void taskDeliveryVerifierRef.verifySubtaskAfterTurn(matched.eventId, outcome, { origin })
-      }
-    },
+    onStream: handleSessionStream,
+    onTurnCompleted: handleTurnCompleted,
     onTurnCancelled: handleTurnCancelled
   })
 
@@ -847,8 +841,7 @@ app.whenReady().then(async () => {
       },
     isSessionBusy: (tool, id) =>
       sessionChatService.isSending(tool, id) ||
-      Boolean(calendarSessionSchedulerRef?.isStartingSession(tool, id)) ||
-      sshWorkerManager.isSessionBusy(tool, id),
+      Boolean(calendarSessionSchedulerRef?.isStartingSession(tool, id)),
     isSubtaskDelivering: (eventId) => Boolean(taskDeliveryVerifierRef?.isDelivering(eventId)),
     waitForSessionIdle: async (tool, id, timeoutMs) => {
       const [chatIdle, launchIdle] = await Promise.all([

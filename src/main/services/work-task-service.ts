@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs'
 import { t } from '../../shared/i18n'
 import { BACKLOG_PREFIX, canReturnToBacklog, isScheduleTime, isSubtaskClosed } from '../../shared/calendar-events'
 import { resolveEffectiveExecutionSkill } from '../../shared/execution-skill'
+import { resolveEffectiveWorkerId } from '../../shared/remote-worker-session'
 import type {
   AgentLauncherTool,
   AttachSubtaskFollowupResult,
@@ -443,7 +444,7 @@ export class WorkTaskService {
     // Fallback: if the original Worktree still exists on disk (or lives on a remote worker),
     // spawn a fresh continuation session in the same Worktree
     const boundProject = automation.projectId ? cache.getProjectById(automation.projectId) : null
-    const effectiveWorkerId = automation.workerId ?? boundProject?.workerId ?? null
+    const effectiveWorkerId = resolveEffectiveWorkerId(automation, boundProject)
     const continuationTool = opts?.fallbackTool ?? automation.agentTool
     const canReuseDir = Boolean(workingDir && (effectiveWorkerId || existsSync(workingDir)))
     if (workingDir && canReuseDir && continuationTool && this.deps.launchSession) {
@@ -672,17 +673,20 @@ export class WorkTaskService {
       worktreeCleanedAt == null
 
     if (shouldAttemptClean && existing.worktreePath) {
-      const activeSharedPeers = cache.countActiveSharedWorktreePeers(existing)
+      const activeSharedPeers =
+        !(sessionIsAnswering && !sessionIsBusy) && !input.forceCleanWorktree
+          ? cache.countActiveSharedWorktreePeers(existing)
+          : 0
       if (sessionIsAnswering && !sessionIsBusy) {
         worktreePreservedReason = t('会话仍在运行，已保留工作目录')
-      } else if (activeSharedPeers > 0 && !input.forceCleanWorktree) {
+      } else if (activeSharedPeers > 0) {
         worktreePreservedReason = t(
           '同标签下仍有 {0} 个未完成任务共用此 Worktree，已保留工作目录',
           activeSharedPeers
         )
       } else {
         const project = existing.projectId ? cache.getProjectById(existing.projectId) : null
-        const effectiveWorkerId = existing.workerId ?? project?.workerId ?? null
+        const effectiveWorkerId = resolveEffectiveWorkerId(existing, project)
         const inspect = this.deps.getWorktreeSummary ?? getWorktreeSummary
         const summary = await inspect(existing.worktreePath, existing.baseBranch, effectiveWorkerId)
         if (!summary.exists) {

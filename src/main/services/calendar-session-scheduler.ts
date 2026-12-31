@@ -12,6 +12,7 @@ import {
   type DependencyEvaluationContext
 } from '../../shared/task-dependencies'
 import { resolveEffectiveExecutionSkill } from '../../shared/execution-skill'
+import { resolveEffectiveWorkerId } from '../../shared/remote-worker-session'
 import {
   taskPriorityRank,
   type CalendarEventAutomation,
@@ -868,7 +869,7 @@ export class CalendarSessionScheduler {
       const project = automation.projectId
         ? this.deps.cache.getProjectById(automation.projectId)
         : null
-      const effectiveWorkerId = project?.workerId ?? automation.workerId ?? null
+      const effectiveWorkerId = resolveEffectiveWorkerId(automation, project)
       let workingDir = project?.rootPath ?? automation.projectPath ?? null
       const agentTool = automation.agentTool
       let worktreeBranch: string | null = null
@@ -886,9 +887,8 @@ export class CalendarSessionScheduler {
         if (!this.deps.createWorktree) {
           throw new Error(t('工作树服务未初始化'))
         }
-        const isTagShared = automation.worktreeMode === 'tag_shared' && Boolean(automation.tagId)
         const sharedTag =
-          isTagShared && automation.tagId
+          automation.worktreeMode === 'tag_shared' && automation.tagId
             ? { tagId: automation.tagId, tagName: automation.tagName ?? null }
             : undefined
         const previousWorktree =

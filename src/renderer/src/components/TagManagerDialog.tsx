@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Check, FolderOpen, Pencil, Search, Tag, Trash2, X } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import type { DeleteTagResult, TagRecord } from '../../../shared/types'
+import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
 import { normalizeTagName, sortTagsForSelect } from '../utils/task-filters'
 
 const TAG_MANAGER_PAGE_SIZE = 20
@@ -12,6 +13,7 @@ export interface TagManagerDialogProps {
   selectedTagId: string | null
   projectNamesById: Map<string, string>
   initialNewTagName?: string
+  refreshNonce?: number
   onCreateTag?: (input: {
     name: string
     projectId: string | null
@@ -27,7 +29,7 @@ export interface TagManagerDialogProps {
   }) => Promise<DeleteTagResult>
   onTagCreated: (tag: TagRecord) => void
   onTagUpdated: (tag: TagRecord) => void
-  onRequestDeleteTag: (tagId: string) => void
+  onRequestDeleteTag: (tag: TagRecord) => void
   onBusyChange?: (busy: boolean) => void
   onClose: (focusTitle?: boolean) => void
 }
@@ -38,6 +40,7 @@ export function TagManagerDialog({
   selectedTagId,
   projectNamesById,
   initialNewTagName = '',
+  refreshNonce = 0,
   onCreateTag,
   onUpdateTag,
   onDeleteTag,
@@ -55,107 +58,9 @@ export function TagManagerDialog({
   const [updatingRowId, setUpdatingRowId] = useState<string | null>(null)
   const [tagTableError, setTagTableError] = useState<string | null>(null)
   const [tableSearch, setTableSearch] = useState('')
-  const [localVisibleCount, setLocalVisibleCount] = useState(TAG_MANAGER_PAGE_SIZE)
-  const [refreshNonce, setRefreshNonce] = useState(0)
+  const [localRefreshNonce, setLocalRefreshNonce] = useState(0)
   const useRemoteQuery =
     typeof window !== 'undefined' && typeof window.api?.queryTags === 'function'
-  const [remoteState, setRemoteState] = useState<{
-    items: TagRecord[]
-    total: number
-    hasMore: boolean
-    nextOffset: number
-    loading: boolean
-    loadingMore: boolean
-  }>({
-    items: [],
-    total: tags.length,
-    hasMore: false,
-    nextOffset: 0,
-    loading: false,
-    loadingMore: false
-  })
-  const querySeqRef = useRef(0)
-
-  useEffect(() => {
-    if (!useRemoteQuery) {
-      setLocalVisibleCount(TAG_MANAGER_PAGE_SIZE)
-      return
-    }
-    const seq = ++querySeqRef.current
-    const query = tableSearch.trim()
-    const timer = setTimeout(() => {
-      setRemoteState((prev) => ({ ...prev, loading: true, loadingMore: false }))
-      void window.api
-        .queryTags({
-          query,
-          projectId: selectedProjectId,
-          limit: TAG_MANAGER_PAGE_SIZE,
-          offset: 0
-        })
-        .then((res) => {
-          if (seq !== querySeqRef.current) return
-          setRemoteState({
-            items: res.items,
-            total: res.total,
-            hasMore: res.hasMore,
-            nextOffset: res.nextOffset,
-            loading: false,
-            loadingMore: false
-          })
-        })
-        .catch(() => {
-          if (seq !== querySeqRef.current) return
-          setRemoteState((prev) => ({ ...prev, loading: false, loadingMore: false }))
-        })
-    }, query ? 120 : 0)
-    return () => {
-      clearTimeout(timer)
-      querySeqRef.current++
-    }
-  }, [useRemoteQuery, tableSearch, selectedProjectId, refreshNonce, tags.length])
-
-  const loadMoreTags = useCallback(async () => {
-    if (!useRemoteQuery) {
-      setLocalVisibleCount((prev) => prev + TAG_MANAGER_PAGE_SIZE)
-      return
-    }
-    if (!remoteState.hasMore || remoteState.loading || remoteState.loadingMore) return
-    const seq = querySeqRef.current
-    setRemoteState((prev) => ({ ...prev, loadingMore: true }))
-    try {
-      const res = await window.api.queryTags({
-        query: tableSearch.trim(),
-        projectId: selectedProjectId,
-        limit: TAG_MANAGER_PAGE_SIZE,
-        offset: remoteState.nextOffset
-      })
-      if (seq !== querySeqRef.current) return
-      setRemoteState((prev) => {
-        const seen = new Set(prev.items.map((item) => item.id))
-        const appended = res.items.filter((item) => !seen.has(item.id))
-        return {
-          items: [...prev.items, ...appended],
-          total: res.total,
-          hasMore: res.hasMore,
-          nextOffset: res.nextOffset,
-          loading: false,
-          loadingMore: false
-        }
-      })
-    } catch {
-      if (seq === querySeqRef.current) {
-        setRemoteState((prev) => ({ ...prev, loadingMore: false }))
-      }
-    }
-  }, [
-    useRemoteQuery,
-    remoteState.hasMore,
-    remoteState.loading,
-    remoteState.loadingMore,
-    remoteState.nextOffset,
-    tableSearch,
-    selectedProjectId
-  ])
 
   const localFilteredTags = useMemo(() => {
     if (useRemoteQuery) return []
@@ -171,13 +76,21 @@ export function TagManagerDialog({
     })
   }, [useRemoteQuery, tags, selectedProjectId, tableSearch, projectNamesById])
 
-  const manageableTags = useRemoteQuery
-    ? remoteState.items
-    : localFilteredTags.slice(0, localVisibleCount)
-  const totalTagCount = useRemoteQuery ? remoteState.total : localFilteredTags.length
-  const hasMoreTags = useRemoteQuery
-    ? remoteState.hasMore
-    : localVisibleCount < localFilteredTags.length
+  const tagPage = usePaginatedQuery({
+    enabled: true,
+    remote: useRemoteQuery,
+    query: tableSearch,
+    pageSize: TAG_MANAGER_PAGE_SIZE,
+    depsKey: `${selectedProjectId ?? ''}\0${refreshNonce}\0${localRefreshNonce}`,
+    localItems: localFilteredTags,
+    getId: (tag) => tag.id,
+    fetchPage: ({ query, limit, offset }) =>
+      window.api.queryTags({ query, projectId: selectedProjectId, limit, offset })
+  })
+
+  const manageableTags = tagPage.items
+  const totalTagCount = tagPage.total
+  const hasMoreTags = tagPage.hasMore
 
   const activeInlineEditRowId =
     inlineEditRowId && manageableTags.some((item) => item.id === inlineEditRowId)
@@ -187,7 +100,7 @@ export function TagManagerDialog({
   const duplicateTagMatch = useMemo(() => {
     const normalized = normalizeTagName(newTagName)
     if (!normalized) return null
-    const pool = useRemoteQuery ? [...remoteState.items, ...tags] : tags
+    const pool = useRemoteQuery ? [...manageableTags, ...tags] : tags
     return (
       pool.find(
         (tag) =>
@@ -195,7 +108,7 @@ export function TagManagerDialog({
           normalizeTagName(tag.name) === normalized
       ) ?? null
     )
-  }, [newTagName, selectedProjectId, tags, useRemoteQuery, remoteState.items])
+  }, [newTagName, selectedProjectId, tags, useRemoteQuery, manageableTags])
 
   const handleClose = (focusTitle = false) => {
     if (creatingTag) return
@@ -234,7 +147,7 @@ export function TagManagerDialog({
       })
       if (saved) {
         onTagUpdated(saved)
-        setRefreshNonce((n) => n + 1)
+        setLocalRefreshNonce((n) => n + 1)
       }
       setInlineEditRowId(null)
     } catch (err) {
@@ -270,7 +183,7 @@ export function TagManagerDialog({
       if (saved) {
         onTagCreated(saved)
         setNewTagName('')
-        setRefreshNonce((n) => n + 1)
+        setLocalRefreshNonce((n) => n + 1)
       }
     } catch (err) {
       setTagDialogError(err instanceof Error ? err.message : String(err))
@@ -414,7 +327,7 @@ export function TagManagerDialog({
               </div>
             )}
 
-            {remoteState.loading && manageableTags.length === 0 ? (
+            {tagPage.loading && manageableTags.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs text-[#8F959E]">
                 {t('加载中…')}
               </div>
@@ -423,15 +336,7 @@ export function TagManagerDialog({
                 {tableSearch.trim() ? t('暂无匹配标签') : t('暂无手动标签')}
               </div>
             ) : (
-              <div
-                className="max-h-[268px] overflow-y-auto"
-                onScroll={(e) => {
-                  const el = e.currentTarget
-                  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 32) {
-                    void loadMoreTags()
-                  }
-                }}
-              >
+              <div className="max-h-[268px] overflow-y-auto" onScroll={tagPage.onScroll}>
                 <table
                   data-tag-manager-table=""
                   className="w-full text-left border-collapse text-xs"
@@ -574,7 +479,7 @@ export function TagManagerDialog({
                                       disabled={Boolean(updatingRowId)}
                                       aria-label={t('删除标签')}
                                       title={t('删除标签')}
-                                      onClick={() => onRequestDeleteTag(tag.id)}
+                                      onClick={() => onRequestDeleteTag(tag)}
                                       className="size-6 rounded-md inline-flex items-center justify-center text-[#646A73] hover:text-[#B42318] hover:bg-[#FEF3F2] cursor-pointer disabled:opacity-50"
                                     >
                                       <Trash2 className="size-3" />
@@ -593,11 +498,11 @@ export function TagManagerDialog({
                   <div className="p-2 border-t border-[#F2F3F5] text-center">
                     <button
                       type="button"
-                      disabled={remoteState.loadingMore}
-                      onClick={() => void loadMoreTags()}
+                      disabled={tagPage.loadingMore}
+                      onClick={() => void tagPage.loadMore()}
                       className="text-[11px] text-[#245BDB] hover:underline font-medium cursor-pointer disabled:opacity-50"
                     >
-                      {remoteState.loadingMore
+                      {tagPage.loadingMore
                         ? t('加载中…')
                         : t('加载更多（还有 {0} 条）', Math.max(0, totalTagCount - manageableTags.length))}
                     </button>

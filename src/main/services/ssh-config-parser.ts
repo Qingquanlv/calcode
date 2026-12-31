@@ -3,7 +3,7 @@ import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import type { SshConfigHostCandidate } from '../../shared/types'
 
-function expandTilde(filePath: string, homeDir: string): string {
+export function expandTilde(filePath: string, homeDir = homedir()): string {
   if (filePath === '~') return homeDir
   if (filePath.startsWith('~/') || filePath.startsWith('~\\')) {
     return join(homeDir, filePath.slice(2))

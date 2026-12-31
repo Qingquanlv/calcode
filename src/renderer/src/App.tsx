@@ -56,6 +56,7 @@ import { MAX_CHAT_ATTACHMENTS, useChatStore } from './stores/chat-store'
 import { useSettingsStore } from './stores/settings-store'
 import { useAppBootstrap } from './stores/useAppBootstrap'
 import {
+  applyLocalCompletionToRow,
   executeRowCompletionToggle,
   resolveCalendarEventCompletionControl
 } from './utils/gantt-completion'
@@ -77,7 +78,6 @@ import {
   findRowAutomation,
   isTerminalTaskCardState,
   reconcileOpenTaskCards,
-  resolveLiveRowStatusByEventId,
   resolveTaskCardLifecycleState,
   resolveTaskCardLinkTarget,
   resolveTriageEntryKey
@@ -620,11 +620,6 @@ export function App() {
     return map
   }, [calendarEffectiveRows, workbench.agenda.attention])
 
-  const liveRowStatusByEventId = useMemo(
-    () => resolveLiveRowStatusByEventId(calendarEffectiveRows, workbench.byRow),
-    [calendarEffectiveRows, workbench.byRow]
-  )
-
   const boardRowsByEventId = useMemo(() => {
     const map = new Map<string, GanttRow[]>()
     for (const row of calendarEffectiveRows) {
@@ -646,12 +641,10 @@ export function App() {
       } = {}
     ) => {
       const matchedRows = boardRowsByEventId.get(event.eventId) ?? []
-      const liveRowStatus = liveRowStatusByEventId.get(event.eventId) ?? null
       const control = resolveCalendarEventCompletionControl({
         event,
         automation: options.automation,
         completedManualEventIds: options.completedManualEventIds,
-        liveRowStatus,
         matchedRows,
         triageCategory: triageCategoryByEventId.get(event.eventId) ?? null,
         triageByRowId: workbench.byRow
@@ -694,17 +687,9 @@ export function App() {
         }
         if (taskKey && (!nextCompleted || res.status === 'completed')) {
           const patchRows = (items: GanttRow[]) =>
-            items.map((item) => {
-              if (item.taskKey !== taskKey) return item
-              if (nextCompleted) {
-                return { ...item, completion: 'local' as const, status: 'completed' as const }
-              }
-              return {
-                ...item,
-                completion: undefined,
-                status: (item.tool === null && item.sessionId === null ? 'unlinked' : 'answered') as SessionStatus
-              }
-            })
+            items.map((item) =>
+              item.taskKey === taskKey ? applyLocalCompletionToRow(item, nextCompleted) : item
+            )
           setRows(patchRows)
           setCalendarBoardRows(patchRows)
         }
@@ -729,7 +714,6 @@ export function App() {
       bumpCalendarRefresh,
       handleToggleCompletion,
       invalidateBoard,
-      liveRowStatusByEventId,
       setRows,
       showToast,
       triageCategoryByEventId,
@@ -1567,7 +1551,6 @@ export function App() {
                 onCalendarPullDecision={setCalendarPullDecision}
                 attachedEventIds={attachedEventIdSet}
                 linkedEventIds={activeTaskEventIds}
-                liveRowStatusByEventId={liveRowStatusByEventId}
                 boardRowsByEventId={boardRowsByEventId}
                 triageCategoryByEventId={triageCategoryByEventId}
                 triageByRowId={workbench.byRow}

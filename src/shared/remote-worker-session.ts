@@ -39,3 +39,11 @@ export function isRemoteSessionId(sessionId: string | null | undefined): boolean
 export function unwrapNativeSessionId(sessionId: string): string {
   return parseRemoteSessionId(sessionId)?.nativeSessionId ?? sessionId
 }
+
+/** Resolves the effective execution worker ID for a task automation and its optional project. */
+export function resolveEffectiveWorkerId(
+  automation?: { workerId?: string | null } | null,
+  project?: { workerId?: string | null } | null
+): string | null {
+  return automation?.workerId ?? project?.workerId ?? null
+}

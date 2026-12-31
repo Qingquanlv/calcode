@@ -190,17 +190,6 @@ export class CalCodeWorkerRuntime {
       case 'ping':
         return { ok: true, serverTime: Date.now(), activeRuns: this.activeProcesses.size }
 
-      case 'capabilities':
-        return {
-          protocolVersion: WORKER_PROTOCOL_VERSION,
-          workerVersion: this.workerVersion,
-          platform: normalizedPlatform(),
-          hostName: hostname(),
-          nodeVersion: process.version,
-          homeDir: homedir(),
-          detectedTools: this.detectAvailableTools()
-        }
-
       case 'fs.listDir':
         return this.listDirectory(typeof params.dirPath === 'string' ? params.dirPath : null)
 
@@ -219,20 +208,8 @@ export class CalCodeWorkerRuntime {
       }
 
       case 'git.createWorktree': {
-        const input = params as unknown as WorkerCreateWorktreeParams
-        const created = await createGitWorktree({
-          repoPath: input.repoPath,
-          projectName: input.projectName,
-          taskTitle: input.taskTitle,
-          baseBranch: input.baseBranch,
-          now: input.now,
-          previous: input.previous,
-          sharedTag: input.sharedTag
-        })
-        return {
-          worktreePath: created.worktreePath,
-          branchName: created.branchName
-        }
+        const created = await createGitWorktree(params as unknown as WorkerCreateWorktreeParams)
+        return { worktreePath: created.worktreePath, branchName: created.branchName }
       }
 
       case 'git.worktreeSummary': {
@@ -248,24 +225,11 @@ export class CalCodeWorkerRuntime {
         if (!repoPath || !worktreePath) {
           return { ok: false, branchDeleted: false, error: 'Missing repoPath or worktreePath' }
         }
-        return removeGitWorktree({
-          repoPath,
-          worktreePath,
-          branchName: input.branchName,
-          force: input.force,
-          deleteBranch: input.deleteBranch,
-          forceDeleteBranch: input.forceDeleteBranch
-        })
+        return removeGitWorktree({ ...input, repoPath, worktreePath })
       }
 
-      case 'git.commitAndPush': {
-        const input = params as unknown as WorkerCommitAndPushParams
-        return commitAndPushWorktree({
-          worktreePath: input.worktreePath,
-          branchName: input.branchName,
-          message: input.message
-        })
-      }
+      case 'git.commitAndPush':
+        return commitAndPushWorktree(params as unknown as WorkerCommitAndPushParams)
 
       case 'sessions.list': {
         const sinceMs = typeof params.sinceMs === 'number' ? params.sinceMs : undefined
@@ -322,7 +286,7 @@ export class CalCodeWorkerRuntime {
     }
   }
 
-  private async listDirectory(rawDir: string | null): Promise<RemoteDirectoryListResult> {
+  private listDirectory(rawDir: string | null): RemoteDirectoryListResult {
     const target = rawDir?.trim() ? resolve(rawDir.trim().replace(/^~(?=$|[\\/])/, homedir())) : homedir()
     if (!existsSync(target)) {
       return { ok: false, currentPath: target, parentPath: dirname(target), entries: [], error: `Directory not found: ${target}` }
@@ -361,22 +325,29 @@ export class CalCodeWorkerRuntime {
     }
   }
 
-  private async launchAgent(input: WorkerAgentLaunchParams): Promise<WorkerAgentLaunchResult> {
+  private resolveToolCli(tool: ToolType, capability: 'launch' | 'resume') {
+    const provider = this.registry.get(tool)
+    const supported = capability === 'launch' ? Boolean(provider?.buildLaunchCommand) : Boolean(provider?.buildResumeCommand)
+    if (!provider || !supported) {
+      return { error: `Agent tool "${tool}" does not support remote ${capability}` } as const
+    }
+    const executable = resolveExecutable(provider.defaultCliCommand)
+    if (!executable) {
+      return { error: `CLI "${provider.defaultCliCommand}" is not installed on remote worker` } as const
+    }
+    return { provider, executable } as const
+  }
+
+  private launchAgent(input: WorkerAgentLaunchParams): WorkerAgentLaunchResult {
     if (!isAgentLauncherTool(input.tool)) {
       throw new Error(`Unsupported agent tool: ${String(input.tool)}`)
     }
-    const provider = this.registry.get(input.tool)
-    if (!provider?.buildLaunchCommand) {
-      throw new Error(`Agent tool "${input.tool}" does not support CLI launch on remote worker`)
-    }
-    const command = input.customCommand?.trim() || provider.defaultCliCommand
-    const executable = resolveExecutable(command)
-    if (!executable) {
-      throw new Error(`CLI "${command}" is not installed on remote worker`)
-    }
+    const resolved = this.resolveToolCli(input.tool, 'launch')
+    if ('error' in resolved) throw new Error(resolved.error)
+    const { provider, executable } = resolved
 
     const predefinedUuid = input.tool === 'claude-code' ? randomUUID() : undefined
-    const spec = provider.buildLaunchCommand({
+    const spec = provider.buildLaunchCommand!({
       tool: input.tool,
       title: input.title,
       prompt: input.prompt,
@@ -384,17 +355,15 @@ export class CalCodeWorkerRuntime {
       cwd: input.cwd,
       model: input.model,
       effort: input.effort,
-      predefinedUuid,
-      extraWritableDirs: input.extraWritableDirs
+      predefinedUuid
     })
 
     const runId = input.runId?.trim() || `wrun_${randomUUID().slice(0, 12)}`
-    const initialSessionId = predefinedUuid ?? null
     const started = this.spawnDetachedCli({
       runId,
       eventId: input.eventId ?? null,
       tool: input.tool,
-      initialSessionId,
+      initialSessionId: predefinedUuid ?? null,
       executable,
       args: spec.args,
       stdinPayload: spec.stdinPayload,
@@ -411,22 +380,15 @@ export class CalCodeWorkerRuntime {
     }
   }
 
-  private async sendSessionMessage(input: WorkerAgentSendParams): Promise<{ ok: boolean; runId?: string; error?: string }> {
-    const provider = this.registry.get(input.tool)
-    if (!provider?.buildResumeCommand) {
-      return { ok: false, error: `Agent tool "${input.tool}" does not support remote resume` }
-    }
-    const command = input.customCommand?.trim() || provider.defaultCliCommand
-    const executable = resolveExecutable(command)
-    if (!executable) {
-      return { ok: false, error: `CLI "${command}" is not installed on remote worker` }
-    }
+  private sendSessionMessage(input: WorkerAgentSendParams): { ok: boolean; runId?: string; error?: string } {
+    const resolved = this.resolveToolCli(input.tool, 'resume')
+    if ('error' in resolved) return { ok: false, error: resolved.error }
+    const { provider, executable } = resolved
 
-    const spec = provider.buildResumeCommand({
+    const spec = provider.buildResumeCommand!({
       sessionId: input.sessionId,
       text: input.text,
-      cwd: input.cwd,
-      extraWritableDirs: input.extraWritableDirs
+      cwd: input.cwd
     })
     const runId = input.runId?.trim() || `wmsg_${randomUUID().slice(0, 12)}`
     const usesJsonStream = spec.args.includes('json') || spec.args.includes('stream-json')

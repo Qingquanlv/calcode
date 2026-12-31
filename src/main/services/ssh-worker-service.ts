@@ -1,7 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { t } from '../../shared/i18n'
 import { sessionKey, type AgentLauncherTool, type ToolType } from '../../shared/agents'
@@ -43,7 +42,7 @@ import {
 } from './agent-launcher-service'
 import { buildCliEnv, resolveExecutable } from './cli-runtime'
 import type { CreateWorktreeInput, CreateWorktreeResult, WorktreeSummary } from './project-git-service'
-import { readLocalSshConfigHosts } from './ssh-config-parser'
+import { expandTilde, readLocalSshConfigHosts } from './ssh-config-parser'
 
 const DEFAULT_CONNECT_TIMEOUT_MS = 12_000
 const DEFAULT_RPC_TIMEOUT_MS = 30_000
@@ -55,7 +54,6 @@ const RECONNECT_BACKOFF_MS = [3_000, 6_000, 12_000, 30_000, 60_000]
 const AUTH_ERROR_RE =
   /permission denied|publickey|host key verification failed|too many authentication|no such identity|authentication failed|could not open a connection to your authentication agent/i
 const TIMEOUT_ERROR_RE = /timed out|operation timed out|etimedout|connection timed out/i
-const SHA256_HEX_RE = /^[a-f0-9]{64}$/i
 
 export interface SshExecResult {
   exitCode: number | null
@@ -125,7 +123,6 @@ interface WorkerConnectionState {
   workerId: string
   status: RemoteWorkerConnectionStatus
   latencyMs: number | null
-  activeRuns: number
   lastError: string | null
   homeDir: string | null
   hostName: string | null
@@ -146,14 +143,6 @@ interface WorkerConnectionState {
   sessionCache: { fetchedAt: number; items: SessionIndexItem[] } | null
 }
 
-function expandLocalHome(filePath: string): string {
-  if (filePath === '~') return homedir()
-  if (filePath.startsWith('~/') || filePath.startsWith('~\\')) {
-    return join(homedir(), filePath.slice(2))
-  }
-  return filePath
-}
-
 function quotePosixSingle(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`
 }
@@ -169,7 +158,7 @@ function assertSafeWindowsPath(value: string): string {
   return value
 }
 
-export function buildWindowsProbeCommand(): string {
+function buildWindowsProbeCommand(): string {
   const ps = [
     '$ProgressPreference = "SilentlyContinue"',
     '$ErrorActionPreference = "SilentlyContinue"',
@@ -227,7 +216,7 @@ export function buildWindowsProbeCommand(): string {
   return encodePowerShellCommand(ps)
 }
 
-export function buildWindowsDeployCommand(
+function buildWindowsDeployCommand(
   remoteNode: string,
   remoteShell: 'cmd' | 'powershell',
   sha256: string
@@ -345,7 +334,7 @@ export function buildSshBaseArgs(
   }
   const keyPath = target.identityFile?.trim()
   if (keyPath) {
-    args.push('-i', expandLocalHome(keyPath))
+    args.push('-i', expandTilde(keyPath))
   }
   args.push(user ? `${user}@${host}` : host)
   return args
@@ -423,6 +412,28 @@ function defaultExecSsh(
   })
 }
 
+function attachWorkerFrameStream(
+  child: ChildProcess,
+  onFrame: (frame: WorkerOutboundFrame) => void,
+  onStderr: (chunk: string) => void
+): void {
+  let stdoutBuf = ''
+  child.stdout?.setEncoding('utf8')
+  child.stdout?.on('data', (chunk: string) => {
+    stdoutBuf += chunk
+    let nl = stdoutBuf.indexOf('\n')
+    while (nl >= 0) {
+      const line = stdoutBuf.slice(0, nl)
+      stdoutBuf = stdoutBuf.slice(nl + 1)
+      const frame = decodeWorkerFrame(line)
+      if (frame && frame.type !== 'req') onFrame(frame)
+      nl = stdoutBuf.indexOf('\n')
+    }
+  })
+  child.stderr?.setEncoding('utf8')
+  child.stderr?.on('data', onStderr)
+}
+
 export class SshWorkerManager {
   private readonly deps: SshWorkerManagerDeps
   private readonly connections = new Map<string, WorkerConnectionState>()
@@ -488,7 +499,6 @@ export class SshWorkerManager {
         workerId: record.id,
         status: record.enabled ? 'offline' : 'disconnected',
         latencyMs: null,
-        activeRuns: 0,
         lastError: null,
         homeDir: null,
         hostName: record.lastHostName ?? null,
@@ -617,9 +627,8 @@ export class SshWorkerManager {
    * atomically when missing or outdated.
    */
   private async probeAndBootstrap(
-    target: Pick<RemoteWorkerInput, 'sshHost' | 'sshUser' | 'sshPort' | 'identityFile'> & {
-      lastPlatform?: string | null
-    }
+    baseArgs: string[],
+    lastPlatform?: string | null
   ): Promise<
     | {
         ok: true
@@ -639,25 +648,36 @@ export class SshWorkerManager {
       }
   > {
     const bundle = this.loadWorkerBundle()
-    if (!SHA256_HEX_RE.test(bundle.sha256)) {
-      return { ok: false, status: 'error', errorCode: 'BOOTSTRAP_FAILED', error: t('Worker 校验和无效') }
-    }
-    const baseArgs = buildSshBaseArgs(target, Math.ceil(this.connectTimeoutMs / 1000))
-    const preferWindows = target.lastPlatform === 'windows'
-    let probe: SshExecResult
-    let remoteOs: 'posix' | 'windows' = preferWindows ? 'windows' : 'posix'
-    let remoteShell: 'sh' | 'cmd' | 'powershell' = preferWindows ? 'cmd' : 'sh'
-
-    if (preferWindows) {
-      probe = await this.execSsh([...baseArgs, buildWindowsProbeCommand()], {
+    const runWindowsProbe = async (fallbackStderr?: string) => {
+      const winProbe = await this.execSsh([...baseArgs, buildWindowsProbeCommand()], {
         timeoutMs: Math.max(this.connectTimeoutMs, 15_000)
       })
-      if (probe.timedOut || probe.exitCode !== 0) {
-        const classified = classifySshFailure(probe.stderr || probe.stdout, probe.timedOut)
-        return { ok: false, status: classified.status, errorCode: classified.errorCode, error: classified.message }
+      if (winProbe.timedOut || winProbe.exitCode !== 0) {
+        const classified = classifySshFailure(
+          winProbe.stderr || fallbackStderr || winProbe.stdout,
+          winProbe.timedOut
+        )
+        return { ok: false as const, status: classified.status, errorCode: classified.errorCode, error: classified.message }
       }
-      const shellMatch = /^__CC_SHELL__=(.+)$/m.exec(probe.stdout)
-      remoteShell = shellMatch?.[1]?.trim() === 'powershell' ? 'powershell' : 'cmd'
+      const shellMatch = /^__CC_SHELL__=(.+)$/m.exec(winProbe.stdout)
+      return {
+        ok: true as const,
+        probe: winProbe,
+        remoteOs: 'windows' as const,
+        remoteShell: (shellMatch?.[1]?.trim() === 'powershell' ? 'powershell' : 'cmd') as 'cmd' | 'powershell'
+      }
+    }
+
+    let probe: SshExecResult
+    let remoteOs: 'posix' | 'windows' = 'posix'
+    let remoteShell: 'sh' | 'cmd' | 'powershell' = 'sh'
+
+    if (lastPlatform === 'windows') {
+      const win = await runWindowsProbe()
+      if (!win.ok) return win
+      probe = win.probe
+      remoteOs = win.remoteOs
+      remoteShell = win.remoteShell
     } else {
       probe = await this.execSsh([...baseArgs, REMOTE_PROBE_SCRIPT], {
         timeoutMs: this.connectTimeoutMs
@@ -678,20 +698,11 @@ export class SshWorkerManager {
           return { ok: false, status: classified.status, errorCode: classified.errorCode, error: classified.message }
         }
         // Fallback for Windows OpenSSH hosts (cmd.exe / PowerShell default shell where POSIX `sh` is unavailable)
-        const winProbe = await this.execSsh([...baseArgs, buildWindowsProbeCommand()], {
-          timeoutMs: Math.max(this.connectTimeoutMs, 15_000)
-        })
-        if (winProbe.timedOut || winProbe.exitCode !== 0) {
-          const classified = classifySshFailure(
-            winProbe.stderr || probe.stderr || winProbe.stdout,
-            winProbe.timedOut
-          )
-          return { ok: false, status: classified.status, errorCode: classified.errorCode, error: classified.message }
-        }
-        probe = winProbe
-        remoteOs = 'windows'
-        const shellMatch = /^__CC_SHELL__=(.+)$/m.exec(probe.stdout)
-        remoteShell = shellMatch?.[1]?.trim() === 'powershell' ? 'powershell' : 'cmd'
+        const win = await runWindowsProbe(probe.stderr)
+        if (!win.ok) return win
+        probe = win.probe
+        remoteOs = win.remoteOs
+        remoteShell = win.remoteShell
       }
     }
 
@@ -772,7 +783,9 @@ export class SshWorkerManager {
     input: RemoteWorkerInput | { workerId: string }
   ): Promise<RemoteWorkerTestResult> {
     const startAt = this.now()
-    const target: Pick<RemoteWorkerInput, 'sshHost' | 'sshUser' | 'sshPort' | 'identityFile'> | null =
+    const target: (Pick<RemoteWorkerInput, 'sshHost' | 'sshUser' | 'sshPort' | 'identityFile'> & {
+      lastPlatform?: string | null
+    }) | null =
       'workerId' in input
         ? this.deps.cache.getRemoteWorkerById(input.workerId)
         : input
@@ -798,7 +811,7 @@ export class SshWorkerManager {
       }
     }
 
-    const bootstrapped = await this.probeAndBootstrap(target)
+    const bootstrapped = await this.probeAndBootstrap(baseArgs, target.lastPlatform)
     if (!bootstrapped.ok) {
       return {
         ok: false,
@@ -808,23 +821,16 @@ export class SshWorkerManager {
       }
     }
 
-    const launchCmd = buildWorkerLaunchCommand(bootstrapped)
-    const child = this.spawnSsh([...baseArgs, launchCmd])
+    const child = this.spawnSsh([...baseArgs, buildWorkerLaunchCommand(bootstrapped)])
 
     return new Promise<RemoteWorkerTestResult>((resolvePromise) => {
       let settled = false
-      let stdoutBuf = ''
       let stderrBuf = ''
       const finish = (res: RemoteWorkerTestResult) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        try {
-          child.stdin?.end()
-          child.kill('SIGTERM')
-        } catch {
-          // Ignore
-        }
+        this.killChildQuietly(child)
         resolvePromise(res)
       }
 
@@ -838,55 +844,35 @@ export class SshWorkerManager {
       }, this.connectTimeoutMs)
       timer.unref?.()
 
-      child.stdout?.setEncoding('utf8')
-      child.stdout?.on('data', (chunk: string) => {
-        stdoutBuf += chunk
-        let nl = stdoutBuf.indexOf('\n')
-        while (nl >= 0) {
-          const line = stdoutBuf.slice(0, nl)
-          stdoutBuf = stdoutBuf.slice(nl + 1)
-          const frame = decodeWorkerFrame(line)
-          if (frame && frame.type === 'ready') {
-            finish({
-              ok: true,
-              workerId,
-              latencyMs: Math.max(1, this.now() - startAt),
-              platform: frame.platform,
-              hostName: frame.hostName,
-              nodeVersion: frame.nodeVersion,
-              workerVersion: frame.workerVersion,
-              detectedTools: frame.detectedTools,
-              bootstrapped: bootstrapped.deployed
-            })
-            return
-          }
-          nl = stdoutBuf.indexOf('\n')
+      attachWorkerFrameStream(
+        child,
+        (frame) => {
+          if (frame.type !== 'ready') return
+          finish({
+            ok: true,
+            workerId,
+            latencyMs: Math.max(1, this.now() - startAt),
+            platform: frame.platform,
+            hostName: frame.hostName,
+            nodeVersion: frame.nodeVersion,
+            workerVersion: frame.workerVersion,
+            detectedTools: frame.detectedTools,
+            bootstrapped: bootstrapped.deployed
+          })
+        },
+        (chunk) => {
+          if (stderrBuf.length < 4096) stderrBuf += chunk
         }
-      })
-
-      child.stderr?.setEncoding('utf8')
-      child.stderr?.on('data', (chunk: string) => {
-        if (stderrBuf.length < 4096) stderrBuf += chunk
-      })
+      )
 
       child.once('error', (err) => {
-        finish({
-          ok: false,
-          workerId,
-          errorCode: 'SSH_FAILED',
-          error: err.message
-        })
+        finish({ ok: false, workerId, errorCode: 'SSH_FAILED', error: err.message })
       })
 
       child.once('close', () => {
         if (!settled) {
           const classified = classifySshFailure(stderrBuf)
-          finish({
-            ok: false,
-            workerId,
-            errorCode: classified.errorCode,
-            error: classified.message
-          })
+          finish({ ok: false, workerId, errorCode: classified.errorCode, error: classified.message })
         }
       })
     })
@@ -931,12 +917,23 @@ export class SshWorkerManager {
   private async establishConnection(record: RemoteWorkerRecord, conn: WorkerConnectionState): Promise<void> {
     if (this.stopped || conn.manualDisconnect) return
     const startAt = this.now()
+    let baseArgs: string[]
+    try {
+      baseArgs = buildSshBaseArgs(record, Math.ceil(this.connectTimeoutMs / 1000))
+    } catch (err) {
+      conn.status = 'error'
+      conn.lastError = err instanceof Error ? err.message : t('无效的 SSH 主机格式')
+      conn.lastCheckedAt = startAt
+      this.emitWorkersUpdated()
+      return
+    }
+
     conn.status = 'bootstrapping'
     conn.lastError = null
     conn.lastCheckedAt = startAt
     this.emitWorkersUpdated()
 
-    const bootstrapped = await this.probeAndBootstrap(record)
+    const bootstrapped = await this.probeAndBootstrap(baseArgs, record.lastPlatform)
     if (this.stopped || conn.manualDisconnect) return
     if (!bootstrapped.ok) {
       conn.status = bootstrapped.status
@@ -952,24 +949,11 @@ export class SshWorkerManager {
     conn.status = 'connecting'
     this.emitWorkersUpdated()
 
-    let baseArgs: string[]
-    try {
-      baseArgs = buildSshBaseArgs(record, Math.ceil(this.connectTimeoutMs / 1000))
-    } catch (err) {
-      conn.status = 'error'
-      conn.lastError = err instanceof Error ? err.message : t('无效的 SSH 主机格式')
-      conn.lastCheckedAt = this.now()
-      this.emitWorkersUpdated()
-      return
-    }
-
-    const launchCmd = buildWorkerLaunchCommand(bootstrapped)
-    const child = this.spawnSsh([...baseArgs, launchCmd])
+    const child = this.spawnSsh([...baseArgs, buildWorkerLaunchCommand(bootstrapped)])
     conn.child = child
 
     await new Promise<void>((resolveHandshake) => {
       let handshakeDone = false
-      let stdoutBuf = ''
       let stderrBuf = ''
 
       const settleHandshake = () => {
@@ -991,30 +975,20 @@ export class SshWorkerManager {
       }, this.connectTimeoutMs)
       handshakeTimer.unref?.()
 
-      child.stdout?.setEncoding('utf8')
-      child.stdout?.on('data', (chunk: string) => {
-        stdoutBuf += chunk
-        let nl = stdoutBuf.indexOf('\n')
-        while (nl >= 0) {
-          const line = stdoutBuf.slice(0, nl)
-          stdoutBuf = stdoutBuf.slice(nl + 1)
-          const frame = decodeWorkerFrame(line)
-          if (frame && frame.type !== 'req') {
-            if (frame.type === 'ready' && !handshakeDone) {
-              this.handleReadyFrame(record.id, conn, frame, Math.max(1, this.now() - startAt))
-              settleHandshake()
-            } else {
-              this.handleInboundFrame(record.id, conn, frame)
-            }
+      attachWorkerFrameStream(
+        child,
+        (frame) => {
+          if (frame.type === 'ready' && !handshakeDone) {
+            this.handleReadyFrame(record.id, conn, frame, Math.max(1, this.now() - startAt))
+            settleHandshake()
+          } else {
+            this.handleInboundFrame(record.id, conn, frame)
           }
-          nl = stdoutBuf.indexOf('\n')
+        },
+        (chunk) => {
+          if (stderrBuf.length < 4096) stderrBuf += chunk
         }
-      })
-
-      child.stderr?.setEncoding('utf8')
-      child.stderr?.on('data', (chunk: string) => {
-        if (stderrBuf.length < 4096) stderrBuf += chunk
-      })
+      )
 
       child.once('error', (err) => {
         if (conn.child === child) conn.child = null
@@ -1095,9 +1069,8 @@ export class SshWorkerManager {
       if (this.stopped || conn.status !== 'connected') return
       const pingAt = this.now()
       void this.rpc(workerId, 'ping', undefined, 8_000)
-        .then((res) => {
+        .then(() => {
           conn.latencyMs = Math.max(1, this.now() - pingAt)
-          conn.activeRuns = res.activeRuns
         })
         .catch(() => {
           // Disconnect handler will deal with dropped transport
@@ -1225,12 +1198,6 @@ export class SshWorkerManager {
         this.settleRunCompleted(workerId, payload)
         conn.sessionCache = null
         this.deps.onRemoteSessionsChanged?.(workerId)
-        return
-      }
-
-      if (frame.event === 'sessions.changed') {
-        conn.sessionCache = null
-        this.deps.onRemoteSessionsChanged?.(workerId)
       }
     }
   }
@@ -1302,6 +1269,25 @@ export class SshWorkerManager {
       Array.from(this.activeSends.values()).some((s) => s.workerId === workerId && !s.settled)
     if (!hasTracked) return
 
+    const settleFromMeta = (
+      runId: string,
+      tool: ToolType,
+      fallbackSessionId: string | null,
+      meta: WorkerRunMeta | undefined
+    ) => {
+      this.settleRunCompleted(workerId, {
+        runId,
+        eventId: meta?.eventId ?? null,
+        tool,
+        sessionId: meta?.sessionId ?? fallbackSessionId,
+        exitCode: meta?.exitCode ?? null,
+        timedOut: Boolean(meta?.timedOut),
+        cancelled: Boolean(meta?.cancelled),
+        outputText: meta?.outputTail ?? '',
+        error: meta?.error ?? undefined
+      })
+    }
+
     const syncOnce = async (): Promise<boolean> => {
       if (this.stopped || conn.status !== 'connected') return false
       try {
@@ -1312,17 +1298,7 @@ export class SshWorkerManager {
           if (launch.workerId !== workerId || launch.settled) continue
           const meta = byRunId.get(launch.runId)
           if (!meta || meta.finishedAt !== null) {
-            this.settleRunCompleted(workerId, {
-              runId: launch.runId,
-              eventId: meta?.eventId ?? null,
-              tool: launch.tool,
-              sessionId: meta?.sessionId ?? launch.nativeSessionId,
-              exitCode: meta?.exitCode ?? null,
-              timedOut: Boolean(meta?.timedOut),
-              cancelled: Boolean(meta?.cancelled),
-              outputText: meta?.outputTail ?? '',
-              error: meta?.error ?? undefined
-            })
+            settleFromMeta(launch.runId, launch.tool, launch.nativeSessionId, meta)
           } else {
             if (!launch.encodedSessionId && meta.sessionId) {
               launch.nativeSessionId = meta.sessionId
@@ -1336,16 +1312,7 @@ export class SshWorkerManager {
           if (send.workerId !== workerId || send.settled) continue
           const meta = byRunId.get(send.runId)
           if (!meta || meta.finishedAt !== null) {
-            this.settleRunCompleted(workerId, {
-              runId: send.runId,
-              tool: send.tool,
-              sessionId: meta?.sessionId ?? send.nativeSessionId,
-              exitCode: meta?.exitCode ?? null,
-              timedOut: Boolean(meta?.timedOut),
-              cancelled: Boolean(meta?.cancelled),
-              outputText: meta?.outputTail ?? '',
-              error: meta?.error ?? undefined
-            })
+            settleFromMeta(send.runId, send.tool, send.nativeSessionId, meta)
           } else {
             remaining += 1
           }
@@ -1467,21 +1434,9 @@ export class SshWorkerManager {
   }
 
   async createGitWorktree(workerId: string, input: CreateWorktreeInput): Promise<CreateWorktreeResult> {
-    const created = await this.rpc(
-      workerId,
-      'git.createWorktree',
-      {
-        repoPath: input.repoPath,
-        projectName: input.projectName,
-        taskTitle: input.taskTitle,
-        baseBranch: input.baseBranch,
-        now: input.now,
-        previous: input.previous,
-        sharedTag: input.sharedTag
-      },
-      45_000
-    )
-    input.onPlanned?.(created)
+    const { onPlanned, ...rpcParams } = input
+    const created = await this.rpc(workerId, 'git.createWorktree', rpcParams, 45_000)
+    onPlanned?.(created)
     return created
   }
 
@@ -1736,6 +1691,20 @@ export class SshWorkerManager {
       started: true
     })
 
+    const failSend = (error: string) => {
+      if (tracked.settled) return
+      tracked.settled = true
+      this.activeSends.delete(key)
+      doneResolve()
+      this.deps.onSessionStream?.({
+        tool: input.tool,
+        sessionId: input.encodedSessionId,
+        done: true,
+        error
+      })
+      this.emitWorkersUpdated()
+    }
+
     void this.rpc(
       input.workerId,
       'agent.send',
@@ -1749,54 +1718,34 @@ export class SshWorkerManager {
       20_000
     )
       .then((res) => {
-        if (!res.ok && !tracked.settled) {
-          tracked.settled = true
-          this.activeSends.delete(key)
-          doneResolve()
-          this.deps.onSessionStream?.({
-            tool: input.tool,
-            sessionId: input.encodedSessionId,
-            done: true,
-            error: res.error || t('远程发送消息失败')
-          })
-          this.emitWorkersUpdated()
-        }
+        if (!res.ok) failSend(res.error || t('远程发送消息失败'))
       })
       .catch((err) => {
-        if (!tracked.settled) {
-          tracked.settled = true
-          this.activeSends.delete(key)
-          doneResolve()
-          this.deps.onSessionStream?.({
-            tool: input.tool,
-            sessionId: input.encodedSessionId,
-            done: true,
-            error: err instanceof Error ? err.message : t('远程发送消息失败')
-          })
-          this.emitWorkersUpdated()
-        }
+        failSend(err instanceof Error ? err.message : t('远程发送消息失败'))
       })
 
     return { ok: true }
   }
 
-  isSessionBusy(tool: ToolType, encodedSessionId: string): boolean {
-    const key = sessionKey(tool, encodedSessionId)
-    if (this.activeSends.has(key)) return true
+  private findActiveLaunch(tool: ToolType, encodedSessionId: string): TrackedRemoteLaunch | undefined {
     for (const launch of this.activeLaunches.values()) {
       if (!launch.settled && launch.tool === tool && launch.encodedSessionId === encodedSessionId) {
-        return true
+        return launch
       }
     }
-    return false
+    return undefined
+  }
+
+  isSessionBusy(tool: ToolType, encodedSessionId: string): boolean {
+    return (
+      this.activeSends.has(sessionKey(tool, encodedSessionId)) ||
+      Boolean(this.findActiveLaunch(tool, encodedSessionId))
+    )
   }
 
   async waitForSessionIdle(tool: ToolType, encodedSessionId: string, timeoutMs = 5_000): Promise<boolean> {
-    const key = sessionKey(tool, encodedSessionId)
-    const send = this.activeSends.get(key)
-    const launch = Array.from(this.activeLaunches.values()).find(
-      (l) => !l.settled && l.tool === tool && l.encodedSessionId === encodedSessionId
-    )
+    const send = this.activeSends.get(sessionKey(tool, encodedSessionId))
+    const launch = this.findActiveLaunch(tool, encodedSessionId)
     const waiters: Promise<unknown>[] = []
     if (send) waiters.push(send.donePromise)
     if (launch) waiters.push(launch.outcomePromise)
@@ -1831,29 +1780,17 @@ export class SshWorkerManager {
   cancelSession(tool: ToolType, encodedSessionId: string): { ok: boolean } {
     const parsed = parseRemoteSessionId(encodedSessionId)
     if (!parsed) return { ok: false }
-    const key = sessionKey(tool, encodedSessionId)
-    const send = this.activeSends.get(key)
-    if (send) {
-      void this.rpc(
-        parsed.workerId,
-        'agent.cancel',
-        { runId: send.runId, tool, sessionId: parsed.nativeSessionId },
-        5_000
-      ).catch(() => undefined)
-      return { ok: true }
-    }
-    for (const launch of this.activeLaunches.values()) {
-      if (launch.tool === tool && launch.encodedSessionId === encodedSessionId && !launch.settled) {
-        launch.cancelled = true
-        void this.rpc(
-          parsed.workerId,
-          'agent.cancel',
-          { runId: launch.runId, tool, sessionId: parsed.nativeSessionId },
-          5_000
-        ).catch(() => undefined)
-        return { ok: true }
-      }
-    }
-    return { ok: false }
+    const send = this.activeSends.get(sessionKey(tool, encodedSessionId))
+    const launch = send ? undefined : this.findActiveLaunch(tool, encodedSessionId)
+    const runId = send?.runId ?? launch?.runId
+    if (!runId) return { ok: false }
+    if (launch) launch.cancelled = true
+    void this.rpc(
+      parsed.workerId,
+      'agent.cancel',
+      { runId, tool, sessionId: parsed.nativeSessionId },
+      5_000
+    ).catch(() => undefined)
+    return { ok: true }
   }
 }

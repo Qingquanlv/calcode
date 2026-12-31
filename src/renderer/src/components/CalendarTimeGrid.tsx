@@ -22,7 +22,6 @@ import type {
   CalendarEventItem,
   CreateCalendarEventInput,
   GanttRow,
-  SessionStatus,
   TriageQueueItem,
   UpdateCalendarEventInput
 } from '../../../shared/types'
@@ -93,7 +92,6 @@ export interface CalendarTimeGridProps {
   unsearchedEvents?: CalendarEventItem[]
   automationsMap: Record<string, CalendarEventAutomation>
   completedManualEventIds?: ReadonlySet<string>
-  liveRowStatusByEventId?: ReadonlyMap<string, SessionStatus>
   boardRowsByEventId?: ReadonlyMap<string, readonly GanttRow[]>
   triageCategoryByEventId?: ReadonlyMap<string, TriageQueueItem['category']>
   triageByRowId?: ReadonlyMap<string, Pick<TriageQueueItem, 'category'>>
@@ -161,7 +159,6 @@ export function CalendarTimeGrid({
   unsearchedEvents = filteredEvents,
   automationsMap,
   completedManualEventIds,
-  liveRowStatusByEventId,
   boardRowsByEventId,
   triageCategoryByEventId,
   triageByRowId,
@@ -752,7 +749,6 @@ export function CalendarTimeGrid({
                         locale={getLocale()}
                         auto={automationsMap[id]}
                         completedManualEventIds={completedManualEventIds}
-                        liveRowStatus={liveRowStatusByEventId?.get(id) ?? null}
                         matchedRows={boardRowsByEventId?.get(id)}
                         triageCategory={triageCategoryByEventId?.get(id) ?? null}
                         triageByRowId={triageByRowId}
@@ -782,7 +778,6 @@ interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProp
   hidden?: boolean
   locale: string
   auto?: CalendarEventAutomation
-  liveRowStatus?: SessionStatus | null
   matchedRows?: readonly GanttRow[]
   triageCategory?: TriageQueueItem['category'] | null
   isSelected: boolean
@@ -799,7 +794,7 @@ interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProp
 
 const TimedEventCard = memo(function TimedEventCard({
   event, topPx, heightPx, leftPct, widthPct, indentLevel, zIndex, hidden, locale,
-  auto, completedManualEventIds, liveRowStatus, matchedRows, triageCategory, triageByRowId,
+  auto, completedManualEventIds, matchedRows, triageCategory, triageByRowId,
   isSelected, isAttached, isLinked, isLocated, dragPreview,
   dragHandler, eventHandlers
 }: TimedEventCardProps) {
@@ -844,7 +839,7 @@ const TimedEventCard = memo(function TimedEventCard({
     event.eventId,
     auto,
     completedManualEventIds,
-    liveRowStatus,
+    null,
     matchedRows,
     triageCategory,
     triageByRowId

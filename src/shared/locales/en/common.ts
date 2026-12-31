@@ -708,7 +708,6 @@ export default {
   'SSH 连接失败：{0}': 'SSH connection failed: {0}',
   '无法连接到远程工作机': 'Could not connect to remote worker.',
   '未找到内置的远程 Worker 脚本，请重新构建应用': 'Bundled remote worker script not found. Please rebuild the app.',
-  'Worker 校验和无效': 'Invalid worker checksum.',
   '远端主机未检测到 Node.js（需要 Node >= 18）': 'Node.js was not found on the remote host (Node >= 18 required).',
   '远端主机 Node.js 版本过低（当前 {0}，需要 >= 18）': 'Remote Node.js version is too old (found {0}, requires >= 18).',
   '自动部署远程 Worker 失败：{0}': 'Failed to auto-deploy remote worker: {0}',

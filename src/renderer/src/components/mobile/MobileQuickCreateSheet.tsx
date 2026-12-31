@@ -14,6 +14,7 @@ import type {
   TaskPriority
 } from '../../../../shared/types'
 import { useExecutionSkills } from '../../hooks/useExecutionSkills'
+import { useRemoteWorkers } from '../../hooks/useRemoteWorkers'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
 export interface MobileQuickCreateSheetProps {
@@ -41,7 +42,7 @@ export function MobileQuickCreateSheet({
 }: MobileQuickCreateSheetProps) {
   const [title, setTitle] = useState('')
   const [notes, setNotes] = useState('')
-  const [remoteWorkers, setRemoteWorkers] = useState<RemoteWorkerSummary[]>(initialRemoteWorkers ?? [])
+  const remoteWorkers = useRemoteWorkers({ enabled: isOpen, initialWorkers: initialRemoteWorkers })
   const [workerId, setWorkerId] = useState<string>('')
   const [remoteCwd, setRemoteCwd] = useState<string>('')
   const [projectId, setProjectId] = useState<string>('')
@@ -121,23 +122,6 @@ export function MobileQuickCreateSheet({
       if (recordingRef.current) void window.api.stopVoiceInput().catch(() => undefined)
     }
   }, [isOpen, onToast])
-
-  useEffect(() => {
-    if (!isOpen || initialRemoteWorkers !== undefined || typeof window === 'undefined') return
-    let cancelled = false
-    void window.api?.listRemoteWorkers?.()
-      .then((list) => {
-        if (!cancelled) setRemoteWorkers(list)
-      })
-      .catch(() => undefined)
-    const unsub = window.api?.onRemoteWorkersUpdated?.((list) => {
-      if (!cancelled) setRemoteWorkers(list)
-    })
-    return () => {
-      cancelled = true
-      unsub?.()
-    }
-  }, [isOpen, initialRemoteWorkers])
 
   const selectedWorker = workerId ? remoteWorkers.find((w) => w.id === workerId) ?? null : null
   const visibleProjects =

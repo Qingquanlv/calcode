@@ -16,7 +16,6 @@ import type {
   GanttRow,
   PendingCalendarOp,
   ProjectRecord,
-  SessionStatus,
   TagRecord,
   TriageQueueItem,
   UpdateCalendarEventInput
@@ -64,7 +63,7 @@ import { CalendarEventModal, requestCalendarSessionStart } from './CalendarEvent
 import { CalendarMonthGrid } from './CalendarMonthGrid'
 import { CalendarTimeGrid } from './CalendarTimeGrid'
 import { CalendarToolbar } from './CalendarToolbar'
-import { TaskMetaBadges } from './TaskMetaBadges'
+import { resolveStatusBadgeStyle, TaskMetaBadges } from './TaskMetaBadges'
 import { useCalendarKeyboard } from './useCalendarKeyboard'
 import { planFocus, type AgendaItem } from '../utils/mini-calendar'
 import { useSettingsStore } from '../stores/settings-store'
@@ -89,7 +88,6 @@ export interface CalendarViewProps {
   shortcutsDisabled: boolean
   attachedEventIds?: ReadonlySet<string>
   linkedEventIds?: ReadonlySet<string>
-  liveRowStatusByEventId?: ReadonlyMap<string, SessionStatus>
   boardRowsByEventId?: ReadonlyMap<string, readonly GanttRow[]>
   triageCategoryByEventId?: ReadonlyMap<string, TriageQueueItem['category']>
   triageByRowId?: ReadonlyMap<string, Pick<TriageQueueItem, 'category'>>
@@ -117,6 +115,12 @@ export interface CalendarViewProps {
 }
 
 const HOUR_HEIGHT = CALENDAR_HOUR_HEIGHT
+
+function fetchInitialTagsPage(): Promise<TagRecord[]> {
+  return typeof window.api.queryTags === 'function'
+    ? window.api.queryTags({ limit: 20, offset: 0 }).then((res) => res.items)
+    : window.api.listTags()
+}
 
 // A multi-day event is visible if any of its cards intersects the pane and its cell.
 function visibleEventIds(viewport: HTMLElement, id?: string) {
@@ -147,7 +151,6 @@ export const CalendarView = memo(function CalendarView({
   shortcutsDisabled,
   attachedEventIds,
   linkedEventIds,
-  liveRowStatusByEventId,
   boardRowsByEventId,
   triageCategoryByEventId,
   triageByRowId,
@@ -335,11 +338,7 @@ export const CalendarView = memo(function CalendarView({
   // A calendar or GitHub update does not require re-scanning local Git projects.
   useEffect(() => {
     let cancelled = false
-    const readInitialTags =
-      typeof window.api.queryTags === 'function'
-        ? window.api.queryTags({ limit: 20, offset: 0 }).then((res) => res.items)
-        : window.api.listTags()
-    void Promise.all([readCalendarAutomations(window.api), readInitialTags])
+    void Promise.all([readCalendarAutomations(window.api), fetchInitialTagsPage()])
       .then(([items, tagList]) => {
         if (cancelled) return
         applyAutomationsMap(() => Object.fromEntries(items.map(item => [item.eventId, item])))
@@ -1159,11 +1158,7 @@ export const CalendarView = memo(function CalendarView({
           return next
         })
         if (automation?.tagId) {
-          const reloadTags =
-            typeof window.api.queryTags === 'function'
-              ? window.api.queryTags({ limit: 20, offset: 0 }).then((r) => r.items)
-              : window.api.listTags()
-          void reloadTags.then(setTags).catch(() => undefined)
+          void fetchInitialTagsPage().then(setTags).catch(() => undefined)
         }
       } catch {
         // Ignore cleanup failure
@@ -1635,12 +1630,11 @@ export const CalendarView = memo(function CalendarView({
 
   function renderCompactEventLabel(event: CalendarEventItem, selected: boolean, accentColor: string) {
     const automation = automationsMap[event.eventId]
-    const liveRowStatus = liveRowStatusByEventId?.get(event.eventId)
     const taskStatus = resolveCalendarTaskStatus(
       event.eventId,
       automation,
       completedManualSet,
-      liveRowStatus,
+      null,
       boardRowsByEventId?.get(event.eventId),
       triageCategoryByEventId?.get(event.eventId) ?? null,
       triageByRowId
@@ -1648,24 +1642,7 @@ export const CalendarView = memo(function CalendarView({
     const isCompleted = taskStatus.isTerminal
     const isCancelled = taskStatus.isCancelled
     const statusLabel = calendarTaskStatusLabel(taskStatus)
-    const dotClass = selected
-      ? 'bg-white'
-      : taskStatus.kind === 'error' || taskStatus.kind === 'launch_failed'
-        ? 'bg-[#DC2626]'
-        : taskStatus.kind === 'ready_review'
-          ? 'bg-[#047857]'
-          : taskStatus.kind === 'questioning' ||
-              taskStatus.kind === 'interrupted' ||
-              taskStatus.kind === 'missed'
-            ? 'bg-[#EA580C]'
-            : taskStatus.kind === 'answered' ||
-                taskStatus.kind === 'pending_start' ||
-                taskStatus.kind === 'queued' ||
-                taskStatus.kind === 'stopping'
-              ? 'bg-[#D97706]'
-              : taskStatus.isRunning
-                ? 'bg-[#2563EB]'
-                : 'bg-[#94A3B8]'
+    const dotColor = selected ? '#FFFFFF' : resolveStatusBadgeStyle(taskStatus.kind).dot
     return (
       <>
         <span
@@ -1679,7 +1656,11 @@ export const CalendarView = memo(function CalendarView({
               strokeWidth={3}
             />
           ) : (
-            <span aria-hidden="true" className={`size-1.5 rounded-full shrink-0 ${dotClass}`} />
+            <span
+              aria-hidden="true"
+              style={{ backgroundColor: dotColor }}
+              className="size-1.5 rounded-full shrink-0"
+            />
           )}
         </span>
         {attachedEventIds?.has(event.eventId) && (
@@ -1990,7 +1971,6 @@ export const CalendarView = memo(function CalendarView({
             filteredEvents={filteredEvents}
             automationsMap={automationsMap}
             completedManualEventIds={completedManualSet}
-            liveRowStatusByEventId={liveRowStatusByEventId}
             boardRowsByEventId={boardRowsByEventId}
             triageCategoryByEventId={triageCategoryByEventId}
             triageByRowId={triageByRowId}
@@ -2052,7 +2032,6 @@ export const CalendarView = memo(function CalendarView({
         rangeEndAt={range.endAt}
         automationsMap={automationsMap}
         completedManualEventIds={completedManualSet}
-        liveRowStatusByEventId={liveRowStatusByEventId}
         boardRowsByEventId={boardRowsByEventId}
         triageCategoryByEventId={triageCategoryByEventId}
         triageByRowId={triageByRowId}

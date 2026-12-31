@@ -8,6 +8,7 @@ import type {
   SessionRuntimeState
 } from '../shared/types'
 import { WORKER_PROTOCOL_VERSION } from '../shared/types/worker'
+import type { CreateWorktreeResult, WorktreeSummary } from '../main/services/project-git-service'
 
 /**
  * Every stdout protocol line emitted by `calcode-worker.mjs` starts with this prefix so
@@ -39,7 +40,7 @@ export type WorkerResponseFrame =
   | { type: 'res'; id: string; ok: true; result: unknown }
   | { type: 'res'; id: string; ok: false; error: string; code?: string }
 
-export type WorkerEventName = 'agent.stream' | 'agent.sessionDetected' | 'agent.turnCompleted' | 'sessions.changed'
+export type WorkerEventName = 'agent.stream' | 'agent.sessionDetected' | 'agent.turnCompleted'
 
 export interface WorkerEventFrame {
   type: 'event'
@@ -51,7 +52,6 @@ export type WorkerOutboundFrame = WorkerReadyFrame | WorkerResponseFrame | Worke
 
 export type WorkerRpcMethod =
   | 'ping'
-  | 'capabilities'
   | 'fs.listDir'
   | 'git.inspect'
   | 'git.branches'
@@ -92,8 +92,6 @@ export interface WorkerAgentLaunchParams {
   cwd: string
   model?: string | null
   effort?: AgentEffortLevel | null
-  extraWritableDirs?: string[]
-  customCommand?: string
 }
 
 export interface WorkerAgentLaunchResult {
@@ -109,8 +107,6 @@ export interface WorkerAgentSendParams {
   sessionId: string
   text: string
   cwd: string
-  extraWritableDirs?: string[]
-  customCommand?: string
 }
 
 export interface WorkerAgentStreamPayload {
@@ -142,21 +138,6 @@ export interface WorkerAgentTurnCompletedPayload {
   error?: string
 }
 
-export interface WorkerCapabilitiesResult {
-  protocolVersion: number
-  workerVersion: string
-  platform: string
-  hostName: string
-  nodeVersion: string
-  homeDir: string
-  detectedTools: ToolType[]
-}
-
-export interface WorkerGitInspectResult {
-  isGitRepo: boolean
-  remoteSource: ProjectRemoteInfo | null
-}
-
 export interface WorkerCreateWorktreeParams {
   repoPath: string
   projectName?: string
@@ -165,11 +146,6 @@ export interface WorkerCreateWorktreeParams {
   now?: number
   previous?: { worktreePath: string; branchName: string }
   sharedTag?: { tagId: string; tagName?: string | null }
-}
-
-export interface WorkerCreateWorktreeResult {
-  worktreePath: string
-  branchName: string
 }
 
 export interface WorkerRemoveWorktreeParams {
@@ -181,41 +157,23 @@ export interface WorkerRemoveWorktreeParams {
   forceDeleteBranch?: boolean
 }
 
-export interface WorkerWorktreeSummaryResult {
-  exists: boolean
-  branch: string | null
-  headSha: string | null
-  dirtyFiles: number
-  aheadCount: number
-  behindCount: number
-}
-
 export interface WorkerCommitAndPushParams {
   worktreePath: string
   branchName?: string | null
   message: string
 }
 
-export interface WorkerSessionsListResult {
-  items: SessionIndexItem[]
-}
-
-export interface WorkerSessionStateResult {
-  state: SessionRuntimeState | null
-}
-
 export type WorkerRpcResultMap = {
   ping: { ok: true; serverTime: number; activeRuns: number }
-  capabilities: WorkerCapabilitiesResult
   'fs.listDir': RemoteDirectoryListResult
-  'git.inspect': WorkerGitInspectResult
+  'git.inspect': { isGitRepo: boolean; remoteSource: ProjectRemoteInfo | null }
   'git.branches': GitBranchListResult
-  'git.createWorktree': WorkerCreateWorktreeResult
-  'git.worktreeSummary': WorkerWorktreeSummaryResult
+  'git.createWorktree': CreateWorktreeResult
+  'git.worktreeSummary': WorktreeSummary
   'git.removeWorktree': { ok: boolean; branchDeleted: boolean; error?: string }
   'git.commitAndPush': { ok: boolean; committed: boolean; pushed: boolean; branch: string | null; error?: string }
-  'sessions.list': WorkerSessionsListResult
-  'sessions.getState': WorkerSessionStateResult
+  'sessions.list': { items: SessionIndexItem[] }
+  'sessions.getState': { state: SessionRuntimeState | null }
   'agent.launch': WorkerAgentLaunchResult
   'agent.send': { ok: boolean; runId?: string; error?: string }
   'agent.cancel': { ok: boolean }

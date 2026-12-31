@@ -132,16 +132,7 @@ export function buildTagSharedWorktreeNames(input: {
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '')
       .slice(-6) || 'shared'
-  const rawName = (input.tagName ?? '').trim()
-  const nameSlug = rawName
-    ? rawName
-        .toLowerCase()
-        .replace(/[^a-z0-9._-]+/g, '-')
-        .replace(/^[-._]+|[-._]+$/g, '')
-        .replace(/-{2,}/g, '-')
-        .slice(0, 24)
-        .replace(/[-._]+$/g, '')
-    : ''
+  const nameSlug = sanitizeWorktreeSlug(input.tagName ?? '', '', 24)
   const branchLeaf = nameSlug ? `tag-${nameSlug}-${idSuffix}` : `tag-${idSuffix}`
   const branchName = `calcode/${branchLeaf}`
   const projectSlug = sanitizeWorktreeSlug(input.projectName || 'project', 'project', 40)

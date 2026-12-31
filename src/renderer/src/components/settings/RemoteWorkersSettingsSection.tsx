@@ -45,31 +45,32 @@ const EMPTY_FORM: WorkerFormState = {
   enabled: true
 }
 
+const PLATFORM_LABELS: Record<string, string> = {
+  macos: 'macOS',
+  windows: 'Windows',
+  linux: 'Linux'
+}
+
+const INPUT_CLS =
+  'w-full h-8 px-2.5 bg-white border border-[#DEE0E3] rounded-md text-[12px] text-[#1F2329] outline-none focus:border-[#245BDB]'
+
 function statusMeta(status: RemoteWorkerConnectionStatus): {
   label: string
   bg: string
   text: string
   border: string
 } {
-  switch (status) {
-    case 'connected':
-      return { label: t('在线'), bg: '#ECFDF5', text: '#047857', border: '#A7F3D0' }
-    case 'bootstrapping':
-      return { label: t('自动部署中'), bg: '#EFF6FF', text: '#1D4ED8', border: '#BFDBFE' }
-    case 'connecting':
-      return { label: t('连接中'), bg: '#EFF6FF', text: '#1D4ED8', border: '#BFDBFE' }
-    case 'auth_failed':
-      return { label: t('认证失败'), bg: '#FEF2F2', text: '#B91C1C', border: '#FECACA' }
-    case 'timeout':
-      return { label: t('连接超时'), bg: '#FFF7ED', text: '#C2410C', border: '#FED7AA' }
-    case 'error':
-      return { label: t('异常'), bg: '#FEF2F2', text: '#B91C1C', border: '#FECACA' }
-    case 'disconnected':
-      return { label: t('未连接'), bg: '#F2F3F5', text: '#646A73', border: '#DEE0E3' }
-    case 'offline':
-    default:
-      return { label: t('离线'), bg: '#F2F3F5', text: '#646A73', border: '#DEE0E3' }
+  const styles: Record<RemoteWorkerConnectionStatus, { label: string; bg: string; text: string; border: string }> = {
+    connected: { label: t('在线'), bg: '#ECFDF5', text: '#047857', border: '#A7F3D0' },
+    bootstrapping: { label: t('自动部署中'), bg: '#EFF6FF', text: '#1D4ED8', border: '#BFDBFE' },
+    connecting: { label: t('连接中'), bg: '#EFF6FF', text: '#1D4ED8', border: '#BFDBFE' },
+    auth_failed: { label: t('认证失败'), bg: '#FEF2F2', text: '#B91C1C', border: '#FECACA' },
+    timeout: { label: t('连接超时'), bg: '#FFF7ED', text: '#C2410C', border: '#FED7AA' },
+    error: { label: t('异常'), bg: '#FEF2F2', text: '#B91C1C', border: '#FECACA' },
+    disconnected: { label: t('未连接'), bg: '#F2F3F5', text: '#646A73', border: '#DEE0E3' },
+    offline: { label: t('离线'), bg: '#F2F3F5', text: '#646A73', border: '#DEE0E3' }
   }
+  return styles[status] ?? styles.offline
 }
 
 function formatEndpoint(worker: Pick<RemoteWorkerSummary, 'sshUser' | 'sshHost' | 'sshPort'>): string {
@@ -79,11 +80,108 @@ function formatEndpoint(worker: Pick<RemoteWorkerSummary, 'sshUser' | 'sshHost' 
 }
 
 function formatPlatform(platform: string | null | undefined): string {
-  if (!platform) return ''
-  if (platform === 'macos') return 'macOS'
-  if (platform === 'windows') return 'Windows'
-  if (platform === 'linux') return 'Linux'
-  return platform
+  return platform ? PLATFORM_LABELS[platform] ?? platform : ''
+}
+
+function WorkerField({
+  label,
+  required,
+  value,
+  onChange,
+  placeholder,
+  mono,
+  wide,
+  type = 'text',
+  min,
+  max
+}: {
+  label: string
+  required?: boolean
+  value: string
+  onChange: (value: string) => void
+  placeholder?: string
+  mono?: boolean
+  wide?: boolean
+  type?: 'text' | 'number'
+  min?: number
+  max?: number
+}) {
+  return (
+    <label className={`space-y-1 ${wide ? 'sm:col-span-2' : ''}`}>
+      <span className="block text-[11px] font-medium text-[#4E5969]">
+        {label}
+        {required && <span className="text-[#DC2626] ml-0.5">*</span>}
+      </span>
+      <input
+        type={type}
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        className={`${INPUT_CLS} ${mono ? 'font-mono' : ''}`}
+      />
+    </label>
+  )
+}
+
+function TestResultBanner({
+  result,
+  detailed = false
+}: {
+  result: RemoteWorkerTestResult
+  detailed?: boolean
+}) {
+  const okTone = 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
+  const errTone = 'bg-[#FEF3F2] border-[#FECDCA] text-[#B42318]'
+  if (!detailed) {
+    return (
+      <div className={`text-[11.5px] rounded px-2.5 py-1.5 border ${result.ok ? okTone : errTone}`}>
+        {result.ok
+          ? t(
+              '连通性正常 · {0}ms · {1} · Node {2}',
+              result.latencyMs ?? 0,
+              formatPlatform(result.platform) || 'Remote',
+              result.nodeVersion ?? '—'
+            )
+          : result.error}
+      </div>
+    )
+  }
+  return (
+    <div className={`p-2.5 rounded-md border flex items-start gap-2 text-[12px] ${result.ok ? okTone : errTone}`}>
+      {result.ok ? (
+        <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+      ) : (
+        <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
+      )}
+      <div className="min-w-0 space-y-0.5">
+        {result.ok ? (
+          <>
+            <div className="font-medium">
+              {t(
+                '连接成功 · {0}ms · {1} · Node {2}',
+                result.latencyMs ?? 0,
+                formatPlatform(result.platform) || 'Remote',
+                result.nodeVersion ?? '—'
+              )}
+              {result.bootstrapped ? ` · ${t('已自动部署轻量 Worker')}` : ''}
+            </div>
+            {result.detectedTools && result.detectedTools.length > 0 && (
+              <div className="text-[11px] opacity-90">
+                {t(
+                  '已检测到 CLI：{0}',
+                  result.detectedTools.map((tool) => TOOL_LABELS[tool] ?? tool).join(' / ')
+                )}
+              </div>
+            )}
+          </>
+        ) : (
+          <div>{result.error}</div>
+        )}
+      </div>
+    </div>
+  )
 }
 
 export function RemoteWorkersSettingsSection() {
@@ -130,6 +228,16 @@ export function RemoteWorkersSettingsSection() {
     }
   }, [loadWorkers])
 
+  const openForm = (next: WorkerFormState, clearAlerts = true) => {
+    if (clearAlerts) {
+      setError(null)
+      setNotice(null)
+    }
+    setFormTestResult(null)
+    setShowSshImport(false)
+    setForm(next)
+  }
+
   const buildInputFromForm = (draft: WorkerFormState): RemoteWorkerInput => {
     const trimmedPort = draft.sshPort.trim()
     const parsedPort = trimmedPort ? Number.parseInt(trimmedPort, 10) : null
@@ -165,25 +273,22 @@ export function RemoteWorkersSettingsSection() {
   }
 
   const handlePickSshCandidate = (candidate: SshConfigHostCandidate) => {
-    setFormTestResult(null)
-    setShowSshImport(false)
-    setForm({
-      name: candidate.alias,
-      note: candidate.hostName ? `SSH: ${candidate.hostName}` : '',
-      sshHost: candidate.alias,
-      sshUser: candidate.user ?? '',
-      sshPort: candidate.port ? String(candidate.port) : '',
-      identityFile: candidate.identityFile ?? '',
-      enabled: true
-    })
+    openForm(
+      {
+        name: candidate.alias,
+        note: candidate.hostName ? `SSH: ${candidate.hostName}` : '',
+        sshHost: candidate.alias,
+        sshUser: candidate.user ?? '',
+        sshPort: candidate.port ? String(candidate.port) : '',
+        identityFile: candidate.identityFile ?? '',
+        enabled: true
+      },
+      false
+    )
   }
 
   const handleStartEdit = (worker: RemoteWorkerSummary) => {
-    setError(null)
-    setNotice(null)
-    setFormTestResult(null)
-    setShowSshImport(false)
-    setForm({
+    openForm({
       id: worker.id,
       name: worker.name,
       note: worker.note ?? '',
@@ -342,13 +447,7 @@ export function RemoteWorkersSettingsSection() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setError(null)
-              setNotice(null)
-              setFormTestResult(null)
-              setShowSshImport(false)
-              setForm({ ...EMPTY_FORM })
-            }}
+            onClick={() => openForm({ ...EMPTY_FORM })}
             className="h-8 px-3 rounded-md bg-[#245BDB] hover:bg-[#1E4EC2] text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -432,113 +531,55 @@ export function RemoteWorkersSettingsSection() {
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="space-y-1">
-              <span className="block text-[11px] font-medium text-[#4E5969]">{t('工作机名称')}</span>
-              <input
-                type="text"
-                value={form.name}
-                onChange={(e) => setForm({ ...form, name: e.target.value })}
-                placeholder={t('例如：GPU 编译机 / 公司 Mac Studio')}
-                className="w-full h-8 px-2.5 bg-white border border-[#DEE0E3] rounded-md text-[12px] text-[#1F2329] outline-none focus:border-[#245BDB]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="block text-[11px] font-medium text-[#4E5969]">
-                {t('SSH 主机地址或别名')}
-                <span className="text-[#DC2626] ml-0.5">*</span>
-              </span>
-              <input
-                type="text"
-                value={form.sshHost}
-                onChange={(e) => setForm({ ...form, sshHost: e.target.value })}
-                placeholder={t('例如：dev-box 或 192.168.1.50')}
-                className="w-full h-8 px-2.5 bg-white border border-[#DEE0E3] rounded-md text-[12px] font-mono text-[#1F2329] outline-none focus:border-[#245BDB]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="block text-[11px] font-medium text-[#4E5969]">{t('SSH 用户名（可选）')}</span>
-              <input
-                type="text"
-                value={form.sshUser}
-                onChange={(e) => setForm({ ...form, sshUser: e.target.value })}
-                placeholder={t('留空则使用 SSH Config 或默认用户')}
-                className="w-full h-8 px-2.5 bg-white border border-[#DEE0E3] rounded-md text-[12px] font-mono text-[#1F2329] outline-none focus:border-[#245BDB]"
-              />
-            </label>
-            <label className="space-y-1">
-              <span className="block text-[11px] font-medium text-[#4E5969]">{t('SSH 端口（可选）')}</span>
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                value={form.sshPort}
-                onChange={(e) => setForm({ ...form, sshPort: e.target.value })}
-                placeholder="22"
-                className="w-full h-8 px-2.5 bg-white border border-[#DEE0E3] rounded-md text-[12px] font-mono text-[#1F2329] outline-none focus:border-[#245BDB]"
-              />
-            </label>
-            <label className="space-y-1 sm:col-span-2">
-              <span className="block text-[11px] font-medium text-[#4E5969]">{t('SSH 私钥路径（可选）')}</span>
-              <input
-                type="text"
-                value={form.identityFile}
-                onChange={(e) => setForm({ ...form, identityFile: e.target.value })}
-                placeholder="~/.ssh/id_ed25519"
-                className="w-full h-8 px-2.5 bg-white border border-[#DEE0E3] rounded-md text-[12px] font-mono text-[#1F2329] outline-none focus:border-[#245BDB]"
-              />
-            </label>
-            <label className="space-y-1 sm:col-span-2">
-              <span className="block text-[11px] font-medium text-[#4E5969]">{t('备注（可选）')}</span>
-              <input
-                type="text"
-                value={form.note}
-                onChange={(e) => setForm({ ...form, note: e.target.value })}
-                placeholder={t('例如：内网 Linux 构建节点、含 RTX 4090')}
-                className="w-full h-8 px-2.5 bg-white border border-[#DEE0E3] rounded-md text-[12px] text-[#1F2329] outline-none focus:border-[#245BDB]"
-              />
-            </label>
+            <WorkerField
+              label={t('工作机名称')}
+              value={form.name}
+              onChange={(name) => setForm({ ...form, name })}
+              placeholder={t('例如：GPU 编译机 / 公司 Mac Studio')}
+            />
+            <WorkerField
+              label={t('SSH 主机地址或别名')}
+              required
+              mono
+              value={form.sshHost}
+              onChange={(sshHost) => setForm({ ...form, sshHost })}
+              placeholder={t('例如：dev-box 或 192.168.1.50')}
+            />
+            <WorkerField
+              label={t('SSH 用户名（可选）')}
+              mono
+              value={form.sshUser}
+              onChange={(sshUser) => setForm({ ...form, sshUser })}
+              placeholder={t('留空则使用 SSH Config 或默认用户')}
+            />
+            <WorkerField
+              label={t('SSH 端口（可选）')}
+              type="number"
+              min={1}
+              max={65535}
+              mono
+              value={form.sshPort}
+              onChange={(sshPort) => setForm({ ...form, sshPort })}
+              placeholder="22"
+            />
+            <WorkerField
+              label={t('SSH 私钥路径（可选）')}
+              mono
+              wide
+              value={form.identityFile}
+              onChange={(identityFile) => setForm({ ...form, identityFile })}
+              placeholder="~/.ssh/id_ed25519"
+            />
+            <WorkerField
+              label={t('备注（可选）')}
+              wide
+              value={form.note}
+              onChange={(note) => setForm({ ...form, note })}
+              placeholder={t('例如：内网 Linux 构建节点、含 RTX 4090')}
+            />
           </div>
 
-          {formTestResult && (
-            <div
-              className={`p-2.5 rounded-md border flex items-start gap-2 text-[12px] ${
-                formTestResult.ok
-                  ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
-                  : 'bg-[#FEF3F2] border-[#FECDCA] text-[#B42318]'
-              }`}
-            >
-              {formTestResult.ok ? (
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-              ) : (
-                <XCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              )}
-              <div className="min-w-0 space-y-0.5">
-                {formTestResult.ok ? (
-                  <>
-                    <div className="font-medium">
-                      {t(
-                        '连接成功 · {0}ms · {1} · Node {2}',
-                        formTestResult.latencyMs ?? 0,
-                        formatPlatform(formTestResult.platform) || 'Remote',
-                        formTestResult.nodeVersion ?? '—'
-                      )}
-                      {formTestResult.bootstrapped ? ` · ${t('已自动部署轻量 Worker')}` : ''}
-                    </div>
-                    {formTestResult.detectedTools && formTestResult.detectedTools.length > 0 && (
-                      <div className="text-[11px] opacity-90">
-                        {t(
-                          '已检测到 CLI：{0}',
-                          formTestResult.detectedTools.map((tool) => TOOL_LABELS[tool] ?? tool).join(' / ')
-                        )}
-                      </div>
-                    )}
-                  </>
-                ) : (
-                  <div>{formTestResult.error}</div>
-                )}
-              </div>
-            </div>
-          )}
+          {formTestResult && <TestResultBanner result={formTestResult} detailed />}
 
           <div className="flex items-center justify-end gap-2 pt-1">
             <button
@@ -621,9 +662,7 @@ export function RemoteWorkersSettingsSection() {
                       {formatEndpoint(worker)}
                       {worker.identityFile ? ` · -i ${worker.identityFile}` : ''}
                     </div>
-                    {worker.note && (
-                      <div className="text-[11.5px] text-[#8F959E]">{worker.note}</div>
-                    )}
+                    {worker.note && <div className="text-[11.5px] text-[#8F959E]">{worker.note}</div>}
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
@@ -694,24 +733,7 @@ export function RemoteWorkersSettingsSection() {
                   </div>
                 )}
 
-                {testRes && (
-                  <div
-                    className={`text-[11.5px] rounded px-2.5 py-1.5 border ${
-                      testRes.ok
-                        ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#047857]'
-                        : 'bg-[#FEF3F2] border-[#FECDCA] text-[#B42318]'
-                    }`}
-                  >
-                    {testRes.ok
-                      ? t(
-                          '连通性正常 · {0}ms · {1} · Node {2}',
-                          testRes.latencyMs ?? 0,
-                          formatPlatform(testRes.platform) || 'Remote',
-                          testRes.nodeVersion ?? '—'
-                        )
-                      : testRes.error}
-                  </div>
-                )}
+                {testRes && <TestResultBanner result={testRes} />}
               </div>
             )
           })}

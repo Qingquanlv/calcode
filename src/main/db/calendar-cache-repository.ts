@@ -18,7 +18,11 @@ import {
   hasLaunchedAgent,
   isSubtaskClosed
 } from '../../shared/calendar-events'
-import { normalizeDependsOnEventIds, wouldCreateDependencyCycle } from '../../shared/task-dependencies'
+import {
+  filterPrerequisiteCandidates,
+  normalizeDependsOnEventIds,
+  wouldCreateDependencyCycle
+} from '../../shared/task-dependencies'
 import { resolveEffectiveExecutionSkill } from '../../shared/execution-skill'
 import { normalizePathForCompare } from '../../shared/platform'
 import {
@@ -670,11 +674,16 @@ export class CalendarCacheRepository {
     const workerKey = target.workerId?.trim() || ''
     const targetWt = target.worktreePath ? normalizePathForCompare(target.worktreePath) : null
     const targetProjPath = target.projectPath ? normalizePathForCompare(target.projectPath) : null
+    const scopeClause =
+      target.worktreeMode === 'tag_shared' && target.tagId
+        ? `AND ((a.worktree_path IS NOT NULL AND a.worktree_path <> '') OR a.worktree_mode = 'tag_shared')`
+        : `AND a.worktree_path IS NOT NULL AND a.worktree_path <> ''`
     const openPeers = this.readAutomations(
       `WHERE a.event_id <> ?
          AND a.closed_at IS NULL
          AND (a.run_state IS NULL OR a.run_state NOT IN ('completed', 'cancelled', 'dropped'))
-         AND COALESCE(a.worker_id, '') = ?`,
+         AND COALESCE(a.worker_id, '') = ?
+         ${scopeClause}`,
       target.eventId,
       workerKey
     )
@@ -737,85 +746,16 @@ export class CalendarCacheRepository {
   ): QueryPrerequisiteCandidatesResult {
     const limit = Math.max(1, Math.min(20, Math.floor(input.limit ?? 20)))
     const offset = Math.max(0, Math.floor(input.offset ?? 0))
-    const selfId = input.currentEventId?.trim() || ''
-    const selectedSet = new Set((input.selectedDepIds ?? []).map((id) => id.trim()).filter(Boolean))
-    const selectedTagId = input.selectedTagId?.trim() || null
-    const selectedProjectId = input.selectedProjectId?.trim() || null
-    const needle = (input.query ?? '').trim().toLowerCase()
-
-    const automations = this.listCalendarAutomations()
-    const autoById = new Map<string, CalendarEventAutomation>()
-    const dependentsByDep = new Map<string, string[]>()
-    for (const auto of automations) {
-      autoById.set(auto.eventId, auto)
-      const deps = auto.dependsOnEventIds
-      if (!deps || deps.length === 0) continue
-      for (const rawDep of deps) {
-        const depId = rawDep?.trim()
-        if (!depId) continue
-        let list = dependentsByDep.get(depId)
-        if (!list) {
-          list = []
-          dependentsByDep.set(depId, list)
-        }
-        list.push(auto.eventId)
-      }
-    }
-
-    const blockedByCycle = new Set<string>()
-    if (selfId) {
-      blockedByCycle.add(selfId)
-      const stack = [selfId]
-      while (stack.length > 0) {
-        const cur = stack.pop()!
-        const dependents = dependentsByDep.get(cur)
-        if (!dependents) continue
-        for (const nextId of dependents) {
-          if (blockedByCycle.has(nextId)) continue
-          blockedByCycle.add(nextId)
-          stack.push(nextId)
-        }
-      }
-    }
-
-    const events = this.getEffectiveCalendarEvents()
-    const candidates: PrerequisiteCandidateItem[] = []
-    for (const ev of events) {
-      if (!ev.eventId || ev.eventId === selfId) continue
-      if (selectedSet.has(ev.eventId)) continue
-      if (blockedByCycle.has(ev.eventId)) continue
-      const auto = autoById.get(ev.eventId)
-      if (ev.allDay && !auto) continue
-      const projName = auto?.projectName ?? ev.projectName ?? null
-      const tagName = auto?.tagName ?? null
-      if (needle) {
-        const matches =
-          ev.title.toLowerCase().includes(needle) ||
-          (projName ? projName.toLowerCase().includes(needle) : false) ||
-          (tagName ? tagName.toLowerCase().includes(needle) : false)
-        if (!matches) continue
-      }
-      candidates.push({
-        eventId: ev.eventId,
-        title: ev.title,
-        startAt: ev.startAt,
-        tagId: auto?.tagId ?? null,
-        projectId: auto?.projectId ?? null,
-        projectName: projName,
-        completed: auto?.runState === 'completed' || completedManualEventIds.has(ev.eventId)
-      })
-    }
-
-    const collator = new Intl.Collator()
-    const rankOf = (c: PrerequisiteCandidateItem): number => {
-      if (selectedTagId && c.tagId === selectedTagId) return 0
-      if (selectedProjectId && c.projectId === selectedProjectId) return 1
-      return 2
-    }
-    candidates.sort(
-      (a, b) => rankOf(a) - rankOf(b) || b.startAt - a.startAt || collator.compare(a.title, b.title)
-    )
-
+    const candidates = filterPrerequisiteCandidates({
+      currentEventId: input.currentEventId,
+      selectedDepIds: input.selectedDepIds,
+      selectedTagId: input.selectedTagId,
+      selectedProjectId: input.selectedProjectId,
+      events: this.getEffectiveCalendarEvents(),
+      automations: this.listCalendarAutomations(),
+      completedManualEventIds,
+      query: input.query
+    })
     const total = candidates.length
     const items = candidates.slice(offset, offset + limit)
     const nextOffset = offset + items.length
