@@ -22,8 +22,11 @@ const PUBLIC_DOCS = [
   'CODE_OF_CONDUCT.md',
   'THIRD_PARTY_NOTICES.md',
   'TRADEMARK.md',
-  'AGENTS.md'
+  'AGENTS.md',
+  'docs/architecture.md'
 ] as const
+
+const ALLOWED_PUBLIC_DOCS_SUBPATH = 'docs/architecture.md'
 
 const README_ASSETS = [
   'build/icon.png',
@@ -65,10 +68,21 @@ describe('open-source documentation hygiene', () => {
     expect(readmeZh).toContain('xattr -cr /Applications/CalCode.app')
 
     const gitignore = readFileSync(resolve(root, '.gitignore'), 'utf8')
-    expect(gitignore.split(/\r?\n/)).toContain('docs/')
+    const ignoreLines = gitignore.split(/\r?\n/)
+    expect(ignoreLines).toContain('docs/*')
+    expect(ignoreLines).toContain(`!${ALLOWED_PUBLIC_DOCS_SUBPATH}`)
 
-    const trackedDocs = execFileSync('git', ['ls-files', 'docs/'], { cwd: root, encoding: 'utf8' }).trim()
-    expect(trackedDocs).toBe('')
+    const trackedDocs = execFileSync('git', ['ls-files', 'docs/'], { cwd: root, encoding: 'utf8' })
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean)
+    expect(trackedDocs.every((file) => file === ALLOWED_PUBLIC_DOCS_SUBPATH)).toBe(true)
+
+    const archDoc = readFileSync(resolve(root, ALLOWED_PUBLIC_DOCS_SUBPATH), 'utf8')
+    expect(archDoc).toContain('```mermaid')
+    expect(archDoc).toContain('RemoteAccessService')
+    expect(archDoc).toContain('DetachedCliRunner')
+    expect(archDoc).toContain('AppCacheDb')
   })
 
   it.each(READMES)('embeds the matching %s demo before the first README section', (locale, file) => {
@@ -111,6 +125,7 @@ describe('open-source documentation hygiene', () => {
   it('has zero broken local relative markdown links across public documentation', () => {
     const broken: Array<{ file: string; link: string }> = []
     const ignoredDocs = resolve(root, 'docs')
+    const allowedDocPath = resolve(root, ALLOWED_PUBLIC_DOCS_SUBPATH)
     const linkPattern = /!?\[[^\]]*\]\(([^)]+)\)/g
 
     for (const rel of PUBLIC_DOCS) {
@@ -125,7 +140,9 @@ describe('open-source documentation hygiene', () => {
         if (!target) continue
         const path = resolve(baseDir, target)
         // Local launch materials can exist under ignored docs/ but are absent in fresh clones.
-        if (path === ignoredDocs || path.startsWith(ignoredDocs + sep) || !existsSync(path)) {
+        const isIgnoredDocsPath =
+          (path === ignoredDocs || path.startsWith(ignoredDocs + sep)) && path !== allowedDocPath
+        if (isIgnoredDocsPath || !existsSync(path)) {
           broken.push({ file: rel, link: raw })
         }
       }

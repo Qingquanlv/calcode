@@ -4,17 +4,33 @@
 
 # CalCode
 
-**English** · [简体中文](README.zh-CN.md) · [Releases](https://github.com/Qingquanlv/calcode/releases) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+**English** · [简体中文](README.zh-CN.md) · [Website](https://qingquanlv.github.io/calcode/) · [Releases](https://github.com/Qingquanlv/calcode/releases) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md) · [Remote Access](android/REMOTE_ACCESS.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-**Move more projects forward in the same workday.**
+**Break goals into plans, orchestrate coding agents, and drive work to completion—across macOS, Windows, and Android.**
 
 https://github.com/user-attachments/assets/bf7fe727-40e1-4eec-a17f-98a5f17c75c4
 
-CalCode is a macOS app for coordinating coding agents across projects. Schedule work in **Main chat** on the right and check the calendar on the left. Reserve time to focus, then open the **Inbox** to answer questions and review results in one sitting. **Insights** shows where agents spent time waiting and what to change tomorrow.
+CalCode is a local-first **multi-agent orchestration and planning workspace** that helps you turn goals into concrete plans and have coding agents drive them to completion on schedule:
 
-> Block 10:00–10:45 tomorrow for coding and 10:45–11:00 for questions and reviews. Check for conflicts and show me the plan before changing my calendar.
+- **Break goals into executable plans.** Describe an objective in **Main chat** or a goal-scoped **Tag chat**—split it into parallel batches, prerequisites, and acceptance criteria with `/breakdown`, then map it onto time-boxed **Calendar** slots and review windows with `/plan`.
+- **Orchestrate multiple agents in parallel.** Coordinate Codex, Claude Code, OpenCode, AGY CLI, AGY Client, and DeepSeek Harness across isolated Git worktrees and shared tag folders, with dependency chains, managed step chaining, concurrency limits, and daily/tag budget guardrails.
+- **Let agents move goals forward while you steer.** Scheduled sessions launch automatically, continue across background turns, and surface only blockers, questions, and finished deliveries in the **Inbox**—with **Insights** to sharpen tomorrow’s plan.
 
-## Install on macOS
+Run the local desktop host on **macOS** or **Windows**, and pair the **Android** companion app over your own private HTTPS tunnel to check plans, steer Main chat, and approve agent deliveries from anywhere.
+
+> Break this week’s release goal into parallel agent tasks with clear prerequisites and acceptance criteria, schedule them on my calendar, and block 10:45–11:00 tomorrow for questions and reviews. Show me the plan before changing my calendar.
+
+## Platforms: macOS, Windows, and Android
+
+| Platform | Role | What works today |
+| --- | --- | --- |
+| **macOS** (`arm64`, macOS 14+) | Full local desktop host | Prebuilt `.dmg` installer, local SQLite calendar & Gantt board, native Apple Calendar (`EventKit`) sync, local/Apple voice input, multi-agent CLI & AGY Client Sidecar orchestration, and built-in remote access host. |
+| **Windows** | Local desktop host (run from source) | Local SQLite calendar & time-boxed scheduling, Gantt tracking, Main chat, multi-agent workflows, GitHub/GitLab automation, and built-in remote access host for Android pairing. *(Apple Calendar sync and macOS speech helpers are macOS-only; native Windows installers are planned.)* |
+| **Android** | Lightweight remote companion | Connects privately to your macOS or Windows desktop host over your own HTTPS reverse proxy or tunnel (Nginx, Caddy, Cloudflare Tunnel, Tailscale Serve, FRP) with 6-digit pairing codes, per-device encrypted tokens, Main chat, Gantt/Calendar views, Triage Inbox, and Insights—no cloud account or relay server required. See [Remote Access Guide](android/REMOTE_ACCESS.md). |
+
+## Install and get started
+
+### macOS (`arm64` DMG)
 
 Requires an **Apple Silicon Mac running macOS 14 or later**.
 
@@ -27,44 +43,60 @@ xattr -cr /Applications/CalCode.app
 
 3. Open **CalCode** from `/Applications`.
 
-### Run from source
+### Run from source (macOS & Windows)
 
-Install Node.js 24 with npm and Xcode Command Line Tools. Run `xcode-select --install` if `swiftc --version` fails. The first install may download Electron.
+Install Node.js 24+ with npm. On macOS, also install Xcode Command Line Tools (`xcode-select --install` if `swiftc --version` fails) to compile the EventKit calendar and speech helpers. The first install may download Electron.
 
-Development and packaged builds **share a local profile**. Quit the other instance and check any existing automation schedules before starting. Use a separate macOS account if you need an isolated test profile.
+Development and packaged builds **share a local profile**. Quit the other instance and check any existing automation schedules before starting.
 
 ```sh
 git clone https://github.com/Qingquanlv/calcode.git
 cd calcode
 npm ci
+# On macOS, build the native EventKit calendar and speech helpers first:
 npm run build:helper
 npm run dev
 ```
 
-## Schedule your first event
+On Windows, skip `npm run build:helper` and run `npm run dev` directly—local planning, scheduling, Gantt tracking, Main chat, and remote access work with the local SQLite store without macOS system helpers.
 
-CalCode looks for agents on your Mac. In the [first-launch dialog](.github/assets/link-en.png), choose which agents’ sessions CalCode may read and click **Link selected**, or choose **Maybe later**. Scanning makes no model request. Linking sends no messages and starts no tasks. If no agents are detected, choose **Look around** or **Use an API key** to set up chat.
+### Android companion app
+
+1. On your macOS or Windows host, open **Settings → Remote Access**, enable the local service (`127.0.0.1:18420`), expose it through your own HTTPS proxy or tunnel, and generate a 6-digit pairing code.
+2. Build the Android WebView bundle and APK from `android/` (requires JDK 17 and Gradle / Android SDK), or grab the CI Debug APK artifact:
+
+```sh
+npm run build:android:web
+cd android && ./gradlew assembleDebug
+```
+
+3. Enter your HTTPS address and 6-digit pairing code (or paste a `calcode://pair` link) on your phone, then approve the device on desktop. Full proxy/tunnel examples are in [android/REMOTE_ACCESS.md](android/REMOTE_ACCESS.md).
+
+## Turn your first goal into a schedule
+
+CalCode looks for agents on your machine. In the [first-launch dialog](.github/assets/link-en.png), choose which agents’ sessions CalCode may read and click **Link selected**, or choose **Maybe later**. Scanning makes no model request. Linking sends no messages and starts no tasks. If no agents are detected, choose **Look around** or **Use an API key** to set up chat.
 
 1. **Draft a plan.** With a model available and the Main chat input empty, click **Try an example**. Check the date and time, then send the draft yourself. The unchanged example can only add one local event, “Review plans for the week.” It starts on the next hour or half hour and lasts 30 minutes. It cannot launch an agent or sync to Apple Calendar. Edited examples are handled as regular messages.
 2. **Check the schedule.** When you see “Added to your calendar,” choose **View Gantt**. A dashed bar shows the planned time for that event. Once a linked session starts, the row shows actual activity and time spent waiting for you.
 3. **Check progress.** Choose **View execution dashboard** to open **Insights**. If you’ve only scheduled work, there may be no activity or usage to report yet.
 4. **Connect a project when ready.** Choose **Next**, then **Set up** to open **Automation**. Choose **Got it** to finish the tour without configuring anything.
 
-Without a model, create an event manually in Calendar or choose **Skip to Gantt**. Press ⌘, to open Settings, where you can change the language, configure agents, or **Replay the tour**.
+Without a model, create an event manually in Calendar or choose **Skip to Gantt**. Press ⌘, (or Ctrl+,) to open Settings, where you can change the language, configure agents, set up Android remote access, or **Replay the tour**.
 
-## Run projects in parallel
+## Orchestrate agents to break down and complete goals
 
-Go to **Automation → New project → Choose folder**, select a local code folder and save. Every project includes a **Manual tasks** workflow. Try it with a small task first.
+Go to **Automation → New project → Choose folder**, select a local code folder and save. Every project includes a **Manual tasks** workflow. Group related work under a goal-bearing **Tag** (with goal, acceptance criteria, constraints, and optional budget cap) so Main chat and your coding agents can break the plan down, execute in parallel, and push the goal all the way to delivery.
 
 | Goal | How to do it |
 | --- | --- |
-| Start work yourself | Create an event in **Calendar**, select the project and agent, check the working directory and choose **Start now**. |
-| Start at a set time | On a timed event, select an agent and enable **Start a session when the event begins**. Put the scope and acceptance criteria in the notes and keep CalCode running. |
-| Run tests after development | Add development as a prerequisite for testing. Every prerequisite must be marked complete. Work awaiting review still needs approval. **Allow early start** lets a scheduled session start early when prerequisites are complete and a slot is free. |
-| Share plans across agents | Group related tasks with a tag. Put designs or handoff notes in the **Tag shared folder** while agents work in separate Git worktrees. |
-| Answer questions and review work | Open the **Inbox** to see questions, errors and work awaiting review in priority order. Marking work complete in CalCode leaves the original client’s archive unchanged. |
+| Break a goal into a plan | In Main chat or a Tag chat, use `/breakdown` to produce a reviewable multi-step plan with parallel batches, prerequisites, and definitions of done, then use `/plan` to schedule it onto your calendar around dedicated review windows. |
+| Orchestrate agent handoffs | Set prerequisites between tasks and configure managed tag chaining so low-risk intermediate steps advance automatically to unlock downstream agents, while key gates and final goal acceptance always stay with you. |
+| Launch agents manually or on schedule | Create a calendar task, choose the project and agent, and click **Start now**—or enable **Start an agent session at the scheduled time** so CalCode starts agents automatically within concurrency and budget limits. |
+| Accelerate dependent steps | Every prerequisite must complete before downstream agents start. Enable **Allow early start** so a queued step starts early as soon as its prerequisites finish and a slot opens up. |
+| Keep parallel agents aligned | Give each agent its own isolated Git worktree so parallel edits never collide, while sharing specs and handoff notes through the **Tag shared folder**. |
+| Steer blockers and accept deliveries | Open the **Inbox** (on desktop or Android) to answer agent questions, inspect errors, and approve finished work or PRs in priority order. Marking work complete in CalCode leaves the original client’s archive unchanged. |
 
-In Main chat, use `/breakdown` to find steps that can run in parallel and `/plan` to fit them around your commitments. Open a temporary side thread to investigate a separate issue. To attach an existing session to a scheduled task, open **Gantt**, click **Refresh**, then **Link**.
+Open a temporary side thread to investigate a separate issue without cluttering Main chat. To attach an existing session to a scheduled task, open **Gantt**, click **Refresh**, then **Link**.
 
 ![Work across projects grouped by tag, with session activity and Main chat on the right (sample data)](.github/assets/workspace-en.png)
 
@@ -79,7 +111,7 @@ Check two independent settings before saving. A preset may have selected some op
 
 Check the prompt, verification command, post-run action and external reply policy. For a first run, you can keep changes local and disable external replies. Automatic pushes and PR/MR creation require isolated Git worktrees. If a launch is interrupted, check the original client before retrying.
 
-## Use today’s review to plan tomorrow
+## Review today to sharpen tomorrow’s plan
 
 In **Insights**, filter by date range, tag and agent to inspect deliveries, concurrency, waiting time and estimated cost. The **Tasks completed** and **Blocked / review** counts in the **Review report** bar use those filters and are calculated locally. Opening **View review** or browsing history makes no model request.
 
@@ -120,20 +152,22 @@ CalCode reads linked tools’ local session records without modifying them. Inst
 | Claude Code | `claude` |
 | AGY CLI | `agy` |
 | DeepSeek Harness | `dsh` |
-| AGY Client | View sessions only. Continue in the desktop client. |
+| AGY Client | Official Sidecar bridge for CalCode-scheduled tasks; view other sessions and continue in the desktop client. |
 
-- **Apple Calendar.** Local planning requires no Calendar permission. **Pull from Mac** and **Sync to Mac** use EventKit to read and write calendar data. Pushing changes to a shared calendar can affect other people. For ranges over 1,460 days, Calendar shows local events first and lets you pull updates in batches.
+- **Calendar sync.** Local planning works on both macOS and Windows using SQLite without Calendar permission. On macOS, **Pull from Mac** and **Sync to Mac** use EventKit to read and write Apple Calendar. Pushing changes to a shared calendar can affect other people. For ranges over 1,460 days, Calendar shows local events first and lets you pull updates in batches.
 - **Model requests.** Main chat and AI reviews support OpenAI-compatible providers and local CLIs. Testing a connection, sending messages, generating reports and opening some Inbox cards for automatic analysis may incur charges. Task details, session summaries or excerpts, errors and relevant memory may reach the configured model. A local CLI follows its own provider settings.
-- **Voice input.** When you click the microphone in Main chat, CalCode prefers on-device recognition when supported and may otherwise use Apple speech services.
+- **Voice input.** On macOS, clicking the microphone in Main chat prefers on-device recognition when supported and may otherwise use Apple speech services. On Android, voice input uses Android’s native `SpeechRecognizer`.
+- **Private remote access.** Disabled by default and bound to `127.0.0.1:18420` when turned on. Public endpoints require HTTPS, device tokens are stored encrypted, and remote actions are constrained by an explicit business API allowlist.
 
 ## Development
 
 ```sh
-npm run check       # Types, tests, production builds, notices and public file scan
-npm run build:mac   # Local arm64 app and DMG under dist/
+npm run check              # Types, tests, production builds, notices and public file scan
+npm run build:mac          # Local macOS arm64 app and DMG under dist/
+npm run build:android:web  # Stage downleveled renderer assets for Android WebView
 ```
 
-The macOS build uses ad hoc signing and is not yet notarized for public binary distribution. [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Community guidelines](CODE_OF_CONDUCT.md).
+The macOS build uses ad hoc signing and is not yet notarized for public binary distribution. [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Community guidelines](CODE_OF_CONDUCT.md).
 
 ## License
 
