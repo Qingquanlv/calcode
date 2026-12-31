@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
-import { ChevronRight, MessageSquare, Square } from 'lucide-react'
+import { Check, ChevronRight, Loader2, MessageSquare, Square } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
 import type { GanttRow } from '../../../../shared/types'
+import { resolveRowCompletionControl } from '../../utils/gantt-completion'
 import { MobileMast } from './MobileMast'
 import { localDay } from './mobile-tasks'
 import { MobileBottomSheet } from './MobileBottomSheet'
@@ -24,6 +25,8 @@ type TodayProps = Pick<
   | 'isReadOnly'
   | 'onOpenSession'
   | 'onStopTask'
+  | 'onToggleCompletion'
+  | 'pendingCompletionId'
 > & { children: ReactNode }
 
 function dayRange(now: number) {
@@ -61,7 +64,9 @@ export function MobileToday({
   onOpenTaskDetail,
   onOpenSession,
   isReadOnly,
-  onStopTask
+  onStopTask,
+  onToggleCompletion,
+  pendingCompletionId = null
 }: TodayProps) {
   const [stopping, setStopping] = useState(false)
   const { start, end } = dayRange(nowMs)
@@ -145,8 +150,37 @@ export function MobileToday({
               item?.eventId ??
               row.plannedBlocks.find((block) => block.startAt < end && block.endAt > start)?.eventId ??
               null
+            const completionControl = resolveRowCompletionControl(row)
+            const completionPending = pendingCompletionId === row.rowId
             return (
               <div key={row.rowId} className="flex items-center gap-2 py-2">
+                {!isReadOnly && onToggleCompletion && (
+                  <button
+                    type="button"
+                    data-mobile-today-complete={row.rowId}
+                    aria-label={completionControl.ariaLabel}
+                    aria-pressed={completionControl.completed}
+                    aria-busy={completionPending}
+                    disabled={completionControl.disabled || pendingCompletionId !== null}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      void onToggleCompletion(row)
+                    }}
+                    className="mobile-complete-btn"
+                  >
+                    {completionPending ? (
+                      <Loader2 size={16} className="animate-spin text-[var(--brand)]" />
+                    ) : (
+                      <span
+                        className={
+                          'mobile-complete-circle' + (completionControl.completed ? ' is-done' : '')
+                        }
+                      >
+                        <Check size={12} strokeWidth={3} />
+                      </span>
+                    )}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="flex-1 min-w-0 text-left"

@@ -400,6 +400,7 @@ export default {
   '生成 AI 近 7 天工作周报': 'Generate AI 7-day review',
   '正在汇总会话记录并合成 AI 复盘报告...': 'Summarizing sessions and synthesizing AI review…',
   '承上启下 · 联动右侧主会话': 'Follow up · continue in main chat',
+  '承上启下 · 联动主会话': 'Follow up · continue in main chat',
   '分析阻塞与返工原因': 'Analyze blockers & rework',
   '基于复盘优化明天方案': 'Optimize tomorrow’s plan',
   '已将内容添加到草稿末尾，尚未发送': 'Added to the end of your draft. Nothing has been sent.',

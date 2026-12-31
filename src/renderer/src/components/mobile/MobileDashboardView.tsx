@@ -2,13 +2,17 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import {
   ArrowLeft,
   BarChart3,
+  CalendarRange,
+  Check,
   ChevronDown,
   ChevronRight,
+  Loader2,
   RefreshCw,
   Tag,
   X
 } from 'lucide-react'
 import { formatSubtaskSessionLabel } from '../../../../shared/dashboard-completion'
+import { MAX_CUSTOM_RANGE_DAYS, rollingDays } from '../../../../shared/day-range'
 import { getLocale, t } from '../../../../shared/i18n'
 import type {
   DashboardKpiItem,
@@ -17,6 +21,7 @@ import type {
   DashboardSubtaskRow,
   DashboardTaskRow,
   DeterministicBriefing,
+  GanttRow,
   ToolType
 } from '../../../../shared/types'
 import {
@@ -46,10 +51,14 @@ import {
   sortDashboardTagCandidates
 } from '../../utils/dashboard-view-model'
 import { formatDateTimeShort } from '../../utils/gantt-math'
+import { toDateValue } from '../../utils/local-datetime'
+import { customTimeWindow, draftFor, parseDraft, type TimeRange } from '../../utils/time-range'
 import { STATUS_META } from '../../utils/ui-tokens'
 import { TaskMetaBadges } from '../TaskMetaBadges'
 import type { BriefingPeriod } from '../../hooks/useChiefOfStaff'
 import { BriefingControls } from '../BriefingCard'
+import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileDashboardReview } from './MobileDashboardReview'
 import { taskStyles } from './mobile-tasks'
 
 export type MobileDashboardSection = 'overview' | 'briefing'
@@ -57,6 +66,8 @@ export type MobileDashboardSection = 'overview' | 'briefing'
 export interface MobileDashboardViewProps {
   toolbar?: ReactNode
   refreshNonce?: number
+  nowMs?: number
+  boardRows?: GanttRow[]
   briefing?: DeterministicBriefing | null
   briefingPeriod?: BriefingPeriod
   onBriefingPeriodChange?: (period: BriefingPeriod) => void
@@ -68,11 +79,23 @@ export interface MobileDashboardViewProps {
   onBack?: () => void
   onOpenMainChat?: (draftText?: string) => void
   onSelectSubtask?: (subtask: DashboardSubtaskRow) => void
+  onSelectRow?: (row: GanttRow) => void
+  onToggleSubtaskCompletion?: (
+    subtask: DashboardSubtaskRow,
+    statusFilter: DashboardSubtaskStatusFilter
+  ) => Promise<boolean> | void
+  pendingCompletionKey?: string | null
   isReadOnly?: boolean
 }
 
-type MobileDashboardRange = Extract<DashboardRange, 'today' | 'week' | 'month'>
 type MobileDashboardDim = 'task' | 'subtask' | 'ai'
+
+const CUSTOM_RANGE_PRESETS = [
+  { label: () => t('近 3 天'), days: 3 },
+  { label: () => t('近 7 天'), days: 7 },
+  { label: () => t('近 14 天'), days: 14 },
+  { label: () => t('近 30 天'), days: 30 }
+] as const
 
 function MobileKpiCard({
   title,
@@ -180,14 +203,26 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
   const {
     toolbar,
     refreshNonce = 0,
+    nowMs,
+    boardRows = [],
     renderHeader = (heading) => heading,
     onBack,
     onOpenMainChat,
     onSelectSubtask,
+    onSelectRow,
+    onToggleSubtaskCompletion,
+    pendingCompletionKey = null,
     isReadOnly = false
   } = props
   const locale = getLocale()
-  const [range, setRange] = useState<MobileDashboardRange>('today')
+  const [range, setRange] = useState<DashboardRange>('today')
+  const [customRange, setCustomRange] = useState<TimeRange>(() =>
+    rollingDays(7, -6, nowMs ?? Date.now())
+  )
+  const [customSheetOpen, setCustomSheetOpen] = useState(false)
+  const [customDraft, setCustomDraft] = useState(() =>
+    draftFor(rollingDays(7, -6, nowMs ?? Date.now()))
+  )
   const [dim, setDim] = useState<MobileDashboardDim>('task')
   const [statusFilter, setStatusFilter] = useState<DashboardSubtaskStatusFilter>('open')
   const [selectedTaskGroup, setSelectedTaskGroup] = useState<string | null>(null)
@@ -204,6 +239,12 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
     try {
       const next = await window.api.getDashboardSnapshot({
         range,
+        ...(range === 'custom'
+          ? {
+              customStartAt: customRange.rangeStart,
+              customEndAt: customRange.rangeEnd - 1
+            }
+          : {}),
         taskGroupName: selectedTaskGroup,
         tool: toolFilter === 'all' ? null : toolFilter
       })
@@ -218,7 +259,46 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
     } finally {
       if (id === requestId.current) setLoading(false)
     }
-  }, [range, selectedTaskGroup, toolFilter])
+  }, [range, customRange, selectedTaskGroup, toolFilter])
+
+  const openCustomRangeSheet = () => {
+    setCustomDraft(draftFor(customRange))
+    setCustomSheetOpen(true)
+  }
+
+  const applyCustomRange = (next: TimeRange) => {
+    setCustomSheetOpen(false)
+    if (
+      range === 'custom' &&
+      next.rangeStart === customRange.rangeStart &&
+      next.rangeEnd === customRange.rangeEnd
+    ) {
+      return
+    }
+    setCustomRange(next)
+    setRange('custom')
+    setSelectedTaskGroup(null)
+  }
+
+  const todayDateStr = toDateValue(nowMs ?? Date.now())
+  const parsedCustom = parseDraft(customDraft, customRange)
+  const customDays = parsedCustom.range
+    ? Math.round((parsedCustom.range.rangeEnd - parsedCustom.range.rangeStart) / 86_400_000)
+    : 0
+  let customRangeError: string | null = null
+  if (!parsedCustom.range) {
+    const incomplete = !customDraft.start || !customDraft.end
+    if (!incomplete && customDraft.start > customDraft.end) {
+      customRangeError = t('结束日期不能早于开始日期')
+    } else {
+      customRangeError = t('请输入有效的日期和时间')
+    }
+  } else if (customDays > MAX_CUSTOM_RANGE_DAYS) {
+    customRangeError = t('时间跨度最长支持 1 个月（{0} 天）', MAX_CUSTOM_RANGE_DAYS)
+  } else if (customDraft.end > todayDateStr) {
+    customRangeError = t('统计日期不能晚于今天')
+  }
+  const customLabel = useMemo(() => customTimeWindow(customRange).label, [customRange, locale])
 
   // Clear stale snapshot on filter/range changes while preserving data on manual refresh.
   useLayoutEffect(() => {
@@ -343,7 +423,9 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
 
   const periodSummary = snapshot
     ? `${formatDashboardPeriodLabel(snapshot.startAt, snapshot.endAt)} · ${snapshot.prevLabel}`
-    : t('交付、流效率、Token 与花费')
+    : range === 'custom'
+      ? customLabel
+      : t('交付、流效率、Token 与花费')
 
   return (
     <>
@@ -434,7 +516,29 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
                 {label}
               </button>
             ))}
+            <button
+              type="button"
+              data-mobile-dashboard-period="custom"
+              aria-pressed={range === 'custom'}
+              aria-haspopup="dialog"
+              onClick={openCustomRangeSheet}
+            >
+              <CalendarRange size={14} />
+              <span>{t('自定义')}</span>
+            </button>
           </div>
+          {range === 'custom' && (
+            <button
+              type="button"
+              data-mobile-dashboard-custom-banner=""
+              onClick={openCustomRangeSheet}
+              className="md-custom-pill"
+            >
+              <CalendarRange size={13} />
+              <span className="truncate">{customLabel}</span>
+              <ChevronDown size={13} />
+            </button>
+          )}
 
           <div className="flex items-center gap-2">
             <label className="md-select">
@@ -517,6 +621,17 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
           </div>
         ) : snapshot && kpiNotes ? (
           <>
+            <section className="sectionwrap mt-2">
+              <MobileDashboardReview
+                snapshot={snapshot}
+                now={nowMs ?? snapshot.generatedAt}
+                boardRows={boardRows}
+                isReadOnly={isReadOnly}
+                onSelectRow={onSelectRow}
+                onOpenMainChat={onOpenMainChat}
+              />
+            </section>
+
             <section className="sectionwrap">
               <div className="grid grid-cols-2 gap-x-5">
                 <MobileKpiCard title={t('任务交付')} card={snapshot.subtaskKpis[0]} note={kpiNotes.delivery} />
@@ -668,6 +783,20 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
                       ))}
                   </div>
 
+                  {snapshot.subtasks.length > 0 && (
+                    <div className="md-dist-bar" aria-hidden="true">
+                      {distribution.map((d) =>
+                        d.count > 0 ? (
+                          <span
+                            key={d.status}
+                            data-tone={taskStyles[d.status].tone}
+                            style={{ flexGrow: d.count, backgroundColor: 'var(--tone)' }}
+                          />
+                        ) : null
+                      )}
+                    </div>
+                  )}
+
                   {filteredSubtasks.length === 0 ? (
                     <p className="empty">{t('当前筛选范围内没有任务')}</p>
                   ) : (
@@ -680,60 +809,107 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
                         )
                         const tone = taskStyles[display.primary.status].tone
                         const riskText = formatDashboardSubtaskRisk(s)
+                        const isCompleted = display.primary.status === 'completed'
+                        const isUnavailable =
+                          display.primary.bindingSource === 'unavailable' &&
+                          display.primary.status === 'unlinked'
+                        const isPendingComplete =
+                          pendingCompletionKey !== null &&
+                          (pendingCompletionKey === s.taskKey ||
+                            (display.primary.rowId !== null &&
+                              pendingCompletionKey === display.primary.rowId))
+                        const completeAriaLabel = isUnavailable
+                          ? t('已绑定的会话暂不可用，请启用对应智能体或刷新会话')
+                          : isCompleted
+                            ? t('重新打开任务') + ' · ' + s.title
+                            : t('标记完成') + ' · ' + s.title
                         return (
-                          <button
-                            key={s.taskKey}
-                            type="button"
-                            data-mobile-dashboard-subtask=""
-                            onClick={() => onSelectSubtask?.(display.jumpTarget)}
-                            className="md-card"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <TaskMetaBadges priority={s.priority} showSource={false} size="xs" />
-                                <span className="font-medium text-[15px] min-w-0 break-words" style={{ color: 'var(--ink)' }}>
-                                  {s.title}
+                          <div key={s.taskKey} className="md-card md-subtask-card">
+                            {!isReadOnly && onToggleSubtaskCompletion && (
+                              <button
+                                type="button"
+                                data-mobile-subtask-complete={s.taskKey}
+                                aria-label={completeAriaLabel}
+                                aria-pressed={isCompleted}
+                                aria-busy={isPendingComplete}
+                                disabled={isUnavailable || pendingCompletionKey !== null}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void onToggleSubtaskCompletion(s, statusFilter)
+                                }}
+                                className="mobile-complete-btn"
+                              >
+                                {isPendingComplete ? (
+                                  <Loader2 size={16} className="animate-spin text-[var(--brand)]" />
+                                ) : (
+                                  <span
+                                    className={
+                                      'mobile-complete-circle' + (isCompleted ? ' is-done' : '')
+                                    }
+                                  >
+                                    <Check size={12} strokeWidth={3} />
+                                  </span>
+                                )}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              data-mobile-dashboard-subtask=""
+                              onClick={() => onSelectSubtask?.(display.jumpTarget)}
+                              className="md-subtask-main"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <TaskMetaBadges priority={s.priority} showSource={false} size="xs" />
+                                  <span
+                                    className={`font-medium text-[15px] min-w-0 break-words ${
+                                      isCompleted ? 'line-through opacity-70' : ''
+                                    }`}
+                                    style={{ color: isCompleted ? 'var(--sub)' : 'var(--ink)' }}
+                                  >
+                                    {s.title}
+                                  </span>
+                                </div>
+                                <span
+                                  data-tone={tone}
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
+                                  style={{ color: 'var(--tone)' }}
+                                >
+                                  <span
+                                    aria-hidden="true"
+                                    className="size-1.5 rounded-full"
+                                    style={{ backgroundColor: 'var(--tone)' }}
+                                  />
+                                  {dashboardSubtaskStatusLabel(display.primary)}
                                 </span>
                               </div>
-                              <span
-                                data-tone={tone}
-                                className="inline-flex items-center gap-1 text-[11px] font-medium shrink-0"
-                                style={{ color: 'var(--tone)' }}
-                              >
-                                <span
-                                  aria-hidden="true"
-                                  className="size-1.5 rounded-full"
-                                  style={{ backgroundColor: 'var(--tone)' }}
-                                />
-                                {dashboardSubtaskStatusLabel(display.primary)}
-                              </span>
-                            </div>
-                            <div className="text-[12px] truncate" style={{ color: 'var(--sub)' }}>
-                              {display.isMultiSession
-                                ? `${dashboardTaskGroupLabel(s.taskGroupName)} · ${t('共 {0} 条会话', display.visibleSessions.length)}`
-                                : `${dashboardTaskGroupLabel(s.taskGroupName)} · ${primaryLabel}`}
-                            </div>
-                            <div className="flex items-center justify-between gap-2 text-[11.5px] tabular-nums">
-                              <span style={{ color: 'var(--sub)' }}>
-                                {t(
-                                  'AI {0} / 等 {1} / {2} 轮',
-                                  formatDurationCompact(s.aiMs),
-                                  formatDurationCompact(s.waitMs + s.askMs),
-                                  s.turns
-                                )}
-                              </span>
-                              <span style={{ color: 'var(--ink)' }}>
-                                {s.totalTokens > 0
-                                  ? `${formatTokens(s.totalTokens)} · ${formatCost(s.estimatedCostUsd)}`
-                                  : '—'}
-                              </span>
-                            </div>
-                            {riskText && (
-                              <div className="text-[11px] font-medium" style={{ color: 'var(--coral)' }}>
-                                {riskText}
+                              <div className="text-[12px] truncate" style={{ color: 'var(--sub)' }}>
+                                {display.isMultiSession
+                                  ? `${dashboardTaskGroupLabel(s.taskGroupName)} · ${t('共 {0} 条会话', display.visibleSessions.length)}`
+                                  : `${dashboardTaskGroupLabel(s.taskGroupName)} · ${primaryLabel}`}
                               </div>
-                            )}
-                          </button>
+                              <div className="flex items-center justify-between gap-2 text-[11.5px] tabular-nums">
+                                <span style={{ color: 'var(--sub)' }}>
+                                  {t(
+                                    'AI {0} / 等 {1} / {2} 轮',
+                                    formatDurationCompact(s.aiMs),
+                                    formatDurationCompact(s.waitMs + s.askMs),
+                                    s.turns
+                                  )}
+                                </span>
+                                <span style={{ color: 'var(--ink)' }}>
+                                  {s.totalTokens > 0
+                                    ? `${formatTokens(s.totalTokens)} · ${formatCost(s.estimatedCostUsd)}`
+                                    : '—'}
+                                </span>
+                              </div>
+                              {riskText && (
+                                <div className="text-[11px] font-medium" style={{ color: 'var(--coral)' }}>
+                                  {riskText}
+                                </div>
+                              )}
+                            </button>
+                          </div>
                         )
                       })}
                     </div>
@@ -835,6 +1011,81 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
           </>
         ) : null}
       </div>
+
+      <MobileBottomSheet
+        isOpen={customSheetOpen}
+        title={t('统计周期')}
+        subtitle={t('最长 1 个月 (31 天)')}
+        onClose={() => setCustomSheetOpen(false)}
+        footer={
+          <div className="sheet-actions">
+            <button type="button" onClick={() => setCustomSheetOpen(false)}>
+              {t('取消')}
+            </button>
+            <button
+              type="button"
+              data-mobile-custom-range-apply=""
+              disabled={Boolean(customRangeError)}
+              className="solid"
+              onClick={() => {
+                if (parsedCustom.range && !customRangeError) {
+                  applyCustomRange(parsedCustom.range)
+                }
+              }}
+            >
+              {t('应用')}
+            </button>
+          </div>
+        }
+      >
+        <div className="mobile-form">
+          <div className="md-range-presets">
+            {CUSTOM_RANGE_PRESETS.map((preset) => (
+              <button
+                key={preset.days}
+                type="button"
+                data-mobile-custom-preset={preset.days}
+                onClick={() => applyCustomRange(rollingDays(preset.days, 1 - preset.days, nowMs ?? Date.now()))}
+              >
+                {preset.label()}
+              </button>
+            ))}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="form-field">
+              {t('开始日期')}
+              <input
+                type="date"
+                data-mobile-custom-start=""
+                max={todayDateStr}
+                value={customDraft.start}
+                onChange={(e) => setCustomDraft((prev) => ({ ...prev, start: e.target.value }))}
+              />
+            </label>
+            <label className="form-field">
+              {t('结束日期')}
+              <input
+                type="date"
+                data-mobile-custom-end=""
+                max={todayDateStr}
+                value={customDraft.end}
+                onChange={(e) => setCustomDraft((prev) => ({ ...prev, end: e.target.value }))}
+              />
+            </label>
+          </div>
+
+          {customRangeError ? (
+            <p role="alert" className="text-xs font-medium" style={{ color: 'var(--m-danger)' }}>
+              {customRangeError}
+            </p>
+          ) : (
+            <p className="text-xs" style={{ color: 'var(--m-text-secondary)' }}>
+              {t('已选 {0} 天，自动与前 {1} 天环比', customDays, customDays)}
+            </p>
+          )}
+        </div>
+      </MobileBottomSheet>
     </>
   )
 }

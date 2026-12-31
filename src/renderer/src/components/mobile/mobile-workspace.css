@@ -3107,3 +3107,348 @@ html[data-theme='dark'] .mw .triage-rec {
   pointer-events: none;
   z-index: 1;
 }
+
+/* Mobile Task Completion Circle & Strikethrough */
+.mobile-complete-btn {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  margin-left: -8px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.mobile-complete-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.mobile-complete-circle {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  border: 1.5px solid var(--m-edge);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: transparent;
+  transition: background-color 0.14s, border-color 0.14s, color 0.14s;
+}
+.mobile-complete-circle.is-done {
+  background: var(--teal);
+  border-color: var(--teal);
+  color: #ffffff;
+}
+html[data-theme='dark'] .mobile-complete-circle.is-done {
+  background: #1e876f;
+  border-color: #1e876f;
+  color: #ffffff;
+}
+.mw .is-completed-title {
+  text-decoration: line-through;
+  color: var(--sub);
+  opacity: 0.78;
+}
+
+/* Mobile Dashboard Custom Range & Inline Review */
+.mw.mobile-dashboard .md-custom-pill {
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--cloud);
+  color: var(--brand);
+  font-size: 12.5px;
+  font-weight: 500;
+  justify-content: space-between;
+  font-variant-numeric: tabular-nums;
+}
+.md-range-presets {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+.md-range-presets button {
+  min-height: 40px;
+  padding: 0 6px;
+  border-radius: 10px;
+  background: var(--m-soft);
+  color: var(--m-text-primary);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.mw.mobile-dashboard .md-dist-bar {
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  gap: 2px;
+  background: var(--line);
+}
+.mw.mobile-dashboard .md-dist-bar span {
+  display: block;
+  height: 100%;
+  min-width: 3px;
+}
+.mw.mobile-dashboard .md-subtask-card {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 4px;
+}
+.mw.mobile-dashboard .md-subtask-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  text-align: left;
+  padding: 0;
+}
+.mw.mobile-dashboard .md-review-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--m-surface-elevated, var(--paper));
+  overflow: hidden;
+}
+.mw.mobile-dashboard .md-review-toggle {
+  width: 100%;
+  padding: 11px 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  min-height: 46px;
+  background: var(--soft);
+  color: var(--sub);
+  font-size: 12.5px;
+}
+.mw.mobile-dashboard .md-review-toggle.is-expanded {
+  border-bottom: 1px solid var(--line);
+}
+.mw.mobile-dashboard .md-review-toggle-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink);
+  font-size: 13.5px;
+}
+.mw.mobile-dashboard .md-review-toggle-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.mw.mobile-dashboard .md-review-toggle-stats b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.mw.mobile-dashboard .md-review-toggle-cta {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--brand);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.mw.mobile-dashboard .md-review-body {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mw.mobile-dashboard .md-review-tabs {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--soft);
+  overflow-x: auto;
+}
+.mw.mobile-dashboard .md-review-tabs button {
+  min-height: 36px;
+  flex: 1 0 auto;
+  padding: 0 9px;
+  border-radius: 8px;
+  justify-content: center;
+  font-size: 12px;
+  color: var(--sub);
+  white-space: nowrap;
+}
+.mw.mobile-dashboard .md-review-tabs button[aria-pressed='true'] {
+  background: var(--paper);
+  color: var(--brand);
+  font-weight: 600;
+}
+.mw.mobile-dashboard .md-review-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.mw.mobile-dashboard .md-review-history {
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12.5px;
+  flex: 1;
+  min-width: 120px;
+}
+.mw.mobile-dashboard .md-review-gen-btn {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--solid);
+  color: #ffffff;
+  font-size: 12.5px;
+  font-weight: 600;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.mw.mobile-dashboard .md-review-gen-btn:disabled {
+  opacity: 0.55;
+}
+.mw.mobile-dashboard .md-review-hint {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--sub);
+}
+.mw.mobile-dashboard .md-review-empty {
+  padding: 12px;
+  border-radius: 11px;
+  border: 1px dashed var(--m-edge, var(--line));
+  background: var(--soft);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.mw.mobile-dashboard .md-review-loading {
+  padding: 18px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--sub);
+}
+.mw.mobile-dashboard .md-review-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  font-size: 11.5px;
+  color: var(--sub);
+}
+.mw.mobile-dashboard .md-review-facts {
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 11.5px;
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
+.mw.mobile-dashboard .md-review-markdown {
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--ink);
+  font-size: 13px;
+}
+html[data-theme='dark'] .mw.mobile-dashboard .md-review-markdown .chat-markdown,
+html[data-theme='dark'] .mw.mobile-dashboard .md-review-markdown .chat-markdown :is(h1, h2, h3, h4) {
+  color: var(--m-text-primary);
+}
+html[data-theme='dark'] .mw.mobile-dashboard .md-review-markdown .chat-markdown :is(table, thead, tbody, tr, td, th) {
+  background-color: var(--m-surface);
+  border-color: var(--m-border);
+  color: var(--m-text-primary);
+}
+html[data-theme='dark'] .mw.mobile-dashboard .md-review-markdown .chat-markdown :is(th, code[data-streamdown='inline-code']) {
+  background-color: var(--m-surface-variant);
+  color: var(--m-text-primary);
+}
+.mw.mobile-dashboard .md-review-sources {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+  font-size: 12px;
+}
+.mw.mobile-dashboard .md-review-sources summary {
+  cursor: pointer;
+  font-weight: 550;
+  color: var(--ink);
+  min-height: 36px;
+  display: flex;
+  align-items: center;
+}
+.mw.mobile-dashboard .md-review-source-list {
+  display: flex;
+  flex-direction: column;
+}
+.mw.mobile-dashboard .md-review-source-item {
+  width: 100%;
+  min-height: 44px;
+  padding: 7px 0;
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+}
+.mw.mobile-dashboard .md-review-source-item:disabled {
+  opacity: 0.6;
+}
+.mw.mobile-dashboard .md-review-handoff {
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mw.mobile-dashboard .md-review-handoff-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.mw.mobile-dashboard .md-review-badge {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--sub);
+}
+.mw.mobile-dashboard .md-review-handoff-btn {
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 10px;
+  background: var(--cloud);
+  color: var(--brand);
+  font-size: 12.5px;
+  font-weight: 600;
+  justify-content: center;
+}

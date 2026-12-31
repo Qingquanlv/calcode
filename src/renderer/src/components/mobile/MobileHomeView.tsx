@@ -72,6 +72,8 @@ export interface MobileHomeViewProps {
   onRetryTask: (eventId: string) => Promise<boolean>
   onStopTask: (eventId: string) => Promise<void>
   onAcceptTask: (row: GanttRow, eventId: string | null) => Promise<boolean>
+  onToggleCompletion?: (row: GanttRow) => Promise<boolean> | void
+  pendingCompletionId?: string | null
   onRefreshWorkspace?: () => void
   briefing?: DeterministicBriefing | null
   quotaSnapshot?: QuotaSnapshot | null
