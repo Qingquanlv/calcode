@@ -31,9 +31,6 @@ const SORT_LABELS: Record<TaskSortBy, string> = {
 }
 
 export interface TopToolbarProps {
-  needsMe?: number
-  attentionOnly?: boolean
-  onToggleAttention?: () => void
   today?: boolean
   onNewTask?: ()=>void
   toolFilter: ToolOption[]
@@ -333,7 +330,7 @@ function SortMenu({
 }
 
 export const TopToolbar = memo(function TopToolbar({
-  needsMe, attentionOnly, onToggleAttention, today, onNewTask,
+  today, onNewTask,
   toolFilter,
   toolCounts,
   onToolFilterChange,
@@ -392,17 +389,6 @@ export const TopToolbar = memo(function TopToolbar({
             onChange={onSearchQueryChange}
           />
         )}
-        {onNewTask && <div className="flex items-center rounded-md bg-[#F1F3F6] p-0.5 text-xs text-text-secondary">
-          {([
-            [t('全部'),[...ALL_STATUS_VALUES]],
-            [t('需要我'),['questioning','error','answered']],
-            [t('执行中'),['answering']],
-            [t('有风险'),['error']]
-          ] as [string,SessionStatus[]][]).map(([name,values],i)=>
-            <button type="button" key={name} aria-pressed={i === 1 && onToggleAttention ? attentionOnly : !attentionOnly && statusFilter.length===values.length && values.every(s=>statusFilter.includes(s))}
-              className="cursor-pointer rounded px-2 py-1 hover:text-primary aria-pressed:bg-white aria-pressed:text-text-primary aria-pressed:font-medium aria-pressed:shadow-xs"
-              onClick={i === 1 && onToggleAttention ? onToggleAttention : ()=>onStatusFilterChange(values)}>{name}{i===1 ? ` ${needsMe}` : ''}</button>)}
-        </div>}
         <div className="flex flex-wrap items-center max-w-full ml-auto gap-0.5 @max-[800px]:gap-0 whitespace-nowrap @max-[620px]:w-full">
           {onNewTask && <button type="button" aria-expanded={advanced} onClick={()=>setAdvanced(v=>!v)}
             className="text-xs text-text-secondary hover:text-primary aria-expanded:text-primary cursor-pointer px-2 py-1">

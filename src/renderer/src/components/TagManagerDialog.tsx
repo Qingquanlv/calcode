@@ -1,8 +1,10 @@
-import { useMemo, useState } from 'react'
-import { Check, FolderOpen, Pencil, Tag, Trash2, X } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Check, FolderOpen, Pencil, Search, Tag, Trash2, X } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import type { DeleteTagResult, TagRecord } from '../../../shared/types'
 import { normalizeTagName, sortTagsForSelect } from '../utils/task-filters'
+
+const TAG_MANAGER_PAGE_SIZE = 20
 
 export interface TagManagerDialogProps {
   tags: TagRecord[]
@@ -52,28 +54,148 @@ export function TagManagerDialog({
   const [inlineEditName, setInlineEditName] = useState('')
   const [updatingRowId, setUpdatingRowId] = useState<string | null>(null)
   const [tagTableError, setTagTableError] = useState<string | null>(null)
+  const [tableSearch, setTableSearch] = useState('')
+  const [localVisibleCount, setLocalVisibleCount] = useState(TAG_MANAGER_PAGE_SIZE)
+  const [refreshNonce, setRefreshNonce] = useState(0)
+  const useRemoteQuery =
+    typeof window !== 'undefined' && typeof window.api?.queryTags === 'function'
+  const [remoteState, setRemoteState] = useState<{
+    items: TagRecord[]
+    total: number
+    hasMore: boolean
+    nextOffset: number
+    loading: boolean
+    loadingMore: boolean
+  }>({
+    items: [],
+    total: tags.length,
+    hasMore: false,
+    nextOffset: 0,
+    loading: false,
+    loadingMore: false
+  })
+  const querySeqRef = useRef(0)
+
+  useEffect(() => {
+    if (!useRemoteQuery) {
+      setLocalVisibleCount(TAG_MANAGER_PAGE_SIZE)
+      return
+    }
+    const seq = ++querySeqRef.current
+    const query = tableSearch.trim()
+    const timer = setTimeout(() => {
+      setRemoteState((prev) => ({ ...prev, loading: true, loadingMore: false }))
+      void window.api
+        .queryTags({
+          query,
+          projectId: selectedProjectId,
+          limit: TAG_MANAGER_PAGE_SIZE,
+          offset: 0
+        })
+        .then((res) => {
+          if (seq !== querySeqRef.current) return
+          setRemoteState({
+            items: res.items,
+            total: res.total,
+            hasMore: res.hasMore,
+            nextOffset: res.nextOffset,
+            loading: false,
+            loadingMore: false
+          })
+        })
+        .catch(() => {
+          if (seq !== querySeqRef.current) return
+          setRemoteState((prev) => ({ ...prev, loading: false, loadingMore: false }))
+        })
+    }, query ? 120 : 0)
+    return () => {
+      clearTimeout(timer)
+      querySeqRef.current++
+    }
+  }, [useRemoteQuery, tableSearch, selectedProjectId, refreshNonce, tags.length])
+
+  const loadMoreTags = useCallback(async () => {
+    if (!useRemoteQuery) {
+      setLocalVisibleCount((prev) => prev + TAG_MANAGER_PAGE_SIZE)
+      return
+    }
+    if (!remoteState.hasMore || remoteState.loading || remoteState.loadingMore) return
+    const seq = querySeqRef.current
+    setRemoteState((prev) => ({ ...prev, loadingMore: true }))
+    try {
+      const res = await window.api.queryTags({
+        query: tableSearch.trim(),
+        projectId: selectedProjectId,
+        limit: TAG_MANAGER_PAGE_SIZE,
+        offset: remoteState.nextOffset
+      })
+      if (seq !== querySeqRef.current) return
+      setRemoteState((prev) => {
+        const seen = new Set(prev.items.map((item) => item.id))
+        const appended = res.items.filter((item) => !seen.has(item.id))
+        return {
+          items: [...prev.items, ...appended],
+          total: res.total,
+          hasMore: res.hasMore,
+          nextOffset: res.nextOffset,
+          loading: false,
+          loadingMore: false
+        }
+      })
+    } catch {
+      if (seq === querySeqRef.current) {
+        setRemoteState((prev) => ({ ...prev, loadingMore: false }))
+      }
+    }
+  }, [
+    useRemoteQuery,
+    remoteState.hasMore,
+    remoteState.loading,
+    remoteState.loadingMore,
+    remoteState.nextOffset,
+    tableSearch,
+    selectedProjectId
+  ])
+
+  const localFilteredTags = useMemo(() => {
+    if (useRemoteQuery) return []
+    const sorted = sortTagsForSelect(tags, selectedProjectId)
+    const needle = tableSearch.trim().toLowerCase()
+    if (!needle) return sorted
+    return sorted.filter((tag) => {
+      const projName = tag.projectId ? projectNamesById.get(tag.projectId) ?? tag.projectName : tag.projectName
+      return (
+        tag.name.toLowerCase().includes(needle) ||
+        (projName ? projName.toLowerCase().includes(needle) : false)
+      )
+    })
+  }, [useRemoteQuery, tags, selectedProjectId, tableSearch, projectNamesById])
+
+  const manageableTags = useRemoteQuery
+    ? remoteState.items
+    : localFilteredTags.slice(0, localVisibleCount)
+  const totalTagCount = useRemoteQuery ? remoteState.total : localFilteredTags.length
+  const hasMoreTags = useRemoteQuery
+    ? remoteState.hasMore
+    : localVisibleCount < localFilteredTags.length
 
   const activeInlineEditRowId =
-    inlineEditRowId && tags.some((item) => item.id === inlineEditRowId)
+    inlineEditRowId && manageableTags.some((item) => item.id === inlineEditRowId)
       ? inlineEditRowId
       : null
-
-  const manageableTags = useMemo(
-    () => sortTagsForSelect(tags, selectedProjectId),
-    [tags, selectedProjectId]
-  )
 
   const duplicateTagMatch = useMemo(() => {
     const normalized = normalizeTagName(newTagName)
     if (!normalized) return null
+    const pool = useRemoteQuery ? [...remoteState.items, ...tags] : tags
     return (
-      tags.find(
+      pool.find(
         (tag) =>
           tag.projectId === selectedProjectId &&
           normalizeTagName(tag.name) === normalized
       ) ?? null
     )
-  }, [newTagName, selectedProjectId, tags])
+  }, [newTagName, selectedProjectId, tags, useRemoteQuery, remoteState.items])
 
   const handleClose = (focusTitle = false) => {
     if (creatingTag) return
@@ -112,6 +234,7 @@ export function TagManagerDialog({
       })
       if (saved) {
         onTagUpdated(saved)
+        setRefreshNonce((n) => n + 1)
       }
       setInlineEditRowId(null)
     } catch (err) {
@@ -147,6 +270,7 @@ export function TagManagerDialog({
       if (saved) {
         onTagCreated(saved)
         setNewTagName('')
+        setRefreshNonce((n) => n + 1)
       }
     } catch (err) {
       setTagDialogError(err instanceof Error ? err.message : String(err))
@@ -190,7 +314,7 @@ export function TagManagerDialog({
             <Tag className="w-4 h-4 text-[#245BDB]" />
             <span>{t('管理标签')}</span>
             <span className="text-[11px] font-normal text-[#8F959E] tabular-nums">
-              ({manageableTags.length})
+              ({totalTagCount})
             </span>
           </div>
           <button
@@ -260,18 +384,54 @@ export function TagManagerDialog({
         {/* Tag management table */}
         {(onUpdateTag || onDeleteTag) && (
           <div>
+            <div className="px-4 pt-2.5 pb-1.5 border-b border-[#F2F3F5]">
+              <div className="relative">
+                <Search className="size-3.5 text-[#8F959E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={tableSearch}
+                  onChange={(e) => setTableSearch(e.target.value)}
+                  aria-label={t('搜索标签')}
+                  placeholder={t('搜索标签…')}
+                  className="w-full h-[30px] pl-8 pr-6 text-xs bg-[#F5F6F7] focus:bg-white border border-transparent focus:border-[#3370FF] rounded-lg outline-none"
+                />
+                {tableSearch && (
+                  <button
+                    type="button"
+                    aria-label={t('清空搜索')}
+                    onClick={() => setTableSearch('')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 size-4 rounded inline-flex items-center justify-center text-[#8F959E] hover:text-[#1F2329] cursor-pointer"
+                  >
+                    <X className="size-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
             {tagTableError && (
               <div role="alert" className="px-4 pt-2.5 text-[11px] text-[#B42318]">
                 {tagTableError}
               </div>
             )}
 
-            {manageableTags.length === 0 ? (
+            {remoteState.loading && manageableTags.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs text-[#8F959E]">
-                {t('暂无手动标签')}
+                {t('加载中…')}
+              </div>
+            ) : manageableTags.length === 0 ? (
+              <div className="px-4 py-8 text-center text-xs text-[#8F959E]">
+                {tableSearch.trim() ? t('暂无匹配标签') : t('暂无手动标签')}
               </div>
             ) : (
-              <div className="max-h-[268px] overflow-y-auto">
+              <div
+                className="max-h-[268px] overflow-y-auto"
+                onScroll={(e) => {
+                  const el = e.currentTarget
+                  if (el.scrollTop + el.clientHeight >= el.scrollHeight - 32) {
+                    void loadMoreTags()
+                  }
+                }}
+              >
                 <table
                   data-tag-manager-table=""
                   className="w-full text-left border-collapse text-xs"
@@ -429,6 +589,20 @@ export function TagManagerDialog({
                     })}
                   </tbody>
                 </table>
+                {hasMoreTags && (
+                  <div className="p-2 border-t border-[#F2F3F5] text-center">
+                    <button
+                      type="button"
+                      disabled={remoteState.loadingMore}
+                      onClick={() => void loadMoreTags()}
+                      className="text-[11px] text-[#245BDB] hover:underline font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      {remoteState.loadingMore
+                        ? t('加载中…')
+                        : t('加载更多（还有 {0} 条）', Math.max(0, totalTagCount - manageableTags.length))}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

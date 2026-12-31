@@ -277,6 +277,10 @@ export class WorkTaskService {
         autoCreateSession,
         allowEarlyStart: input.allowEarlyStart,
         createWorktree,
+        worktreeMode:
+          createWorktree && input.worktreeMode === 'tag_shared' && (tag?.id ?? input.tagId)
+            ? 'tag_shared'
+            : 'isolated',
         baseBranch,
         launchMode,
         bindingId: input.bindingId ?? null,
@@ -668,8 +672,14 @@ export class WorkTaskService {
       worktreeCleanedAt == null
 
     if (shouldAttemptClean && existing.worktreePath) {
+      const activeSharedPeers = cache.countActiveSharedWorktreePeers(existing)
       if (sessionIsAnswering && !sessionIsBusy) {
         worktreePreservedReason = t('会话仍在运行，已保留工作目录')
+      } else if (activeSharedPeers > 0 && !input.forceCleanWorktree) {
+        worktreePreservedReason = t(
+          '同标签下仍有 {0} 个未完成任务共用此 Worktree，已保留工作目录',
+          activeSharedPeers
+        )
       } else {
         const project = existing.projectId ? cache.getProjectById(existing.projectId) : null
         const effectiveWorkerId = existing.workerId ?? project?.workerId ?? null
@@ -693,6 +703,9 @@ export class WorkTaskService {
             if (rmRes.ok) {
               worktreeCleaned = true
               worktreeCleanedAt = nowMs
+              if (existing.worktreeMode === 'tag_shared') {
+                cache.markSharedWorktreeCleaned(existing.worktreePath, effectiveWorkerId, nowMs)
+              }
             } else {
               worktreePreservedReason = rmRes.error ?? t('清理 Worktree 失败，已保留工作目录')
             }

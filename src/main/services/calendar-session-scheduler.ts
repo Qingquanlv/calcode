@@ -886,6 +886,22 @@ export class CalendarSessionScheduler {
         if (!this.deps.createWorktree) {
           throw new Error(t('工作树服务未初始化'))
         }
+        const isTagShared = automation.worktreeMode === 'tag_shared' && Boolean(automation.tagId)
+        const sharedTag =
+          isTagShared && automation.tagId
+            ? { tagId: automation.tagId, tagName: automation.tagName ?? null }
+            : undefined
+        const previousWorktree =
+          automation.worktreePath && automation.worktreeBranch
+            ? { worktreePath: automation.worktreePath, branchName: automation.worktreeBranch }
+            : sharedTag
+              ? cache.findExistingTagSharedWorktree({
+                  tagId: sharedTag.tagId,
+                  projectPath: workingDir,
+                  workerId: effectiveWorkerId,
+                  excludeEventId: automation.eventId
+                }) ?? undefined
+              : undefined
         const wt = await this.deps.createWorktree({
           repoPath: workingDir,
           projectName: project?.name ?? ev.projectName ?? automation.projectName ?? undefined,
@@ -893,9 +909,8 @@ export class CalendarSessionScheduler {
           baseBranch: automation.baseBranch.trim(),
           workerId: effectiveWorkerId,
           now,
-          previous: automation.worktreePath && automation.worktreeBranch
-            ? { worktreePath: automation.worktreePath, branchName: automation.worktreeBranch }
-            : undefined,
+          previous: previousWorktree,
+          sharedTag,
           onPlanned: plan => {
             if (this.stopped) throw new Error(t('调度器已停止'))
             const id = currentId()

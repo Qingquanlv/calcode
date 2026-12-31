@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, realpathSync, rmSync, unlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
+import { buildTagSharedWorktreeNames, sanitizeWorktreeSlug } from '../../shared/calendar-events'
 import { normalizePathForCompare } from '../../shared/platform'
 import type {
   GitBranchListResult,
@@ -183,14 +184,7 @@ export async function listGitBranches(repoPath: string): Promise<GitBranchListRe
 
 /** Converts arbitrary project/task text into a safe ASCII slug for folder and branch names. */
 function sanitizeSlug(raw: string, fallback: string, maxLen = 32): string {
-  const cleaned = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^[-._]+|[-._]+$/g, '')
-    .replace(/-{2,}/g, '-')
-    .slice(0, maxLen)
-    .replace(/[-._]+$/g, '')
-  return cleaned || fallback
+  return sanitizeWorktreeSlug(raw, fallback, maxLen)
 }
 
 function formatCompactStamp(now: number): string {
@@ -208,6 +202,11 @@ export interface CreateWorktreeInput {
   worktreesRoot?: string
   now?: number
   previous?: CreateWorktreeResult
+  /** When set, derives a deterministic tag-shared worktree/branch (`tag-<slug>-<tagIdShort>`) and reuses it if present. */
+  sharedTag?: {
+    tagId: string
+    tagName?: string | null
+  }
   onPlanned?: (plan: CreateWorktreeResult) => void
 }
 
@@ -288,7 +287,7 @@ async function withRepoGitLock<T>(repoPath: string, fn: () => Promise<T>): Promi
  * stored centrally under `~/.calcode/worktrees/<project>/<branch>`.
  */
 export async function createGitWorktree(input: CreateWorktreeInput): Promise<CreateWorktreeResult> {
-  const { repoPath, taskTitle, baseBranch, previous } = input
+  const { repoPath, taskTitle, baseBranch, previous, sharedTag } = input
   if (!repoPath || !existsSync(repoPath)) {
     throw new Error(t('项目目录不存在，请核对项目路径'))
   }
@@ -306,13 +305,24 @@ export async function createGitWorktree(input: CreateWorktreeInput): Promise<Cre
     const legacy = previous?.branchName.startsWith('asg/')
     const defaultRoot = legacy ? join(homedir(), '.ai-session-gantt', 'worktrees') : DEFAULT_WORKTREES_ROOT
     const root = resolve(input.worktreesRoot ?? defaultRoot)
-    const projectSlug = sanitizeSlug(input.projectName || basename(repoPath), 'project', 40)
+    const effectiveProjectName = input.projectName || basename(repoPath)
+    const projectSlug = sanitizeSlug(effectiveProjectName, 'project', 40)
     const projectWorktreeDir = join(root, projectSlug)
     const taskSlug = sanitizeSlug(taskTitle, 'task', 28)
+    const sharedNames =
+      !previous && sharedTag?.tagId?.trim()
+        ? buildTagSharedWorktreeNames({
+            tagId: sharedTag.tagId,
+            tagName: sharedTag.tagName,
+            projectName: effectiveProjectName
+          })
+        : null
     const branchLeaf = previous
       ? basename(previous.worktreePath)
-      : `${taskSlug}-${formatCompactStamp(input.now ?? Date.now())}-${randomBytes(2).toString('hex')}`
-    const branchName = `${legacy ? 'asg' : 'calcode'}/${branchLeaf}`
+      : sharedNames
+        ? sharedNames.branchLeaf
+        : `${taskSlug}-${formatCompactStamp(input.now ?? Date.now())}-${randomBytes(2).toString('hex')}`
+    const branchName = sharedNames ? sharedNames.branchName : `${legacy ? 'asg' : 'calcode'}/${branchLeaf}`
     const worktreePath = join(projectWorktreeDir, branchLeaf)
     if (previous && (
       normalizePathForCompare(worktreePath) !== normalizePathForCompare(previous.worktreePath) ||
@@ -328,34 +338,68 @@ export async function createGitWorktree(input: CreateWorktreeInput): Promise<Cre
         throw new Error(t('Worktree 目录不能是符号链接'))
       }
     }
+    const isReusableTarget = Boolean(previous || sharedTag?.tagId?.trim())
     const existing = lstatSync(worktreePath, { throwIfNoEntry: false })
     if (existing) {
       if (
-        !previous || !existing.isDirectory() ||
+        !isReusableTarget || !existing.isDirectory() ||
         !lstatSync(join(worktreePath, '.git'), { throwIfNoEntry: false })?.isFile()
       ) {
         throw new Error(t('Worktree 路径已占用，请先检查已有工作目录'))
       }
-      await verifyWorktree(repoPath, previous)
-      return previous
+      const plan: CreateWorktreeResult = { worktreePath, branchName }
+      await verifyWorktree(repoPath, plan)
+      if (!previous) input.onPlanned?.(plan)
+      return plan
     }
 
     mkdirSync(projectWorktreeDir, { recursive: true })
-    if (previous) {
-      // A missing directory can still be registered, for example when an
-      // external volume is unavailable. Never force or prune a prior checkout.
+    if (isReusableTarget) {
+      // Check existing local branch & registered worktrees without ever force-pruning.
       const [refs, trees] = await Promise.all([
         runGit(repoPath, ['branch', '--list', branchName]),
         runGit(repoPath, ['worktree', 'list', '--porcelain', '-z'])
       ])
-      const path = normalizePathForCompare(join(safeRealpath(projectWorktreeDir), branchLeaf))
-      const registeredHere = trees.stdout.split('\0').some(
-        (entry) =>
-          entry.startsWith('worktree ') &&
-          normalizePathForCompare(safeRealpath(entry.slice('worktree '.length))) === path
-      )
-      if (!refs.ok || refs.stdout.trim() || !trees.ok || registeredHere) {
+      if (!refs.ok || !trees.ok) {
         throw new Error(t('原 Worktree 的分支或路径仍在使用，请先检查 Git 工作树'))
+      }
+      const targetRealPath = normalizePathForCompare(join(safeRealpath(projectWorktreeDir), branchLeaf))
+      const records = trees.stdout.split('\0\0')
+      const registeredAtPath = records.some((record) => {
+        const wtField = record.split('\0').find((entry) => entry.startsWith('worktree '))
+        return Boolean(
+          wtField &&
+            normalizePathForCompare(safeRealpath(wtField.slice('worktree '.length))) === targetRealPath
+        )
+      })
+      const branchRef = `refs/heads/${branchName}`
+      const branchRegisteredElsewhere = records.some((record) =>
+        record.split('\0').includes(`branch ${branchRef}`)
+      )
+      const branchExistsLocally = Boolean(refs.stdout.trim())
+
+      if (!sharedTag?.tagId?.trim()) {
+        // Isolated previous checkout: never remount or create over existing branch/registration.
+        if (branchExistsLocally || registeredAtPath) {
+          throw new Error(t('原 Worktree 的分支或路径仍在使用，请先检查 Git 工作树'))
+        }
+      } else {
+        if (registeredAtPath || branchRegisteredElsewhere) {
+          throw new Error(t('标签共用 Worktree 的分支或路径已在其他位置使用，请先检查 Git 工作树'))
+        }
+        if (branchExistsLocally) {
+          // Directory was removed previously while branch commits remain: remount the branch cleanly.
+          input.onPlanned?.({ worktreePath, branchName })
+          const mountRes = await runGit(
+            repoPath,
+            ['worktree', 'add', '--', worktreePath, branchName],
+            30_000
+          )
+          if (!mountRes.ok) {
+            throw new Error(t('创建 Git Worktree 失败，请核对源分支、目录和仓库权限'))
+          }
+          return { worktreePath, branchName }
+        }
       }
     }
     input.onPlanned?.({ worktreePath, branchName })

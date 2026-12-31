@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   CircleAlert,
   CircleCheck,
   CircleMinus,
@@ -18,6 +19,7 @@ import {
   type TaskPriority,
   type TaskSourceKind
 } from '../../../shared/types'
+import type { UnifiedTaskStatus, UnifiedTaskStatusKind } from '../utils/calendar-task-status'
 import { PRIORITY_META, STATUS_META, TASK_SOURCE_META } from '../utils/ui-tokens'
 
 export interface TaskSourceBadgeProps {
@@ -145,7 +147,7 @@ export function TaskMetaBadges({
   )
 }
 
-const STATUS_ICONS: Record<SessionStatus | 'unavailable' | 'ready_review', LucideIcon> = {
+const STATUS_ICONS: Record<UnifiedTaskStatusKind, LucideIcon> = {
   answering: LoaderCircle,
   questioning: CircleQuestionMark,
   answered: Clock3,
@@ -154,7 +156,15 @@ const STATUS_ICONS: Record<SessionStatus | 'unavailable' | 'ready_review', Lucid
   cancelled: CircleMinus,
   error: CircleAlert,
   unlinked: Unlink2,
-  unavailable: FileX
+  unavailable: FileX,
+  stopping: LoaderCircle,
+  pending_start: Clock3,
+  queued: Clock3,
+  preparing: LoaderCircle,
+  launching: LoaderCircle,
+  interrupted: AlertTriangle,
+  missed: AlertTriangle,
+  launch_failed: CircleAlert
 }
 
 const READY_REVIEW_STYLE = {
@@ -164,59 +174,156 @@ const READY_REVIEW_STYLE = {
   dashed: false
 }
 
+const SPINNING_STATUS_KINDS = new Set<UnifiedTaskStatusKind>([
+  'answering',
+  'preparing',
+  'launching',
+  'stopping'
+])
+
+function resolveBadgeStyle(kind: UnifiedTaskStatusKind) {
+  switch (kind) {
+    case 'ready_review':
+      return READY_REVIEW_STYLE
+    case 'answering':
+    case 'preparing':
+    case 'launching':
+      return STATUS_META.answering
+    case 'questioning':
+    case 'interrupted':
+    case 'missed':
+      return STATUS_META.questioning
+    case 'answered':
+    case 'pending_start':
+    case 'queued':
+    case 'stopping':
+      return STATUS_META.answered
+    case 'completed':
+      return STATUS_META.completed
+    case 'cancelled':
+      return STATUS_META.cancelled
+    case 'error':
+    case 'launch_failed':
+      return STATUS_META.error
+    case 'unavailable':
+      return { ...STATUS_META.unlinked, dashed: false }
+    case 'unlinked':
+    default:
+      return STATUS_META.unlinked
+  }
+}
+
 export interface TaskStatusBadgeProps {
-  status: SessionStatus
+  status?: SessionStatus
   /** True when a previously bound session is no longer readable on disk. */
   unavailable?: boolean
   /** True when the row has an active triage item awaiting human review. */
   readyReview?: boolean
+  /** Canonical status from `resolveUnifiedTaskStatus`; drives kind, label, icon, and tooltip directly. */
+  unified?: UnifiedTaskStatus
+  /** Primitive alternative to `unified` for memoized calendar cards. */
+  kind?: UnifiedTaskStatusKind
+  /** Optional explicit label text (defaults to unified.label or derived status label). */
+  labelOverride?: string
+  /** Optional explicit tooltip text (defaults to unified.title or derived status title). */
+  titleOverride?: string
+  /** High-contrast translucent white badge when rendered inside a selected dark card. */
+  inverted?: boolean
+  /** Hide label text on very narrow calendar event cards while keeping the icon visible. */
+  hideLabelOnNarrow?: boolean
+  /** Adds `data-calendar-status-pill` for Calendar layout assertions. */
+  calendarPillAttr?: boolean
   size?: 'xs' | 'sm'
   className?: string
 }
 
 export function TaskStatusBadge({
-  status,
+  status = 'unlinked',
   unavailable = false,
   readyReview = false,
+  unified,
+  kind,
+  labelOverride,
+  titleOverride,
+  inverted = false,
+  hideLabelOnNarrow = false,
+  calendarPillAttr = false,
   size = 'xs',
   className = ''
 }: TaskStatusBadgeProps) {
-  const displayStatus = unavailable ? 'unavailable' : readyReview ? 'ready_review' : status
-  const Icon = STATUS_ICONS[displayStatus]
-  const showError = displayStatus === 'error'
-  const isReadyReview = displayStatus === 'ready_review'
-  const statusMeta = STATUS_META[unavailable ? 'unlinked' : status]
-  const meta = isReadyReview ? READY_REVIEW_STYLE : statusMeta
-  const label = unavailable ? t(UNAVAILABLE_SESSION_LABEL) : isReadyReview ? t('待验收') : statusMeta.label
-  const description = unavailable
-    ? t('已绑定的会话暂时无法读取，可重新绑定或刷新')
-    : isReadyReview
-      ? STATUS_META.answered.description
-      : statusMeta.description
-  const sizeClass = size === 'sm' ? 'gap-1 px-1.5 text-[11.5px]' : 'gap-0.5 px-1 text-[10.5px]'
+  const displayKind: UnifiedTaskStatusKind = kind ?? (
+    unified
+      ? unified.kind
+      : unavailable
+        ? 'unavailable'
+        : readyReview
+          ? 'ready_review'
+          : status
+  )
+  const Icon = STATUS_ICONS[displayKind]
+  const showError = displayKind === 'error' || displayKind === 'launch_failed'
+  const meta = resolveBadgeStyle(displayKind)
+  const label =
+    labelOverride ??
+    (unified
+      ? unified.label
+      : unavailable
+        ? t(UNAVAILABLE_SESSION_LABEL)
+        : displayKind === 'ready_review'
+          ? t('待验收')
+          : STATUS_META[status].label)
+  const title =
+    titleOverride ??
+    (unified
+      ? unified.title
+      : t(
+          '状态：{0} · {1}',
+          label,
+          unavailable
+            ? t('已绑定的会话暂时无法读取，可重新绑定或刷新')
+            : displayKind === 'ready_review'
+              ? STATUS_META.answered.description
+              : STATUS_META[status].description
+        ))
+  const sizeClass =
+    size === 'sm'
+      ? 'gap-1 px-1.5 text-[11.5px] h-[17px] leading-[14px]'
+      : 'gap-0.5 px-1 text-[10px] h-[16px] leading-none'
+  const isSpinning = SPINNING_STATUS_KINDS.has(displayKind)
 
   return (
     <span
-      data-task-status={displayStatus}
+      data-task-status={displayKind}
       data-status-style={showError ? 'alert' : 'badge'}
-      title={t('状态：{0} · {1}', label, description)}
-      style={{
-        backgroundColor: showError ? meta.text : meta.bg,
-        borderColor: showError ? meta.text : meta.border,
-        color: showError ? '#fff' : meta.text
-      }}
-      className={`shrink-0 inline-flex items-center h-[17px] rounded border leading-[14px] whitespace-nowrap ${sizeClass} ${
+      {...(calendarPillAttr ? { 'data-calendar-status-pill': displayKind } : {})}
+      title={title}
+      style={
+        inverted
+          ? {
+              backgroundColor: 'rgba(255, 255, 255, 0.2)',
+              borderColor: 'rgba(255, 255, 255, 0.28)',
+              color: '#fff'
+            }
+          : {
+              backgroundColor: showError ? meta.text : meta.bg,
+              borderColor: showError ? meta.text : meta.border,
+              color: showError ? '#fff' : meta.text
+            }
+      }
+      className={`shrink-0 inline-flex items-center rounded border whitespace-nowrap ${sizeClass} ${
         showError ? 'font-semibold' : 'font-medium'
-      } ${
-        !unavailable && meta.dashed ? 'border-dashed' : ''
+      } ${!inverted && meta.dashed ? 'border-dashed' : ''} ${
+        hideLabelOnNarrow ? '@max-[120px]/event:px-0.5' : ''
       } ${className}`}
     >
       <Icon
         aria-hidden="true"
-        className={`size-3 ${displayStatus === 'answering' ? 'motion-safe:animate-spin' : ''}`}
+        className={`${size === 'sm' ? 'size-3' : 'size-2.5'} shrink-0 ${
+          isSpinning ? 'motion-safe:animate-spin' : ''
+        }`}
         strokeWidth={2.25}
       />
-      <span>{label}</span>
+      <span className={hideLabelOnNarrow ? '@max-[130px]/event:hidden' : undefined}>{label}</span>
     </span>
   )
 }

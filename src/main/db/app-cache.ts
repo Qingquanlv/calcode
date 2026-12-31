@@ -22,6 +22,10 @@ import type {
   LocalCalendarCache,
   MemoryEntryMeta,
   ProjectRecord,
+  QueryPrerequisiteCandidatesInput,
+  QueryPrerequisiteCandidatesResult,
+  QueryTagsInput,
+  QueryTagsResult,
   RemoteWorkerInput,
   RemoteWorkerRecord,
   RepositoryProvider,
@@ -378,6 +382,17 @@ export class AppCacheDb {
   listTags(): TagRecord[] {
     return this.projectTagRepo.listTags()
   }
+  queryTags(input?: QueryTagsInput): QueryTagsResult {
+    return this.projectTagRepo.queryTags(input)
+  }
+  queryPrerequisiteCandidates(
+    input: QueryPrerequisiteCandidatesInput
+  ): QueryPrerequisiteCandidatesResult {
+    return this.calendarCacheRepo.queryPrerequisiteCandidates(
+      input,
+      this.listCompletedManualEventIds()
+    )
+  }
   getTag(id: string): TagRecord | null {
     return this.projectTagRepo.getTag(id)
   }
@@ -462,6 +477,29 @@ export class AppCacheDb {
   }
   getCalendarAutomation(eventId: string): CalendarEventAutomation | null {
     return this.calendarCacheRepo.getCalendarAutomation(eventId)
+  }
+  findExistingTagSharedWorktree(input: {
+    tagId: string
+    projectPath: string
+    workerId?: string | null
+    excludeEventId?: string
+  }): { worktreePath: string; branchName: string } | null {
+    return this.calendarCacheRepo.findExistingTagSharedWorktree(input)
+  }
+  countActiveSharedWorktreePeers(
+    target: Pick<
+      CalendarEventAutomation,
+      'eventId' | 'worktreePath' | 'worktreeMode' | 'tagId' | 'projectId' | 'projectPath' | 'workerId'
+    >
+  ): number {
+    return this.calendarCacheRepo.countActiveSharedWorktreePeers(target)
+  }
+  markSharedWorktreeCleaned(
+    worktreePath: string,
+    workerId: string | null | undefined,
+    cleanedAt: number
+  ): void {
+    this.calendarCacheRepo.markSharedWorktreeCleaned(worktreePath, workerId, cleanedAt)
   }
   upsertCalendarAutomation(
     eventId: string,

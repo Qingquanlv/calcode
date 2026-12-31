@@ -26,8 +26,6 @@ import {
 } from '../src/renderer/src/utils/task-card-lifecycle'
 import {
   calendarTaskStatusLabel,
-  countCalendarEventsByStatus,
-  filterCalendarEventsByStatus,
   resolveCalendarTaskStatus
 } from '../src/renderer/src/utils/calendar-task-status'
 import { useAutomationStore } from '../src/renderer/src/stores/automation-store'
@@ -373,37 +371,27 @@ describe('task card lifecycle rules & reconciliation', () => {
     const liveMap = resolveLiveRowStatusByEventId(rows)
 
     const runStatus = resolveCalendarTaskStatus('ev-live-run', undefined, undefined, liveMap.get('ev-live-run'))
-    const reviewStatus = resolveCalendarTaskStatus('ev-live-review', undefined, undefined, liveMap.get('ev-live-review'))
+    const answeredStatus = resolveCalendarTaskStatus('ev-live-review', undefined, undefined, liveMap.get('ev-live-review'))
+    const reviewStatus = resolveCalendarTaskStatus('ev-live-review', undefined, undefined, liveMap.get('ev-live-review'), undefined, 'ready_review')
     const questionStatus = resolveCalendarTaskStatus('ev-live-question', undefined, undefined, liveMap.get('ev-live-question'))
     const errStatus = resolveCalendarTaskStatus('ev-live-err', undefined, undefined, liveMap.get('ev-live-err'))
     const doneStatus = resolveCalendarTaskStatus('ev-live-done', undefined, undefined, liveMap.get('ev-live-done'))
     const cancelStatus = resolveCalendarTaskStatus('ev-live-cancel', undefined, undefined, liveMap.get('ev-live-cancel'))
 
-    expect(runStatus).toEqual({ bucket: 'in_progress', detail: 'running' })
-    expect(calendarTaskStatusLabel(runStatus, undefined, liveMap.get('ev-live-run'))).toBe('执行中')
-    expect(reviewStatus).toEqual({ bucket: 'in_progress', detail: 'needs_attention' })
-    expect(calendarTaskStatusLabel(reviewStatus, undefined, liveMap.get('ev-live-review'))).toBe('待验收')
-    expect(questionStatus).toEqual({ bucket: 'in_progress', detail: 'needs_attention' })
-    expect(calendarTaskStatusLabel(questionStatus, undefined, liveMap.get('ev-live-question'))).toBe('反问中')
-    expect(errStatus).toEqual({ bucket: 'in_progress', detail: 'failed' })
-    expect(calendarTaskStatusLabel(errStatus, undefined, liveMap.get('ev-live-err'))).toBe('报错')
-    expect(doneStatus).toEqual({ bucket: 'completed', detail: 'completed' })
-    expect(calendarTaskStatusLabel(doneStatus, undefined, liveMap.get('ev-live-done'))).toBe('已完成')
-    expect(cancelStatus).toEqual({ bucket: 'completed', detail: 'closed_cancelled' })
-    expect(calendarTaskStatusLabel(cancelStatus, undefined, liveMap.get('ev-live-cancel'))).toBe('已取消')
-
-    const events = [
-      makeEvent('ev-live-run', 'Running'),
-      makeEvent('ev-live-done', 'Done')
-    ]
-    expect(countCalendarEventsByStatus(events, {}, undefined, liveMap)).toEqual({
-      not_started: 0,
-      in_progress: 1,
-      completed: 1
-    })
-    expect(
-      filterCalendarEventsByStatus(events, {}, undefined, new Set(['completed']), liveMap).map((e) => e.eventId)
-    ).toEqual(['ev-live-done'])
+    expect(runStatus.kind).toBe('answering')
+    expect(calendarTaskStatusLabel(runStatus)).toBe('回答中')
+    expect(answeredStatus.kind).toBe('answered')
+    expect(calendarTaskStatusLabel(answeredStatus)).toBe('已回答')
+    expect(reviewStatus.kind).toBe('ready_review')
+    expect(calendarTaskStatusLabel(reviewStatus)).toBe('待验收')
+    expect(questionStatus.kind).toBe('questioning')
+    expect(calendarTaskStatusLabel(questionStatus)).toBe('反问中')
+    expect(errStatus.kind).toBe('error')
+    expect(calendarTaskStatusLabel(errStatus)).toBe('已报错')
+    expect(doneStatus.kind).toBe('completed')
+    expect(calendarTaskStatusLabel(doneStatus)).toBe('已完成')
+    expect(cancelStatus.kind).toBe('cancelled')
+    expect(calendarTaskStatusLabel(cancelStatus)).toBe('已取消')
   })
 })
 
@@ -808,7 +796,7 @@ describe('interactive task card -> Calendar & Gantt sync and right-panel integri
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20))
     })
-    expect(host.querySelector('[data-calendar-event="ev-alpha"]')?.getAttribute('data-task-status')).toBe('completed')
+    expect(host.querySelector('[data-calendar-event="ev-alpha"]')?.getAttribute('data-task-status')).toBe('cancelled')
     expect(host.querySelector('[data-calendar-event="ev-beta"]')?.getAttribute('data-task-status')).toBe('completed')
   }, 15_000)
 

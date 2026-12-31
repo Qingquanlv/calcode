@@ -59,6 +59,8 @@ export const IPC_REQUESTS = {
   getDashboardSnapshot: 'dashboard:get',
   setSubtaskCompletion: 'subtask:set-completion',
   listTags: 'tags:list',
+  queryTags: 'tags:query',
+  queryPrerequisiteCandidates: 'calendar:query-prerequisites',
   upsertTag: 'tags:upsert',
   deleteTag: 'tags:delete',
   getWorkbench: 'workbench:getWorkbench',

@@ -194,6 +194,49 @@ export type SubtaskRunState =
 
 export type SubtaskPrState = 'open' | 'merged' | 'closed'
 export type SubtaskPrCiStatus = 'pending' | 'passing' | 'failing'
+export type WorktreeMode = 'isolated' | 'tag_shared'
+
+export interface QueryTagsInput {
+  query?: string
+  projectId?: string | null
+  limit?: number
+  offset?: number
+}
+
+export interface QueryTagsResult {
+  items: TagRecord[]
+  total: number
+  hasMore: boolean
+  nextOffset: number
+  exactMatch: TagRecord | null
+}
+
+export interface PrerequisiteCandidateItem {
+  eventId: string
+  title: string
+  startAt: number
+  tagId: string | null
+  projectId: string | null
+  projectName: string | null
+  completed: boolean
+}
+
+export interface QueryPrerequisiteCandidatesInput {
+  currentEventId?: string | null
+  selectedDepIds?: readonly string[]
+  selectedTagId?: string | null
+  selectedProjectId?: string | null
+  query?: string
+  limit?: number
+  offset?: number
+}
+
+export interface QueryPrerequisiteCandidatesResult {
+  items: PrerequisiteCandidateItem[]
+  total: number
+  hasMore: boolean
+  nextOffset: number
+}
 
 export interface CalendarEventAutomation {
   eventId: string
@@ -214,6 +257,7 @@ export interface CalendarEventAutomation {
   allowEarlyStart?: boolean
   dependsOnEventIds?: string[]
   createWorktree: boolean
+  worktreeMode?: WorktreeMode
   baseBranch: string | null
   worktreePath?: string | null
   worktreeBranch?: string | null
@@ -271,6 +315,7 @@ export interface CalendarEventAutomationInput {
   allowEarlyStart?: boolean
   dependsOnEventIds?: string[]
   createWorktree: boolean
+  worktreeMode?: WorktreeMode
   baseBranch?: string | null
   launchMode?: CalendarLaunchMode
   bindingId?: string | null
@@ -324,6 +369,7 @@ export interface CreateScheduledTaskInput {
   autoCreateSession?: boolean
   allowEarlyStart?: boolean
   createWorktree?: boolean
+  worktreeMode?: WorktreeMode
   baseBranch?: string | null
   launchMode?: CalendarLaunchMode
   durationMin?: number

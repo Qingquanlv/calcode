@@ -78,6 +78,10 @@ import type {
   ScheduleExistingTaskResult,
   RescheduleCalendarEventInput,
   RescheduleCalendarEventResult,
+  QueryPrerequisiteCandidatesInput,
+  QueryPrerequisiteCandidatesResult,
+  QueryTagsInput,
+  QueryTagsResult,
   RestoreCalendarAutomationResult,
   SaveProjectWorkflowInput,
   ExecutionSkillSummary,
@@ -333,6 +337,10 @@ export interface ElectronAPI {
   getDashboardSnapshot(input: DashboardQueryInput): Promise<DashboardSnapshot>
   setSubtaskCompletion(input: SetSubtaskCompletionInput): Promise<SetSubtaskCompletionResult>
   listTags(): Promise<TagRecord[]>
+  queryTags(input?: QueryTagsInput): Promise<QueryTagsResult>
+  queryPrerequisiteCandidates(
+    input: QueryPrerequisiteCandidatesInput
+  ): Promise<QueryPrerequisiteCandidatesResult>
   upsertTag(input: UpsertTagInput): Promise<TagRecord>
   deleteTag(input: DeleteTagInput): Promise<DeleteTagResult>
   getWorkbench(): Promise<import('./workbench').WorkSnapshot>

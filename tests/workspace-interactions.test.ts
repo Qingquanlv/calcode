@@ -513,14 +513,21 @@ it('reuses unchanged timed cards during search, refreshes status and keeps edito
     })
     expect(document.activeElement).toBe(title())
     expect(title()?.value).toBe('Task 0')
-    const picker = document.querySelector<HTMLSelectElement>('select[aria-label="添加前置依赖"]')!
-    expect(picker.querySelectorAll('option')).toHaveLength(1)
-    act(() => picker.focus())
-    expect(picker.querySelectorAll('option')).toHaveLength(events.length)
-    expect(picker.querySelector('option[value="plan-0"]')).toBeNull()
+    const picker = document.querySelector<HTMLButtonElement>('[data-prerequisite-combobox-trigger]')!
+    expect(document.querySelector('[data-prerequisite-combobox-menu]')).toBeNull()
+    act(() => picker.click())
+    expect(document.querySelectorAll('[data-prerequisite-option]')).toHaveLength(20)
+    expect(document.querySelector('[data-prerequisite-option="plan-0"]')).toBeNull()
+    const prereqSearch = document.querySelector<HTMLInputElement>('[data-prerequisite-search]')!
     act(() => {
-      picker.value = 'plan-1'
-      picker.dispatchEvent(new window.Event('change', { bubbles: true }))
+      Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(
+        prereqSearch,
+        'Task 1'
+      )
+      prereqSearch.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
+    act(() => {
+      document.querySelector<HTMLButtonElement>('[data-prerequisite-option="plan-1"]')!.click()
     })
     expect(document.querySelector('[data-prerequisite-chip="plan-1"]')).toBeTruthy()
     act(() => document.querySelector<HTMLButtonElement>('[aria-label="关闭日程弹框"]')!.click())

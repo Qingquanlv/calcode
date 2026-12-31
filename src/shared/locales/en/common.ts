@@ -347,6 +347,7 @@ export default {
   '此会话正在处理中，请勿重复操作': 'An operation on this session is already in progress.',
   '已重新打开任务': 'Task reopened',
   '已标记完成': 'Marked as complete',
+  '部分会话已标记完成，仍有运行中或未完成会话': 'Some sessions were marked complete; other sessions are still running or unfinished.',
   '会话仍在运行，请等待回答结束后再操作': 'This session is running. Wait for the reply to finish.',
   '正在更新会话完成状态，请稍后再绑定': 'Completion status is changing. Try linking again shortly.',
   '正在更新会话完成状态，请稍后再换绑': 'Completion status is changing. Try replacing the link again shortly.',

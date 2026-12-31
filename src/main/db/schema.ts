@@ -193,6 +193,7 @@ export function initSchema(
         agent_effort TEXT,
         auto_create_session INTEGER NOT NULL DEFAULT 0,
         create_worktree INTEGER NOT NULL DEFAULT 0,
+        worktree_mode TEXT NOT NULL DEFAULT 'isolated',
         base_branch TEXT,
         worktree_path TEXT,
         worktree_branch TEXT,
@@ -556,6 +557,7 @@ export function initSchema(
     `)
   }
   addAutoCol('depends_on_event_ids_json', `TEXT NOT NULL DEFAULT '[]'`)
+  addAutoCol('worktree_mode', `TEXT NOT NULL DEFAULT 'isolated'`)
 
   // One-time migration from legacy work_tasks -> flat calendar_event_automation + lightweight tags
   const hasLegacyWorkTasks = Boolean(

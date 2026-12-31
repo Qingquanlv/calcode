@@ -70,6 +70,8 @@ const api: Required<ElectronAPI> = {
   getDashboardSnapshot: request('getDashboardSnapshot'),
   setSubtaskCompletion: request('setSubtaskCompletion'),
   listTags: request('listTags'),
+  queryTags: request('queryTags'),
+  queryPrerequisiteCandidates: request('queryPrerequisiteCandidates'),
   upsertTag: request('upsertTag'),
   deleteTag: request('deleteTag'),
   getWorkbench: request('getWorkbench'),

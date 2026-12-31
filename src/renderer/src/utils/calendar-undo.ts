@@ -50,6 +50,7 @@ export function automationToSnapshot(
     allowEarlyStart: Boolean(auto.allowEarlyStart),
     dependsOnEventIds: [...(auto.dependsOnEventIds ?? [])],
     createWorktree: Boolean(auto.createWorktree),
+    worktreeMode: auto.worktreeMode ?? 'isolated',
     baseBranch: auto.baseBranch ?? null,
     launchMode: auto.launchMode ?? 'scheduled',
     bindingId: auto.bindingId ?? null,
@@ -99,6 +100,7 @@ export function automationInputToSnapshot(
         ? [...input.dependsOnEventIds]
         : [...(existing?.dependsOnEventIds ?? [])],
     createWorktree: Boolean(input.createWorktree),
+    worktreeMode: input.worktreeMode ?? existing?.worktreeMode ?? 'isolated',
     baseBranch: input.baseBranch ?? null,
     launchMode: input.launchMode ?? existing?.launchMode ?? 'scheduled',
     bindingId:
@@ -149,6 +151,7 @@ export function areAutomationSnapshotsEqual(
     Boolean(a.allowEarlyStart) === Boolean(b.allowEarlyStart) &&
     depsEqual &&
     Boolean(a.createWorktree) === Boolean(b.createWorktree) &&
+    (a.worktreeMode ?? 'isolated') === (b.worktreeMode ?? 'isolated') &&
     (a.baseBranch ?? null) === (b.baseBranch ?? null) &&
     (a.launchMode ?? 'scheduled') === (b.launchMode ?? 'scheduled') &&
     (a.bindingId ?? null) === (b.bindingId ?? null) &&

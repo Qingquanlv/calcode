@@ -40,15 +40,18 @@ import type {
   DeleteCalendarEventInput,
   DeleteTagResult,
   GitBranchListResult,
+  PrerequisiteCandidateItem,
   ProjectDeliveryMode,
   ProjectRecord,
   RemoteDirectoryListResult,
   RemoteWorkerSummary,
   TagRecord,
   TaskPriority,
-  UpdateCalendarEventInput
+  UpdateCalendarEventInput,
+  WorktreeMode
 } from '../../../shared/types'
 import {
+  buildTagSharedWorktreeNames,
   calendarAutomationForSave,
   hasLaunchedAgent,
   writableCalendarTargets
@@ -163,6 +166,7 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
 }
 
 const NO_DEPENDENCIES: string[] = []
+const PICKER_PAGE_SIZE = 20
 
 export function CalendarEventModal({
   isOpen,
@@ -225,11 +229,35 @@ export function CalendarEventModal({
   const [fallbackTagName, setFallbackTagName] = useState<string | null>(null)
   const [tagMenuOpen, setTagMenuOpen] = useState(false)
   const [tagSearch, setTagSearch] = useState('')
+  const [localTagVisibleCount, setLocalTagVisibleCount] = useState(PICKER_PAGE_SIZE)
+  const [tagRefreshNonce, setTagRefreshNonce] = useState(0)
+  const [loadedTagsById, setLoadedTagsById] = useState<Map<string, TagRecord>>(() => new Map())
+  const [remoteTagState, setRemoteTagState] = useState<{
+    items: TagRecord[]
+    total: number
+    hasMore: boolean
+    nextOffset: number
+    exactMatch: TagRecord | null
+    loading: boolean
+    loadingMore: boolean
+  }>({
+    items: [],
+    total: 0,
+    hasMore: false,
+    nextOffset: 0,
+    exactMatch: null,
+    loading: false,
+    loadingMore: false
+  })
+  const tagQuerySeqRef = useRef(0)
   const [tagDialogOpen, setTagDialogOpen] = useState(false)
   const [tagDialogPrefill, setTagDialogPrefill] = useState('')
   const [deleteTargetTagId, setDeleteTargetTagId] = useState<string | null>(null)
   const tagDialogBusyRef = useRef(false)
   const deleteDialogBusyRef = useRef(false)
+  const [selectedDepDetails, setSelectedDepDetails] = useState<
+    Map<string, { title: string; completed: boolean }>
+  >(() => new Map())
 
   const [title, setTitle] = useState(savedEvent?.title ?? '')
   const [priority, setPriority] = useState<TaskPriority>(savedPriority)
@@ -248,6 +276,9 @@ export function CalendarEventModal({
     savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES
   )
   const [createWorktree, setCreateWorktree] = useState(Boolean(savedAutomation?.createWorktree))
+  const [worktreeMode, setWorktreeMode] = useState<WorktreeMode>(
+    savedAutomation?.worktreeMode === 'tag_shared' ? 'tag_shared' : 'isolated'
+  )
   const [preRunPromptSnapshot, setPreRunPromptSnapshot] = useState<string>(
     savedAutomation?.preRunPrompt ?? ''
   )
@@ -311,14 +342,27 @@ export function CalendarEventModal({
     })
   }, [agentLaunchOptions, selectedWorker])
 
+  const useRemoteTagQuery =
+    typeof window !== 'undefined' && typeof window.api?.queryTags === 'function'
+  const useRemotePrereqQuery =
+    typeof window !== 'undefined' && typeof window.api?.queryPrerequisiteCandidates === 'function'
+
   const selectedTag = useMemo(
-    () => (isOpen && selectedTagId ? tags.find((tag) => tag.id === selectedTagId) ?? null : null),
-    [isOpen, tags, selectedTagId]
+    () =>
+      isOpen && selectedTagId
+        ? loadedTagsById.get(selectedTagId) ?? tags.find((tag) => tag.id === selectedTagId) ?? null
+        : null,
+    [isOpen, loadedTagsById, tags, selectedTagId]
   )
 
   const deleteTargetTag = useMemo(
-    () => (isOpen && deleteTargetTagId ? tags.find((tag) => tag.id === deleteTargetTagId) ?? null : null),
-    [isOpen, tags, deleteTargetTagId]
+    () =>
+      isOpen && deleteTargetTagId
+        ? loadedTagsById.get(deleteTargetTagId) ??
+          tags.find((tag) => tag.id === deleteTargetTagId) ??
+          null
+        : null,
+    [isOpen, loadedTagsById, tags, deleteTargetTagId]
   )
 
   const projectNamesById = useMemo(
@@ -326,13 +370,70 @@ export function CalendarEventModal({
     [isOpen, projects]
   )
 
-  const tagGroups = useMemo(
+  const localTagGroups = useMemo(
     () =>
-      isOpen && tagMenuOpen
+      isOpen && tagMenuOpen && !useRemoteTagQuery
         ? filterTagOptions(tags, tagSearch, selectedProjectId, projectNamesById)
         : { currentProject: [], other: [], exactMatch: null, canCreateNew: false, trimmedQuery: '' },
-    [isOpen, tagMenuOpen, tags, tagSearch, selectedProjectId, projectNamesById]
+    [isOpen, tagMenuOpen, useRemoteTagQuery, tags, tagSearch, selectedProjectId, projectNamesById]
   )
+
+  const tagGroups = useMemo(() => {
+    if (!isOpen || !tagMenuOpen) {
+      return {
+        currentProject: [] as TagRecord[],
+        other: [] as TagRecord[],
+        exactMatch: null as TagRecord | null,
+        canCreateNew: false,
+        trimmedQuery: '',
+        total: 0,
+        loadedCount: 0,
+        hasMore: false
+      }
+    }
+    if (!useRemoteTagQuery) {
+      const combined = [...localTagGroups.currentProject, ...localTagGroups.other]
+      const visible = combined.slice(0, localTagVisibleCount)
+      const currentProject = visible.filter((tag) => selectedProjectId && tag.projectId === selectedProjectId)
+      const other = visible.filter((tag) => !(selectedProjectId && tag.projectId === selectedProjectId))
+      return {
+        currentProject,
+        other,
+        exactMatch: localTagGroups.exactMatch,
+        canCreateNew: localTagGroups.canCreateNew,
+        trimmedQuery: localTagGroups.trimmedQuery,
+        total: combined.length,
+        loadedCount: visible.length,
+        hasMore: visible.length < combined.length
+      }
+    }
+    const trimmedQuery = tagSearch.trim()
+    const currentProject: TagRecord[] = []
+    const other: TagRecord[] = []
+    for (const tag of remoteTagState.items) {
+      if (selectedProjectId && tag.projectId === selectedProjectId) currentProject.push(tag)
+      else other.push(tag)
+    }
+    return {
+      currentProject,
+      other,
+      exactMatch: remoteTagState.exactMatch,
+      canCreateNew: Boolean(trimmedQuery) && !remoteTagState.exactMatch && !remoteTagState.loading,
+      trimmedQuery,
+      total: remoteTagState.total,
+      loadedCount: remoteTagState.items.length,
+      hasMore: remoteTagState.hasMore
+    }
+  }, [
+    isOpen,
+    tagMenuOpen,
+    useRemoteTagQuery,
+    localTagGroups,
+    localTagVisibleCount,
+    selectedProjectId,
+    tagSearch,
+    remoteTagState
+  ])
 
   const eventsById = useMemo(
     () => (isOpen && dependsOnEventIds.length > 0 ? new Map(allEvents.map((ev) => [ev.eventId, ev])) : new Map<string, CalendarEventItem>()),
@@ -345,7 +446,7 @@ export function CalendarEventModal({
 
   const prerequisiteCandidates = useMemo(
     () =>
-      isOpen
+      isOpen && !useRemotePrereqQuery
         ? filterPrerequisiteCandidates({
             currentEventId: initialEvent?.eventId ?? null,
             selectedDepIds: dependsOnEventIds,
@@ -358,6 +459,7 @@ export function CalendarEventModal({
         : [],
     [
       isOpen,
+      useRemotePrereqQuery,
       initialEvent?.eventId,
       dependsOnEventIds,
       selectedTagId,
@@ -427,6 +529,8 @@ export function CalendarEventModal({
     setProjectMenuOpen(false)
     setTagMenuOpen(false)
     setTagSearch('')
+    setLocalTagVisibleCount(PICKER_PAGE_SIZE)
+    setSelectedDepDetails(new Map())
     setTagDialogOpen(false)
     setTagDialogPrefill('')
     setDeleteTargetTagId(null)
@@ -449,6 +553,7 @@ export function CalendarEventModal({
     setAllowEarlyStart(Boolean(savedAutomation?.allowEarlyStart))
     setDependsOnEventIds(savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES)
     setCreateWorktree(Boolean(savedAutomation?.createWorktree))
+    setWorktreeMode(savedAutomation?.worktreeMode === 'tag_shared' ? 'tag_shared' : 'isolated')
     const initialProj = savedProjectId ? projects.find((p) => p.id === savedProjectId) ?? null : null
     const hasSavedSnapshot = Boolean(savedAutomation?.deliveryMode)
     setPreRunPromptSnapshot(
@@ -566,6 +671,105 @@ export function CalendarEventModal({
     return () => document.removeEventListener('mousedown', handleOutside)
   }, [tagMenuOpen])
 
+  // Paginated backend tag search (max 20 per page) when the tag dropdown is open
+  useEffect(() => {
+    if (!isOpen || !tagMenuOpen) return
+    if (!useRemoteTagQuery) {
+      setLocalTagVisibleCount(PICKER_PAGE_SIZE)
+      return
+    }
+    const seq = ++tagQuerySeqRef.current
+    const query = tagSearch.trim()
+    const timer = setTimeout(() => {
+      setRemoteTagState((prev) => ({ ...prev, loading: true, loadingMore: false }))
+      void window.api
+        .queryTags({
+          query,
+          projectId: selectedProjectId,
+          limit: PICKER_PAGE_SIZE,
+          offset: 0
+        })
+        .then((res) => {
+          if (seq !== tagQuerySeqRef.current) return
+          setRemoteTagState({
+            items: res.items,
+            total: res.total,
+            hasMore: res.hasMore,
+            nextOffset: res.nextOffset,
+            exactMatch: res.exactMatch,
+            loading: false,
+            loadingMore: false
+          })
+          if (res.items.length > 0) {
+            setLoadedTagsById((prev) => {
+              const next = new Map(prev)
+              for (const item of res.items) next.set(item.id, item)
+              return next
+            })
+          }
+        })
+        .catch(() => {
+          if (seq !== tagQuerySeqRef.current) return
+          setRemoteTagState((prev) => ({ ...prev, loading: false, loadingMore: false }))
+        })
+    }, query ? 120 : 0)
+    return () => {
+      clearTimeout(timer)
+      tagQuerySeqRef.current++
+    }
+  }, [isOpen, tagMenuOpen, useRemoteTagQuery, tagSearch, selectedProjectId, tagRefreshNonce])
+
+  const loadMoreTags = useCallback(async () => {
+    if (!useRemoteTagQuery) {
+      setLocalTagVisibleCount((prev) => prev + PICKER_PAGE_SIZE)
+      return
+    }
+    if (!remoteTagState.hasMore || remoteTagState.loading || remoteTagState.loadingMore) return
+    const seq = tagQuerySeqRef.current
+    setRemoteTagState((prev) => ({ ...prev, loadingMore: true }))
+    try {
+      const res = await window.api.queryTags({
+        query: tagSearch.trim(),
+        projectId: selectedProjectId,
+        limit: PICKER_PAGE_SIZE,
+        offset: remoteTagState.nextOffset
+      })
+      if (seq !== tagQuerySeqRef.current) return
+      setRemoteTagState((prev) => {
+        const seen = new Set(prev.items.map((item) => item.id))
+        const appended = res.items.filter((item) => !seen.has(item.id))
+        return {
+          items: [...prev.items, ...appended],
+          total: res.total,
+          hasMore: res.hasMore,
+          nextOffset: res.nextOffset,
+          exactMatch: prev.exactMatch ?? res.exactMatch,
+          loading: false,
+          loadingMore: false
+        }
+      })
+      if (res.items.length > 0) {
+        setLoadedTagsById((prev) => {
+          const next = new Map(prev)
+          for (const item of res.items) next.set(item.id, item)
+          return next
+        })
+      }
+    } catch {
+      if (seq === tagQuerySeqRef.current) {
+        setRemoteTagState((prev) => ({ ...prev, loadingMore: false }))
+      }
+    }
+  }, [
+    useRemoteTagQuery,
+    remoteTagState.hasMore,
+    remoteTagState.loading,
+    remoteTagState.loadingMore,
+    remoteTagState.nextOffset,
+    tagSearch,
+    selectedProjectId
+  ])
+
   if (!isOpen) return null
 
   const isRecurring = mode === 'edit' && Boolean(initialEvent?.isRecurring)
@@ -586,6 +790,32 @@ export function CalendarEventModal({
     : projectDefaultExecutionSkill
   const worktreeLockedByDelivery = canUseWorktree && deliveryModeRequiresWorktree(effectiveDeliveryMode)
   const effectiveCreateWorktree = canUseWorktree && (worktreeLockedByDelivery || createWorktree)
+  const effectiveWorktreeMode: WorktreeMode =
+    effectiveCreateWorktree && worktreeMode === 'tag_shared' && Boolean(selectedTagId)
+      ? 'tag_shared'
+      : 'isolated'
+  const tagSharedWorktreePreview = (() => {
+    if (effectiveWorktreeMode !== 'tag_shared' || !selectedTagId) return null
+    const existingPeer = Object.values(automationsByEventId).find(
+      (auto) =>
+        auto.tagId === selectedTagId &&
+        auto.worktreeMode === 'tag_shared' &&
+        Boolean(auto.worktreeBranch) &&
+        auto.worktreeCleanedAt == null &&
+        (auto.workerId ?? null) === selectedWorkerId &&
+        ((selectedProjectId && auto.projectId === selectedProjectId) ||
+          (selectedProject?.rootPath && auto.projectPath === selectedProject.rootPath))
+    )
+    if (existingPeer?.worktreeBranch) {
+      return { branchName: existingPeer.worktreeBranch, existing: true }
+    }
+    const planned = buildTagSharedWorktreeNames({
+      tagId: selectedTagId,
+      tagName: selectedTag?.name ?? fallbackTagName ?? null,
+      projectName: effectiveProjectName || selectedProject?.name || null
+    })
+    return { branchName: planned.branchName, existing: false }
+  })()
 
   const handleEditorKey = (e: React.KeyboardEvent<HTMLFormElement>) => {
     if (e.defaultPrevented || e.nativeEvent.isComposing || e.currentTarget.closest('[inert]')) return
@@ -694,12 +924,24 @@ export function CalendarEventModal({
   const handleTagCreated = (saved: TagRecord) => {
     setSelectedTagId(saved.id)
     setFallbackTagName(saved.name)
+    setLoadedTagsById((prev) => {
+      const next = new Map(prev)
+      next.set(saved.id, saved)
+      return next
+    })
+    setTagRefreshNonce((n) => n + 1)
   }
 
   const handleTagUpdated = (saved: TagRecord) => {
     if (selectedTagId === saved.id) {
       setFallbackTagName(saved.name)
     }
+    setLoadedTagsById((prev) => {
+      const next = new Map(prev)
+      next.set(saved.id, saved)
+      return next
+    })
+    setTagRefreshNonce((n) => n + 1)
   }
 
   const handleTagDeleted = (targetId: string, res: DeleteTagResult) => {
@@ -707,6 +949,13 @@ export function CalendarEventModal({
       setSelectedTagId(null)
       setFallbackTagName(null)
     }
+    setLoadedTagsById((prev) => {
+      if (!prev.has(targetId)) return prev
+      const next = new Map(prev)
+      next.delete(targetId)
+      return next
+    })
+    setTagRefreshNonce((n) => n + 1)
     setDeleteTargetTagId(null)
     if (savedEvent && res.deletedEventIds.includes(savedEvent.eventId)) {
       onClose()
@@ -768,6 +1017,7 @@ export function CalendarEventModal({
       allowEarlyStart: canAutoCreate && autoCreateSession ? allowEarlyStart : false,
       dependsOnEventIds,
       createWorktree: effectiveCreateWorktree,
+      worktreeMode: effectiveWorktreeMode,
       baseBranch: effectiveCreateWorktree ? baseBranch.trim() || null : null,
       bindingId: savedAutomation?.bindingId ?? null,
       preRunPrompt: effectivePreRunPrompt.trim() || null,
@@ -889,6 +1139,8 @@ export function CalendarEventModal({
     (canAutoCreate && autoCreateSession ? allowEarlyStart : false) !== Boolean(savedAutomation?.allowEarlyStart) ||
     !sameStringArray(dependsOnEventIds, savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES) ||
     effectiveCreateWorktree !== Boolean(savedAutomation?.createWorktree) ||
+    (effectiveCreateWorktree &&
+      effectiveWorktreeMode !== (savedAutomation?.worktreeMode ?? 'isolated')) ||
     (effectiveCreateWorktree && baseBranch.trim() !== (savedAutomation?.baseBranch ?? '').trim())
   const canStartManually = savedAutomation?.agentTool &&
     !['created', 'running', 'preparing'].includes(savedAutomation.status)
@@ -993,26 +1245,32 @@ export function CalendarEventModal({
                   </span>
                 )}
               </div>
-              <select
-                id="calendar-task-worker-host"
-                data-task-worker-select=""
-                disabled={agentPickerDisabled}
-                value={selectedWorkerId ?? ''}
-                onChange={(e) => handleSelectWorkerHost(e.target.value || null)}
-                className="w-full h-[36px] px-2.5 rounded-lg border border-[#DEE0E3] bg-white text-xs text-[#1F2329] outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7] disabled:cursor-not-allowed cursor-pointer"
-              >
-                <option value="">{t('本机（主控）')}</option>
-                {selectedWorkerId && !remoteWorkers.some((w) => w.id === selectedWorkerId) && (
-                  <option value={selectedWorkerId}>
-                    {savedAutomation?.workerName || selectedWorkerId}
-                  </option>
-                )}
-                {remoteWorkers.map((worker) => (
-                  <option key={worker.id} value={worker.id}>
-                    {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
-                  </option>
-                ))}
-              </select>
+              <div className="relative">
+                <select
+                  id="calendar-task-worker-host"
+                  data-task-worker-select=""
+                  disabled={agentPickerDisabled}
+                  value={selectedWorkerId ?? ''}
+                  onChange={(e) => handleSelectWorkerHost(e.target.value || null)}
+                  className="w-full h-[36px] appearance-none pl-3 pr-9 rounded-lg border border-[#DEE0E3] bg-white hover:border-[#C2C6CE] text-xs text-[#1F2329] outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7] disabled:text-[#646A73] disabled:hover:border-[#DEE0E3] disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <option value="">{t('本机（主控）')}</option>
+                  {selectedWorkerId && !remoteWorkers.some((w) => w.id === selectedWorkerId) && (
+                    <option value={selectedWorkerId}>
+                      {savedAutomation?.workerName || selectedWorkerId}
+                    </option>
+                  )}
+                  {remoteWorkers.map((worker) => (
+                    <option key={worker.id} value={worker.id}>
+                      {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-[#8F959E] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                />
+              </div>
               {selectedWorker && selectedWorker.runtime.status !== 'connected' && (
                 <p className="text-[10.5px] text-[#B45309]">
                   {t('该工作机当前未连接，任务触发时将尝试自动重连。')}
@@ -1502,7 +1760,15 @@ export function CalendarEventModal({
                     )}
                   </div>
 
-                  <div className="max-h-[208px] overflow-y-auto space-y-0.5">
+                  <div
+                    className="max-h-[208px] overflow-y-auto space-y-0.5"
+                    onScroll={(e) => {
+                      const el = e.currentTarget
+                      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 28) {
+                        void loadMoreTags()
+                      }
+                    }}
+                  >
                     {!tagGroups.trimmedQuery && (
                       <button
                         type="button"
@@ -1593,13 +1859,36 @@ export function CalendarEventModal({
                       </div>
                     )}
 
-                    {tagGroups.currentProject.length === 0 &&
+                    {useRemoteTagQuery && remoteTagState.loading && tagGroups.loadedCount === 0 && (
+                      <div className="px-2.5 py-3 text-center text-[11px] text-[#8F959E]">
+                        {t('加载中…')}
+                      </div>
+                    )}
+
+                    {!(useRemoteTagQuery && remoteTagState.loading) &&
+                      tagGroups.currentProject.length === 0 &&
                       tagGroups.other.length === 0 &&
                       !tagGroups.canCreateNew && (
                         <div className="px-2.5 py-3 text-center text-[11px] text-[#8F959E]">
                           {t('暂无匹配标签')}
                         </div>
                       )}
+
+                    {tagGroups.hasMore && (
+                      <div className="pt-1 text-center">
+                        <button
+                          type="button"
+                          data-tag-load-more=""
+                          disabled={useRemoteTagQuery && remoteTagState.loadingMore}
+                          onClick={() => void loadMoreTags()}
+                          className="w-full px-2.5 py-1.5 rounded-lg text-[11px] text-[#245BDB] hover:bg-[#EEF3FF] font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          {useRemoteTagQuery && remoteTagState.loadingMore
+                            ? t('加载中…')
+                            : t('加载更多（还有 {0} 条）', Math.max(0, tagGroups.total - tagGroups.loadedCount))}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {onCreateTag && (
@@ -1889,17 +2178,20 @@ export function CalendarEventModal({
                   <div className="flex flex-wrap gap-1.5">
                     {dependsOnEventIds.map((depId) => {
                       const depEv = eventsById.get(depId)
+                      const cachedDep = selectedDepDetails.get(depId)
                       const depAuto = automationsByEventId[depId]
                       const isCompleted =
-                        depAuto?.runState === 'completed' || completedManualSet.has(depId)
-                      const isMissing = !depEv && !isCompleted
+                        depAuto?.runState === 'completed' ||
+                        completedManualSet.has(depId) ||
+                        Boolean(cachedDep?.completed)
+                      const isMissing = !depEv && !cachedDep && !isCompleted
                       const isCancelledOrFailed =
                         depAuto?.runState === 'cancelled' ||
                         depAuto?.runState === 'dropped' ||
                         depAuto?.runState === 'failed' ||
                         depAuto?.status === 'failed' ||
                         depAuto?.status === 'interrupted'
-                      const label = depEv?.title || depId
+                      const label = depEv?.title || cachedDep?.title || depId
                       return (
                         <span
                           key={depId}
@@ -1934,10 +2226,24 @@ export function CalendarEventModal({
                   </div>
                 )}
 
-                {!isReadOnly && prerequisiteCandidates.length > 0 && (
+                {!isReadOnly && (useRemotePrereqQuery || prerequisiteCandidates.length > 0) && (
                   <PrerequisitePicker
-                    candidates={prerequisiteCandidates}
-                    onChange={setDependsOnEventIds}
+                    currentEventId={initialEvent?.eventId ?? null}
+                    selectedDepIds={dependsOnEventIds}
+                    selectedTagId={selectedTagId}
+                    selectedProjectId={selectedProjectId}
+                    localCandidates={prerequisiteCandidates}
+                    useRemoteQuery={useRemotePrereqQuery}
+                    onSelect={(cand) => {
+                      setSelectedDepDetails((prev) => {
+                        const next = new Map(prev)
+                        next.set(cand.eventId, { title: cand.title, completed: cand.completed })
+                        return next
+                      })
+                      setDependsOnEventIds((prev) =>
+                        prev.includes(cand.eventId) ? prev : [...prev, cand.eventId]
+                      )
+                    }}
                     locale={getLocale()}
                   />
                 )}
@@ -1978,27 +2284,109 @@ export function CalendarEventModal({
                 </span>
               </label>
 
-              {/* Base Branch Dropdown (Screenshot 5) */}
+              {/* Worktree Mode + Base Branch */}
               {effectiveCreateWorktree && (
-                <div className="pl-5 pt-1 space-y-1">
-                  <label className="text-[11px] font-medium text-[#646A73] inline-flex items-center gap-1">
-                    <GitBranch className="w-3 h-3 text-[#8F959E]" />
-                    <span>{t('源分支')}</span>
-                  </label>
-                  <select
-                    disabled={isReadOnly || gitBranchesState.loading}
-                    value={baseBranch}
-                    onChange={(e) => setBaseBranch(e.target.value)}
-                    className="w-full h-[34px] px-3 bg-white border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] disabled:bg-[#F5F6F7]"
-                  >
-                    {gitBranchesState.loading ? (
-                      <option value="">{t('正在加载分支...')}</option>
-                    ) : (gitBranchesState.result?.branches.length ?? 0) === 0 ? (
-                      <option value="">{t('未检测到可用分支')}</option>
-                    ) : (
-                      branchOptionNodes
+                <div className="pl-5 pt-1 space-y-2">
+                  <div className="space-y-1">
+                    <div
+                      role="group"
+                      aria-label={t('使用标签内共用 Worktree')}
+                      className="inline-flex w-full rounded-lg bg-[#F2F3F5] p-0.5 border border-[#E5E6EB]"
+                    >
+                      <button
+                        type="button"
+                        data-worktree-mode="isolated"
+                        aria-pressed={effectiveWorktreeMode === 'isolated'}
+                        disabled={agentPickerDisabled}
+                        onClick={() => setWorktreeMode('isolated')}
+                        className={`flex-1 h-[28px] px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                          effectiveWorktreeMode === 'isolated'
+                            ? 'bg-white text-[#1F2329] shadow-2xs'
+                            : 'text-[#646A73] hover:text-[#1F2329]'
+                        }`}
+                      >
+                        {t('独立 Worktree')}
+                      </button>
+                      <button
+                        type="button"
+                        data-worktree-mode="tag_shared"
+                        aria-pressed={effectiveWorktreeMode === 'tag_shared'}
+                        disabled={agentPickerDisabled || !selectedTagId}
+                        title={
+                          !selectedTagId
+                            ? t('请先在上方选择标签，才可使用标签内共用 Worktree')
+                            : undefined
+                        }
+                        onClick={() => setWorktreeMode('tag_shared')}
+                        className={`flex-1 h-[28px] px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          effectiveWorktreeMode === 'tag_shared'
+                            ? 'bg-white text-[#245BDB] shadow-2xs'
+                            : 'text-[#646A73] hover:text-[#1F2329]'
+                        }`}
+                      >
+                        {t('使用标签内共用 Worktree')}
+                      </button>
+                    </div>
+                    {!selectedTagId && (
+                      <p className="text-[10.5px] text-[#8F959E]">
+                        {t('请先在上方选择标签，才可使用标签内共用 Worktree')}
+                      </p>
                     )}
-                  </select>
+                    {tagSharedWorktreePreview && (
+                      <div
+                        data-tag-shared-worktree-preview=""
+                        className="rounded-lg border border-[#D8E1F0] bg-[#F7FAFF] px-2.5 py-2 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono font-medium text-[#1F2329] truncate">
+                            <GitBranch className="w-3 h-3 text-[#245BDB] shrink-0" />
+                            <span className="truncate">{tagSharedWorktreePreview.branchName}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                              tagSharedWorktreePreview.existing
+                                ? 'bg-[#ECFDF3] text-[#15803D]'
+                                : 'bg-[#EEF3FF] text-[#245BDB]'
+                            }`}
+                          >
+                            {tagSharedWorktreePreview.existing
+                              ? t('已存在，将复用')
+                              : t('启动时自动创建')}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-[#646A73] leading-relaxed">
+                          {t('同标签下使用相同规则定位 Worktree 与分支；未创建时从下方源分支自动创建，已存在则直接复用。')}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-[#646A73] inline-flex items-center gap-1">
+                      <GitBranch className="w-3 h-3 text-[#8F959E]" />
+                      <span>{t('源分支')}</span>
+                    </label>
+                    <div className="relative">
+                      <select
+                        disabled={isReadOnly || gitBranchesState.loading}
+                        value={baseBranch}
+                        onChange={(e) => setBaseBranch(e.target.value)}
+                        className="w-full h-[34px] appearance-none pl-3 pr-9 bg-white hover:border-[#C2C6CE] border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7] disabled:cursor-not-allowed cursor-pointer transition-colors"
+                      >
+                        {gitBranchesState.loading ? (
+                          <option value="">{t('正在加载分支...')}</option>
+                        ) : (gitBranchesState.result?.branches.length ?? 0) === 0 ? (
+                          <option value="">{t('未检测到可用分支')}</option>
+                        ) : (
+                          branchOptionNodes
+                        )}
+                      </select>
+                      <ChevronDown
+                        aria-hidden="true"
+                        className="w-3.5 h-3.5 text-[#8F959E] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                      />
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -2096,22 +2484,28 @@ export function CalendarEventModal({
           {isMacPlatform() && (
             <div className="space-y-1">
               <label className="block font-medium text-[#646A73]">{t('所属 macOS 日历')}</label>
-              <select
-                disabled={isReadOnly}
-                value={calendarName}
-                onChange={(e) => setCalendarName(e.target.value)}
-                className="w-full h-[34px] px-2.5 bg-white border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] disabled:bg-[#F5F6F7]"
-              >
-                {(mode === 'create' || initialEvent?.eventId.startsWith('local-') || !calendarName) && (
-                  <option value="">{t('跟随 macOS 系统默认日历')}</option>
-                )}
-                {calendarName && !writableCalendars.some(cal => cal.name === calendarName) && (
-                  <option disabled value={calendarName}>
-                    {calendars.length && !isReadOnly ? t('{0}（请核对目标日历）', calendarName) : calendarName}
-                  </option>
-                )}
-                {calendarOptionNodes}
-              </select>
+              <div className="relative">
+                <select
+                  disabled={isReadOnly}
+                  value={calendarName}
+                  onChange={(e) => setCalendarName(e.target.value)}
+                  className="w-full h-[34px] appearance-none pl-3 pr-9 bg-white hover:border-[#C2C6CE] border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7] disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  {(mode === 'create' || initialEvent?.eventId.startsWith('local-') || !calendarName) && (
+                    <option value="">{t('跟随 macOS 系统默认日历')}</option>
+                  )}
+                  {calendarName && !writableCalendars.some(cal => cal.name === calendarName) && (
+                    <option disabled value={calendarName}>
+                      {calendars.length && !isReadOnly ? t('{0}（请核对目标日历）', calendarName) : calendarName}
+                    </option>
+                  )}
+                  {calendarOptionNodes}
+                </select>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-[#8F959E] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                />
+              </div>
             </div>
           )}
 
@@ -2202,35 +2596,321 @@ export function CalendarEventModal({
 }
 
 
-// Keep the native select and its keyboard behavior. Large option trees are only
-// needed when the picker itself receives focus or a pointer press.
+// Searchable, paginated (20 items per page) prerequisite combobox backed by
+// main-process `queryPrerequisiteCandidates` (with client-side fallback for pure SSR tests).
 const PrerequisitePicker = memo(function PrerequisitePicker({
-  candidates, onChange
+  currentEventId,
+  selectedDepIds,
+  selectedTagId,
+  selectedProjectId,
+  localCandidates,
+  useRemoteQuery,
+  onSelect
 }: {
-  candidates: PrerequisiteCandidate[]
-  onChange: React.Dispatch<React.SetStateAction<string[]>>
+  currentEventId: string | null
+  selectedDepIds: readonly string[]
+  selectedTagId: string | null
+  selectedProjectId: string | null
+  localCandidates: PrerequisiteCandidate[]
+  useRemoteQuery: boolean
+  onSelect: (candidate: { eventId: string; title: string; completed: boolean }) => void
   locale: string
 }) {
-  const [expanded, setExpanded] = useState(false)
-  const prepare = () => setExpanded(true)
+  const [open, setOpen] = useState(false)
+  const [search, setSearch] = useState('')
+  const [localVisibleCount, setLocalVisibleCount] = useState(PICKER_PAGE_SIZE)
+  const [remoteState, setRemoteState] = useState<{
+    items: PrerequisiteCandidateItem[]
+    total: number
+    hasMore: boolean
+    nextOffset: number
+    loading: boolean
+    loadingMore: boolean
+  }>({
+    items: [],
+    total: 0,
+    hasMore: false,
+    nextOffset: 0,
+    loading: false,
+    loadingMore: false
+  })
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const querySeqRef = useRef(0)
+  const selectedDepKey = selectedDepIds.join(',')
+
+  useEffect(() => {
+    if (!open) return
+    const handleOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutside)
+    return () => document.removeEventListener('mousedown', handleOutside)
+  }, [open])
+
+  useEffect(() => {
+    if (!open) return
+    if (!useRemoteQuery) {
+      setLocalVisibleCount(PICKER_PAGE_SIZE)
+      return
+    }
+    const seq = ++querySeqRef.current
+    const query = search.trim()
+    const timer = setTimeout(() => {
+      setRemoteState((prev) => ({ ...prev, loading: true, loadingMore: false }))
+      void window.api
+        .queryPrerequisiteCandidates({
+          currentEventId,
+          selectedDepIds,
+          selectedTagId,
+          selectedProjectId,
+          query,
+          limit: PICKER_PAGE_SIZE,
+          offset: 0
+        })
+        .then((res) => {
+          if (seq !== querySeqRef.current) return
+          setRemoteState({
+            items: res.items,
+            total: res.total,
+            hasMore: res.hasMore,
+            nextOffset: res.nextOffset,
+            loading: false,
+            loadingMore: false
+          })
+        })
+        .catch(() => {
+          if (seq !== querySeqRef.current) return
+          setRemoteState((prev) => ({ ...prev, loading: false, loadingMore: false }))
+        })
+    }, query ? 120 : 0)
+    return () => {
+      clearTimeout(timer)
+      querySeqRef.current++
+    }
+  }, [
+    open,
+    useRemoteQuery,
+    currentEventId,
+    selectedDepKey,
+    selectedTagId,
+    selectedProjectId,
+    search
+  ])
+
+  const loadMore = useCallback(async () => {
+    if (!useRemoteQuery) {
+      setLocalVisibleCount((prev) => prev + PICKER_PAGE_SIZE)
+      return
+    }
+    if (!remoteState.hasMore || remoteState.loading || remoteState.loadingMore) return
+    const seq = querySeqRef.current
+    setRemoteState((prev) => ({ ...prev, loadingMore: true }))
+    try {
+      const res = await window.api.queryPrerequisiteCandidates({
+        currentEventId,
+        selectedDepIds,
+        selectedTagId,
+        selectedProjectId,
+        query: search.trim(),
+        limit: PICKER_PAGE_SIZE,
+        offset: remoteState.nextOffset
+      })
+      if (seq !== querySeqRef.current) return
+      setRemoteState((prev) => {
+        const seen = new Set(prev.items.map((item) => item.eventId))
+        const appended = res.items.filter((item) => !seen.has(item.eventId))
+        return {
+          items: [...prev.items, ...appended],
+          total: res.total,
+          hasMore: res.hasMore,
+          nextOffset: res.nextOffset,
+          loading: false,
+          loadingMore: false
+        }
+      })
+    } catch {
+      if (seq === querySeqRef.current) {
+        setRemoteState((prev) => ({ ...prev, loadingMore: false }))
+      }
+    }
+  }, [
+    useRemoteQuery,
+    remoteState.hasMore,
+    remoteState.loading,
+    remoteState.loadingMore,
+    remoteState.nextOffset,
+    currentEventId,
+    selectedDepIds,
+    selectedTagId,
+    selectedProjectId,
+    search
+  ])
+
+  const filteredLocal = useMemo(() => {
+    if (useRemoteQuery || !open) return []
+    const needle = search.trim().toLowerCase()
+    if (!needle) return localCandidates
+    return localCandidates.filter((cand) => cand.title.toLowerCase().includes(needle))
+  }, [useRemoteQuery, open, localCandidates, search])
+
+  const visibleItems: Array<{
+    eventId: string
+    title: string
+    projectName?: string | null
+    completed: boolean
+  }> = useRemoteQuery ? remoteState.items : filteredLocal.slice(0, localVisibleCount)
+  const totalCount = useRemoteQuery ? remoteState.total : filteredLocal.length
+  const hasMore = useRemoteQuery ? remoteState.hasMore : localVisibleCount < filteredLocal.length
+
   return (
-    <select
-      aria-label={t('添加前置依赖')}
-      value=""
-      onPointerDown={prepare}
-      onFocus={prepare}
-      onChange={(e) => {
-        const nextId = e.target.value
-        if (nextId) onChange(prev => prev.includes(nextId) ? prev : [...prev, nextId])
-      }}
-      className="w-full h-[30px] px-2 bg-white border border-[#DEE0E3] rounded-lg text-[11.5px] text-[#1F2329] outline-none focus:border-[#3370FF]"
-    >
-      <option value="">{t('+ 添加前置任务...')}</option>
-      {(expanded || candidates.length <= 100) && candidates.map(cand => (
-        <option key={cand.eventId} value={cand.eventId}>
-          {cand.completed ? `✓ ${cand.title}` : cand.title}
-        </option>
-      ))}
-    </select>
+    <div className="relative" ref={containerRef}>
+      <button
+        type="button"
+        data-prerequisite-combobox-trigger=""
+        aria-label={t('添加前置依赖')}
+        aria-expanded={open}
+        aria-haspopup="listbox"
+        onClick={() => {
+          setOpen((prev) => {
+            const next = !prev
+            if (next && typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(() => searchInputRef.current?.focus())
+            }
+            return next
+          })
+        }}
+        className={`w-full h-[30px] pl-2.5 pr-8 rounded-lg border text-[11.5px] flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+          open
+            ? 'border-[#3370FF] ring-2 ring-[#3370FF]/15 bg-white text-[#1F2329]'
+            : 'border-[#DEE0E3] bg-white hover:border-[#C2C6CE] text-[#646A73]'
+        }`}
+      >
+        <span className="truncate">{t('+ 添加前置任务...')}</span>
+        <ChevronDown
+          aria-hidden="true"
+          className={`w-3.5 h-3.5 text-[#8F959E] pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 transition-transform ${
+            open ? 'rotate-180' : ''
+          }`}
+        />
+      </button>
+
+      {open && (
+        <div
+          data-prerequisite-combobox-menu=""
+          role="listbox"
+          aria-label={t('前置任务列表')}
+          className="absolute left-0 right-0 top-[34px] z-30 bg-white border border-[#DEE0E3] rounded-xl shadow-xl p-1.5 space-y-1"
+        >
+          <div className="relative">
+            <Search className="size-3.5 text-[#8F959E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              ref={searchInputRef}
+              type="text"
+              data-prerequisite-search=""
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return
+                if (e.key === 'Escape') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  setOpen(false)
+                }
+              }}
+              aria-label={t('搜索前置任务')}
+              placeholder={t('搜索前置任务…')}
+              className="w-full h-[30px] pl-8 pr-6 text-xs bg-[#F5F6F7] focus:bg-white border border-transparent focus:border-[#3370FF] rounded-lg outline-none"
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label={t('清空搜索')}
+                onClick={() => {
+                  setSearch('')
+                  searchInputRef.current?.focus()
+                }}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 size-4 rounded inline-flex items-center justify-center text-[#8F959E] hover:text-[#1F2329] cursor-pointer"
+              >
+                <X className="size-3" />
+              </button>
+            )}
+          </div>
+
+          <div
+            className="max-h-[208px] overflow-y-auto space-y-0.5"
+            onScroll={(e) => {
+              const el = e.currentTarget
+              if (el.scrollTop + el.clientHeight >= el.scrollHeight - 28) {
+                void loadMore()
+              }
+            }}
+          >
+            {useRemoteQuery && remoteState.loading && visibleItems.length === 0 ? (
+              <div className="px-2.5 py-3 text-center text-[11px] text-[#8F959E]">
+                {t('加载中…')}
+              </div>
+            ) : visibleItems.length === 0 ? (
+              <div className="px-2.5 py-3 text-center text-[11px] text-[#8F959E]">
+                {t('暂无匹配的前置任务')}
+              </div>
+            ) : (
+              visibleItems.map((cand) => (
+                <button
+                  key={cand.eventId}
+                  type="button"
+                  role="option"
+                  data-prerequisite-option={cand.eventId}
+                  aria-selected={false}
+                  onClick={() => {
+                    onSelect(cand)
+                    if (useRemoteQuery) {
+                      setRemoteState((prev) => ({
+                        ...prev,
+                        items: prev.items.filter((item) => item.eventId !== cand.eventId),
+                        total: Math.max(0, prev.total - 1)
+                      }))
+                    }
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-lg flex items-center gap-1.5 text-left text-xs text-[#1F2329] hover:bg-[#F5F6F7] cursor-pointer"
+                >
+                  {cand.completed ? (
+                    <Check className="size-3.5 text-[#15803D] shrink-0" />
+                  ) : (
+                    <span className="size-1.5 mx-1 rounded-full bg-[#94A3B8] shrink-0" />
+                  )}
+                  {cand.projectName && (
+                    <span className="text-[10.5px] text-[#646A73] shrink-0">
+                      [{cand.projectName}]
+                    </span>
+                  )}
+                  <span className="truncate" title={cand.title}>
+                    {cand.title}
+                  </span>
+                </button>
+              ))
+            )}
+
+            {hasMore && (
+              <div className="pt-1 text-center">
+                <button
+                  type="button"
+                  data-prerequisite-load-more=""
+                  disabled={useRemoteQuery && remoteState.loadingMore}
+                  onClick={() => void loadMore()}
+                  className="w-full px-2.5 py-1.5 rounded-lg text-[11px] text-[#245BDB] hover:bg-[#EEF3FF] font-medium cursor-pointer disabled:opacity-50"
+                >
+                  {useRemoteQuery && remoteState.loadingMore
+                    ? t('加载中…')
+                    : t('加载更多（还有 {0} 条）', Math.max(0, totalCount - visibleItems.length))}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   )
 })

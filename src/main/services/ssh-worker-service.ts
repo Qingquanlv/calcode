@@ -1476,7 +1476,8 @@ export class SshWorkerManager {
         taskTitle: input.taskTitle,
         baseBranch: input.baseBranch,
         now: input.now,
-        previous: input.previous
+        previous: input.previous,
+        sharedTag: input.sharedTag
       },
       45_000
     )

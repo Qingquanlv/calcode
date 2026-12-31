@@ -6,6 +6,8 @@ import {
   isProjectDeliveryMode,
   type ProjectDeliveryMode,
   type ProjectRecord,
+  type QueryTagsInput,
+  type QueryTagsResult,
   type TagRecord,
   type UpsertTagInput
 } from '../../shared/types'
@@ -284,6 +286,91 @@ export class ProjectTagRepository {
       .prepare('SELECT * FROM tags ORDER BY updated_at DESC, created_at DESC')
       .all() as unknown as TagRow[]
     return rows.map((r) => this.mapTagRow(r))
+  }
+
+  /**
+   * Paginated, searchable tag query backed directly by SQLite LIMIT/OFFSET.
+   * Caps every page to at most 20 items so the backend never dumps all tags at once.
+   */
+  queryTags(input?: QueryTagsInput): QueryTagsResult {
+    const limit = Math.max(1, Math.min(20, Math.floor(input?.limit ?? 20)))
+    const offset = Math.max(0, Math.floor(input?.offset ?? 0))
+    const projectId = input?.projectId?.trim() || null
+    const trimmedQuery = (input?.query ?? '').trim()
+    const escapedLike = trimmedQuery
+      ? `%${trimmedQuery.toLowerCase().replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`
+      : null
+
+    const whereClause = escapedLike
+      ? `WHERE (LOWER(t.name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(p.name, t.project_name, '')) LIKE ? ESCAPE '\\')`
+      : ''
+    const whereParams = escapedLike ? [escapedLike, escapedLike] : []
+
+    const countRow = this.db
+      .prepare(
+        `
+        SELECT COUNT(*) AS cnt
+        FROM tags t
+        LEFT JOIN projects p ON p.id = t.project_id
+        ${whereClause}
+        `
+      )
+      .get(...whereParams) as unknown as { cnt: number }
+    const total = Number(countRow?.cnt ?? 0)
+
+    const rows = this.db
+      .prepare(
+        `
+        SELECT t.*
+        FROM tags t
+        LEFT JOIN projects p ON p.id = t.project_id
+        ${whereClause}
+        ORDER BY
+          CASE WHEN ? IS NOT NULL AND t.project_id = ? THEN 0 ELSE 1 END ASC,
+          t.updated_at DESC,
+          t.created_at DESC,
+          t.rowid DESC
+        LIMIT ? OFFSET ?
+        `
+      )
+      .all(...whereParams, projectId, projectId, limit, offset) as unknown as TagRow[]
+
+    const items = rows.map((r) => this.mapTagRow(r))
+
+    let exactMatch: TagRecord | null = null
+    if (trimmedQuery) {
+      const normalized = trimmedQuery.replace(/\s+/g, ' ').toLowerCase()
+      const exactRows = this.db
+        .prepare(
+          `
+          SELECT * FROM tags
+          WHERE LOWER(TRIM(name)) LIKE ? ESCAPE '\\'
+          ORDER BY
+            CASE WHEN ? IS NOT NULL AND project_id = ? THEN 0 ELSE 1 END ASC,
+            updated_at DESC,
+            rowid DESC
+          LIMIT 20
+          `
+        )
+        .all(
+          `%${normalized.split(' ')[0].replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`,
+          projectId,
+          projectId
+        ) as unknown as TagRow[]
+      const found = exactRows.find(
+        (r) => r.name.trim().replace(/\s+/g, ' ').toLowerCase() === normalized
+      )
+      exactMatch = found ? this.mapTagRow(found) : null
+    }
+
+    const nextOffset = offset + items.length
+    return {
+      items,
+      total,
+      hasMore: nextOffset < total,
+      nextOffset,
+      exactMatch
+    }
   }
 
   getTag(id: string): TagRecord | null {

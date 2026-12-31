@@ -36,6 +36,8 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'getAgentLaunchOptions', scope: 'read' },
   { method: 'listCalendarAutomations', scope: 'read' },
   { method: 'listTags', scope: 'read' },
+  { method: 'queryTags', scope: 'read' },
+  { method: 'queryPrerequisiteCandidates', scope: 'read' },
   { method: 'listTagSharedFiles', scope: 'read' },
   { method: 'inspectSubtaskDelivery', scope: 'read' },
   { method: 'getOutboxReviewBody', scope: 'read' },

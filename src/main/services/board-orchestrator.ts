@@ -1191,6 +1191,32 @@ export class BoardOrchestrator {
     return this.latestActiveRows
   }
 
+  /** Keeps cached triage rows aligned when completion is toggled outside setGanttCompletion. */
+  syncTriageRowsForTaskCompletion(
+    taskKey: string,
+    completed: boolean,
+    targets?: readonly { tool: ToolType | null; sessionId: string | null }[]
+  ): void {
+    if (!completed) {
+      this.triageSeeded = false
+      this.triageCacheGen++
+      return
+    }
+    if (targets && targets.length > 0) {
+      for (const target of targets) {
+        if (target.tool && target.sessionId) {
+          this.triageRowCache.delete(`${taskKey}::${target.tool}::${target.sessionId}`)
+        }
+      }
+      return
+    }
+    for (const [rowId, row] of this.triageRowCache) {
+      if (row.taskKey === taskKey) {
+        this.triageRowCache.delete(rowId)
+      }
+    }
+  }
+
   /**
    * Returns recent board rows preserved across date/page switches so the global Triage
    * inbox never disappears when browsing another date on the Gantt board or Calendar.

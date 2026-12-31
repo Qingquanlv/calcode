@@ -126,6 +126,7 @@ export function rescheduleCalendarEventAtomic(
             agentEffort: auto?.agentEffort,
             autoCreateSession: auto?.autoCreateSession ?? false,
             createWorktree: auto?.createWorktree ?? false,
+            worktreeMode: auto?.worktreeMode ?? 'isolated',
             baseBranch: auto?.baseBranch,
             priority,
             description: nextNotes

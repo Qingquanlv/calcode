@@ -10,8 +10,6 @@ import {
   type RefObject
 } from 'react'
 import {
-  AlertTriangle,
-  Check,
   Repeat,
   Tag
 } from 'lucide-react'
@@ -23,10 +21,11 @@ import type {
   CalendarEventAutomation,
   CalendarEventItem,
   CreateCalendarEventInput,
+  GanttRow,
   SessionStatus,
+  TriageQueueItem,
   UpdateCalendarEventInput
 } from '../../../shared/types'
-import { calendarError } from '../utils/automation-events'
 import {
   CALENDAR_HOUR_HEIGHT,
   layoutDayTimedEvents,
@@ -48,11 +47,12 @@ import {
 } from '../utils/calendar-shortcuts'
 import {
   calendarTaskStatusLabel,
-  resolveCalendarTaskStatus
+  resolveCalendarTaskStatus,
+  type UnifiedTaskStatusKind
 } from '../utils/calendar-task-status'
 import { getProjectPillStyle } from '../utils/gantt-math'
 import type { CalendarContextMenuState } from './CalendarContextMenu'
-import { TaskMetaBadges } from './TaskMetaBadges'
+import { TaskMetaBadges, TaskStatusBadge } from './TaskMetaBadges'
 
 const MAX_RETAINED_TIMED_CARDS = 600
 const HOUR_HEIGHT = CALENDAR_HOUR_HEIGHT
@@ -94,6 +94,9 @@ export interface CalendarTimeGridProps {
   automationsMap: Record<string, CalendarEventAutomation>
   completedManualEventIds?: ReadonlySet<string>
   liveRowStatusByEventId?: ReadonlyMap<string, SessionStatus>
+  boardRowsByEventId?: ReadonlyMap<string, readonly GanttRow[]>
+  triageCategoryByEventId?: ReadonlyMap<string, TriageQueueItem['category']>
+  triageByRowId?: ReadonlyMap<string, Pick<TriageQueueItem, 'category'>>
   selectedEventIds: string[]
   selectedEventIdSet: ReadonlySet<string>
   attachedEventIds?: ReadonlySet<string>
@@ -159,6 +162,9 @@ export function CalendarTimeGrid({
   automationsMap,
   completedManualEventIds,
   liveRowStatusByEventId,
+  boardRowsByEventId,
+  triageCategoryByEventId,
+  triageByRowId,
   selectedEventIds,
   selectedEventIdSet,
   attachedEventIds,
@@ -747,6 +753,9 @@ export function CalendarTimeGrid({
                         auto={automationsMap[id]}
                         completedManualEventIds={completedManualEventIds}
                         liveRowStatus={liveRowStatusByEventId?.get(id) ?? null}
+                        matchedRows={boardRowsByEventId?.get(id)}
+                        triageCategory={triageCategoryByEventId?.get(id) ?? null}
+                        triageByRowId={triageByRowId}
                         isSelected={selectedEventIdSet.has(id)}
                         isAttached={Boolean(attachedEventIds?.has(id))}
                         isLinked={Boolean(linkedEventIds?.has(id))}
@@ -768,12 +777,14 @@ export function CalendarTimeGrid({
 }
 
 interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProps,
-  'completedManualEventIds' | 'eventHandlers'
+  'completedManualEventIds' | 'triageByRowId' | 'eventHandlers'
 > {
   hidden?: boolean
   locale: string
   auto?: CalendarEventAutomation
   liveRowStatus?: SessionStatus | null
+  matchedRows?: readonly GanttRow[]
+  triageCategory?: TriageQueueItem['category'] | null
   isSelected: boolean
   isAttached: boolean
   isLinked: boolean
@@ -788,7 +799,8 @@ interface TimedEventCardProps extends PositionedEvent, Pick<CalendarTimeGridProp
 
 const TimedEventCard = memo(function TimedEventCard({
   event, topPx, heightPx, leftPct, widthPct, indentLevel, zIndex, hidden, locale,
-  auto, completedManualEventIds, liveRowStatus, isSelected, isAttached, isLinked, isLocated, dragPreview,
+  auto, completedManualEventIds, liveRowStatus, matchedRows, triageCategory, triageByRowId,
+  isSelected, isAttached, isLinked, isLocated, dragPreview,
   dragHandler, eventHandlers
 }: TimedEventCardProps) {
   const isDraggingThis = dragPreview !== null
@@ -832,10 +844,14 @@ const TimedEventCard = memo(function TimedEventCard({
     event.eventId,
     auto,
     completedManualEventIds,
-    liveRowStatus
+    liveRowStatus,
+    matchedRows,
+    triageCategory,
+    triageByRowId
   )
-  const isCompleted = taskStatus.bucket === 'completed'
-  const isCancelled = taskStatus.detail === 'closed_cancelled'
+  const statusLabel = calendarTaskStatusLabel(taskStatus)
+  const isCompleted = taskStatus.isTerminal
+  const isCancelled = taskStatus.isCancelled
   const accentColor = pill
     ? pill.text
     : event.calendarColor || '#245BDB'
@@ -858,7 +874,7 @@ const TimedEventCard = memo(function TimedEventCard({
   return (
     <div
       aria-hidden={hidden}
-      data-task-status={hidden ? undefined : taskStatus.bucket}
+      data-task-status={hidden ? undefined : taskStatus.kind}
       data-task-linked={hidden || !isLinked ? undefined : 'true'}
       data-calendar-located={hidden || !isLocated ? undefined : 'true'}
       onMouseDownCapture={hidden ? e => e.stopPropagation() : undefined}
@@ -906,9 +922,10 @@ const TimedEventCard = memo(function TimedEventCard({
       }`}
     >
       <TimedCardContent
-        event={event} auto={auto} liveRowStatus={liveRowStatus} locale={locale} isSelected={isSelected}
+        event={event} auto={auto} locale={locale} isSelected={isSelected}
         isAttached={isAttached} accentColor={accentColor}
-        bucket={taskStatus.bucket} detail={taskStatus.detail}
+        statusKind={taskStatus.kind} statusLabel={statusLabel} statusTitle={taskStatus.title}
+        isCompleted={isCompleted}
         previewStartAt={previewStartAt} previewEndAt={previewEndAt} previewHeight={previewHeight}
         dragHandler={dragHandler}
       />
@@ -917,19 +934,20 @@ const TimedEventCard = memo(function TimedEventCard({
 })
 
 const TimedCardContent = memo(function TimedCardContent({
-  event, auto, liveRowStatus, isSelected, accentColor, bucket, detail,
+  event, auto, isSelected, accentColor, statusKind, statusLabel, statusTitle, isCompleted,
   previewStartAt, previewEndAt, previewHeight, dragHandler
 }: Pick<TimedEventCardProps,
-  'event' | 'auto' | 'liveRowStatus' | 'locale' | 'isSelected' | 'isAttached' | 'dragHandler'
-> & ReturnType<typeof resolveCalendarTaskStatus> & {
+  'event' | 'auto' | 'locale' | 'isSelected' | 'isAttached' | 'dragHandler'
+> & {
   accentColor: string
+  statusKind: UnifiedTaskStatusKind
+  statusLabel: string
+  statusTitle: string
+  isCompleted: boolean
   previewStartAt: number
   previewEndAt: number
   previewHeight: number
 }) {
-  const taskStatus = { bucket, detail }
-  const isCompleted = bucket === 'completed'
-  const isCancelled = detail === 'closed_cancelled'
   return (
     <>
       {/* Top Resize Handle (adjust start time) */}
@@ -984,61 +1002,15 @@ const TimedCardContent = memo(function TimedCardContent({
               : '@max-[120px]/event:group-hover:bg-white/95 @max-[120px]/event:group-focus-within:bg-white/95'
           }`}
         >
-          {(() => {
-            const statusLabel = calendarTaskStatusLabel(taskStatus, auto, liveRowStatus)
-            const pillClasses = isSelected
-              ? 'bg-white/20 text-white'
-              : taskStatus.bucket === 'completed'
-                ? isCancelled
-                  ? 'bg-white/80 text-[#646A73]'
-                  : 'bg-[#ECFDF3] text-[#15803D]'
-                : taskStatus.detail === 'failed'
-                  ? 'bg-[#FEF2F2] text-[#B42318]'
-                  : taskStatus.detail === 'needs_attention'
-                    ? 'bg-[#FFF7E6] text-[#B45309]'
-                    : taskStatus.bucket === 'in_progress'
-                      ? 'bg-[#EEF3FF] text-[#245BDB]'
-                      : 'bg-white/75 text-[#646A73]'
-            const dotClass = isSelected
-              ? 'bg-white'
-              : taskStatus.detail === 'failed'
-                ? 'bg-[#DC2626]'
-                : taskStatus.detail === 'needs_attention'
-                  ? 'bg-[#D97706]'
-                  : taskStatus.bucket === 'in_progress'
-                    ? 'bg-[#245BDB] animate-pulse'
-                    : taskStatus.detail === 'queued' || taskStatus.detail === 'missed'
-                      ? 'bg-[#D97706]'
-                      : 'bg-[#8F959E]'
-            const statusTitle =
-              auto?.status === 'interrupted'
-                ? t('中断待核查 · {0}', calendarError(auto) || t('上次可能已启动，请先检查已有会话。'))
-                : taskStatus.detail === 'failed' && auto?.lastError
-                  ? t('自动创建失败：{0}', auto.lastError)
-                  : taskStatus.detail === 'queued' && auto
-                    ? calendarError(auto) || t('排队中，等待自动启动')
-                    : taskStatus.detail === 'missed'
-                      ? t('已错过自动启动时间，右键编辑可手动启动')
-                      : auto?.agentTool
-                        ? `${statusLabel} · ${auto.agentTool}`
-                        : statusLabel
-            return (
-              <span
-                data-calendar-status-pill={taskStatus.bucket}
-                title={statusTitle}
-                className={`inline-flex items-center gap-1 shrink-0 rounded px-1 py-0.5 text-[10px] leading-none font-medium @max-[120px]/event:px-0.5 ${pillClasses}`}
-              >
-                {taskStatus.bucket === 'completed' && !isCancelled ? (
-                  <Check className="size-2.5 shrink-0" strokeWidth={3} />
-                ) : auto?.status === 'interrupted' ? (
-                  <AlertTriangle className="size-2.5 shrink-0" />
-                ) : (
-                  <span aria-hidden="true" className={`size-1.5 rounded-full shrink-0 ${dotClass}`} />
-                )}
-                <span className="@max-[130px]/event:hidden">{statusLabel}</span>
-              </span>
-            )
-          })()}
+          <TaskStatusBadge
+            kind={statusKind}
+            labelOverride={statusLabel}
+            titleOverride={statusTitle}
+            size="xs"
+            inverted={isSelected}
+            hideLabelOnNarrow
+            calendarPillAttr
+          />
           {event.isRecurring && (
             <Repeat
               className={`size-3 @max-[120px]/event:size-2.5 shrink-0 ${

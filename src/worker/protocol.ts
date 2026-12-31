@@ -164,6 +164,7 @@ export interface WorkerCreateWorktreeParams {
   baseBranch: string
   now?: number
   previous?: { worktreePath: string; branchName: string }
+  sharedTag?: { tagId: string; tagName?: string | null }
 }
 
 export interface WorkerCreateWorktreeResult {

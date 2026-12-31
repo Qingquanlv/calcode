@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import {
+  ChevronDown,
   ChevronRight,
   CirclePause,
   CornerLeftUp,
@@ -816,22 +817,28 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
                 <label htmlFor="project-worker-host" className="block font-medium text-[#4E5969]">
                   {t('执行主机')}
                 </label>
-                <select
-                  id="project-worker-host"
-                  value={projWorkerIdDraft}
-                  onChange={(e) => {
-                    setProjWorkerIdDraft(e.target.value)
-                    setRemoteDirListing(null)
-                  }}
-                  className="w-full h-[38px] px-3 bg-white border border-[#DEE0E3] rounded-xl text-[13px] text-[#1F2329] outline-none focus:border-[#245BDB]"
-                >
-                  <option value="">{t('本机（主控）')}</option>
-                  {remoteWorkers.map((worker) => (
-                    <option key={worker.id} value={worker.id}>
-                      {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
-                    </option>
-                  ))}
-                </select>
+                <div className="relative">
+                  <select
+                    id="project-worker-host"
+                    value={projWorkerIdDraft}
+                    onChange={(e) => {
+                      setProjWorkerIdDraft(e.target.value)
+                      setRemoteDirListing(null)
+                    }}
+                    className="w-full h-[38px] appearance-none pl-3.5 pr-9 bg-white hover:border-[#C2C6CE] border border-[#DEE0E3] rounded-xl text-[13px] text-[#1F2329] outline-none focus:border-[#245BDB] cursor-pointer transition-colors"
+                  >
+                    <option value="">{t('本机（主控）')}</option>
+                    {remoteWorkers.map((worker) => (
+                      <option key={worker.id} value={worker.id}>
+                        {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className="w-3.5 h-3.5 text-[#8F959E] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                  />
+                </div>
               </div>
 
               <div className="space-y-1.5">
@@ -984,22 +991,28 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
                   <label htmlFor="edit-project-worker-host" className="block font-medium text-[#4E5969]">
                     {t('执行主机')}
                   </label>
-                  <select
-                    id="edit-project-worker-host"
-                    value={projWorkerIdDraft}
-                    onChange={(e) => {
-                      setProjWorkerIdDraft(e.target.value)
-                      setRemoteDirListing(null)
-                    }}
-                    className="w-full h-[38px] px-3 bg-white border border-[#DEE0E3] rounded-xl text-[13px] text-[#1F2329] outline-none focus:border-[#245BDB]"
-                  >
-                    <option value="">{t('本机（主控）')}</option>
-                    {remoteWorkers.map((worker) => (
-                      <option key={worker.id} value={worker.id}>
-                        {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="relative">
+                    <select
+                      id="edit-project-worker-host"
+                      value={projWorkerIdDraft}
+                      onChange={(e) => {
+                        setProjWorkerIdDraft(e.target.value)
+                        setRemoteDirListing(null)
+                      }}
+                      className="w-full h-[38px] appearance-none pl-3.5 pr-9 bg-white hover:border-[#C2C6CE] border border-[#DEE0E3] rounded-xl text-[13px] text-[#1F2329] outline-none focus:border-[#245BDB] cursor-pointer transition-colors"
+                    >
+                      <option value="">{t('本机（主控）')}</option>
+                      {remoteWorkers.map((worker) => (
+                        <option key={worker.id} value={worker.id}>
+                          {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
+                        </option>
+                      ))}
+                    </select>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className="w-3.5 h-3.5 text-[#8F959E] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                    />
+                  </div>
                 </div>
 
                 <div className="space-y-1.5">

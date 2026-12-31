@@ -14,11 +14,6 @@ import { isMacPlatform } from '../../../shared/platform'
 import type { CalendarEventAutomation, CalendarEventItem } from '../../../shared/types'
 import type { CalendarRange, CalendarViewMode } from '../utils/calendar-range'
 import { CALENDAR_SHORTCUT_ITEMS } from '../utils/calendar-shortcuts'
-import {
-  ALL_CALENDAR_STATUS_BUCKETS,
-  calendarStatusBucketLabel,
-  type CalendarTaskStatusBucket
-} from '../utils/calendar-task-status'
 import { moveMenuFocus } from '../utils/menu-keyboard'
 import type { AgendaItem } from '../utils/mini-calendar'
 import type { TimeRange } from '../utils/time-range'
@@ -41,9 +36,6 @@ export interface CalendarToolbarProps {
   onSearchQueryChange: (value: string) => void
   onSearchEscape: () => void
   searchInputRef: RefObject<HTMLInputElement | null>
-  activeStatusFilters?: ReadonlySet<CalendarTaskStatusBucket>
-  statusCounts?: Record<CalendarTaskStatusBucket, number>
-  onToggleStatusFilter?: (bucket: CalendarTaskStatusBucket) => void
   pendingOpsCount: number
   loading: boolean
   syncing: boolean
@@ -73,9 +65,6 @@ export function CalendarToolbar({
   onSearchQueryChange,
   onSearchEscape,
   searchInputRef,
-  activeStatusFilters,
-  statusCounts,
-  onToggleStatusFilter,
   pendingOpsCount,
   loading,
   syncing,
@@ -113,9 +102,7 @@ export function CalendarToolbar({
               sidebar, disabled, anchor: anchorMs, today: +todayDate,
               events: matchingEvents, automations: automationsMap,
               emptyMessage:
-                searchQuery.trim() ||
-                (activeStatusFilters &&
-                  activeStatusFilters.size < ALL_CALENDAR_STATUS_BUCKETS.length)
+                searchQuery.trim()
                   ? t('当天没有匹配的日程')
                   : hasCache
                     ? t('本地暂无记录')
@@ -131,7 +118,7 @@ export function CalendarToolbar({
         </h2>
       </div>
 
-      {/* Center: Day / Week / Month Switcher + Task Status Toggle Pills */}
+      {/* Center: Day / Week / Month Switcher */}
       <div className="flex flex-wrap items-center gap-2 @max-[640px]:gap-1.5 no-drag">
         <div onKeyDown={e => moveMenuFocus(e, 'horizontal')}
           className="inline-flex h-[30px] @max-[640px]:h-[28px] items-center bg-[#F2F3F5] p-0.5 rounded-lg border border-[#E5E6EB]">
@@ -157,54 +144,6 @@ export function CalendarToolbar({
             </button>
           ))}
         </div>
-
-        {activeStatusFilters && onToggleStatusFilter && (
-          <div
-            role="group"
-            aria-label={t('按任务状态筛选')}
-            className="inline-flex h-[30px] @max-[640px]:h-[28px] items-center gap-1"
-          >
-            {ALL_CALENDAR_STATUS_BUCKETS.map((bucket) => {
-              const active = activeStatusFilters.has(bucket)
-              const count = statusCounts?.[bucket]
-              const dotClass =
-                bucket === 'in_progress'
-                  ? 'bg-[#245BDB]'
-                  : bucket === 'completed'
-                    ? 'bg-[#15803D]'
-                    : 'bg-[#8F959E]'
-              const activeClass =
-                bucket === 'in_progress'
-                  ? 'bg-[#EEF3FF] border-[#C9DCFF] text-[#245BDB] font-medium'
-                  : bucket === 'completed'
-                    ? 'bg-[#ECFDF3] border-[#B7EBCE] text-[#15803D] font-medium'
-                    : 'bg-[#F5F6F7] border-[#D0D3D9] text-[#1F2329] font-medium'
-              return (
-                <button
-                  key={bucket}
-                  type="button"
-                  data-calendar-status-filter={bucket}
-                  aria-pressed={active}
-                  onClick={() => onToggleStatusFilter(bucket)}
-                  className={`h-full px-2.5 @max-[640px]:px-2 rounded-full border text-[11.5px] inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    active
-                      ? activeClass
-                      : 'bg-white border-[#EBEDF0] text-[#8F959E] hover:text-[#646A73] hover:border-[#DEE0E3]'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`size-1.5 rounded-full shrink-0 ${active ? dotClass : 'bg-[#C9CDD4]'}`}
-                  />
-                  <span>{calendarStatusBucketLabel(bucket)}</span>
-                  {count !== undefined && (
-                    <span className="text-[10.5px] tabular-nums opacity-75">{count}</span>
-                  )}
-                </button>
-              )
-            })}
-          </div>
-        )}
       </div>
 
       {/* Right: Search + < Today > + Refresh */}

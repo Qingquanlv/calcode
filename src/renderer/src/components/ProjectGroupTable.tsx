@@ -25,6 +25,7 @@ import { type ExternalOpenMode } from './ExternalOpenSplitButton'
 import { ProviderBrandIcon, toolToBrandPreset } from './ProviderBrandIcon'
 import { TaskStatusBadge } from './TaskMetaBadges'
 import { useTaskRowClick } from './useTaskRowClick'
+import { resolveUnifiedTaskStatus } from '../utils/calendar-task-status'
 import { resolveRowCompletionControl } from '../utils/gantt-completion'
 import { canOpenNativeSession, endJumpTimestamp, formatDateTimeShort, rowProjectName, type ProjectGroup } from '../utils/gantt-math'
 import {
@@ -333,21 +334,6 @@ export function GroupHeader({ group, collapsed, onToggle, workbench, onContextMe
       )}
     </div>
   )
-}
-
-function dispatchLabel(task: WorkTask) {
-  if (task.runState === 'stopping') return t('停止中')
-  if (!task.autoCreateSession || task.closedAt) return null
-  switch (task.status) {
-    case 'pending': return t('待启动')
-    case 'queued': return t('排队中')
-    case 'preparing': return t('准备工作目录')
-    case 'running': return t('启动中')
-    case 'interrupted': return t('启动中断')
-    case 'missed': return t('已错过')
-    case 'failed': return t('启动失败')
-    default: return null
-  }
 }
 
 export function ProjectGroupTable({
@@ -670,7 +656,12 @@ export function ProjectGroupTable({
                 const isSelected = selectedRowId === row.rowId
                 const affected = workbench && row.plannedBlocks.some(b=>workbench.affected.has(b.eventId))
                 const task = row.plannedBlocks.length === 1 ? tasks.get(row.plannedBlocks[0].eventId) : undefined
-                const dispatch = task && !row.sessionId && !row.completion && dispatchLabel(task)
+                const unifiedStatus = resolveUnifiedTaskStatus({
+                  eventId: row.plannedBlocks.length === 1 ? row.plannedBlocks[0].eventId : null,
+                  rows: [row],
+                  automation: task ?? null,
+                  triageCategory: workbench?.byRow.get(row.rowId)?.category ?? null
+                })
                 const isLinked = row.tool !== null && row.sessionId !== null
                 const project = rowProjectName(row)
                 const isTagGroup = group.groupKind === 'tag' || group.groupKey.startsWith('task:')
@@ -746,16 +737,7 @@ export function ProjectGroupTable({
                             …{row.sessionId.slice(-5)}
                           </span>
                         )}
-                        {dispatch
-                          ? <span className="shrink-0 text-[10px] text-amber-700" title={task?.queueReason}>{dispatch}</span>
-                          : <TaskStatusBadge
-                              status={row.status}
-                              unavailable={row.bindingSource === 'unavailable'}
-                              readyReview={Boolean(
-                                workbench && ['ready_review', 'answered'].includes(workbench.byRow.get(row.rowId)?.category ?? '')
-                              )}
-                              size={compact ? 'xs' : 'sm'}
-                            />}
+                        <TaskStatusBadge unified={unifiedStatus} size={compact ? 'xs' : 'sm'} />
                         {row.dependencyState === 'waiting' && (
                           <span
                             data-dependency-badge="waiting"
