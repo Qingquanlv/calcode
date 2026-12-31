@@ -1,4 +1,4 @@
-import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../../shared/i18n'
+import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
 import { isMacPlatform, isWindowsPlatform } from '../../../shared/platform'
 import {
   memo,
@@ -11,7 +11,9 @@ import {
   type Ref
 } from 'react'
 import { ArrowUp, ImageOff, ImagePlus, Loader2, Mic, Square, X } from 'lucide-react'
-import type { TaskChatImageAttachment, ToolType, VoiceInputEvent } from '../../../shared/types'
+import type { TaskChatImageAttachment, ToolType } from '../../../shared/types'
+import { useVoiceDictation } from '../hooks/useVoiceDictation'
+import { isRemoteRendererMode } from './useTaskChatImages'
 import {
   formatImageSize,
   isImageFileCandidate,
@@ -102,19 +104,9 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
   onErrorRef.current = onError
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
-  const [voiceState, setVoiceState] = useState<'idle' | 'starting' | 'listening'>('idle')
-  const voiceBaseTextRef = useRef<string | null>(null)
-  const voiceActiveRef = useRef(false)
-  const voiceStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [isDraggingOver, setIsDraggingOver] = useState(false)
   const dragDepthRef = useRef(0)
-
-  const clearVoiceStopTimer = useCallback(() => {
-    if (voiceStopTimerRef.current) {
-      clearTimeout(voiceStopTimerRef.current)
-      voiceStopTimerRef.current = null
-    }
-  }, [])
+  const mobileInputMode = isRemoteRendererMode()
 
   useEffect(() => {
     const stored = drafts.get(draftKey) ?? ''
@@ -131,34 +123,36 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
     setChatInput(next)
   }, [])
 
+  const { voiceState, toggleVoiceInput, stopVoiceDictation, notifyManualTextChange } = useVoiceDictation({
+    getText: () => inputRef.current,
+    setText: syncDraft,
+    continuous: mobileInputMode,
+    onError: (msg) => onErrorRef.current(msg),
+    onFinalized: () => textareaRef.current?.focus({ preventScroll: true }),
+    onVoiceUpdate: () => {
+      const el = textareaRef.current
+      if (el) el.scrollTop = el.scrollHeight
+    }
+  })
+
   const focus = useCallback(() => {
     textareaRef.current?.focus({ preventScroll: true })
   }, [])
 
   const editDraft = useCallback(
     (text: string) => {
+      stopVoiceDictation(true)
       syncDraft(text)
       textareaRef.current?.focus({ preventScroll: true })
     },
-    [syncDraft]
+    [stopVoiceDictation, syncDraft]
   )
 
   const clearDraft = useCallback(() => {
+    stopVoiceDictation(true)
     syncDraft('')
     textareaRef.current?.focus({ preventScroll: true })
-  }, [syncDraft])
-
-  const stopVoiceDictation = useCallback((clearBase = false) => {
-    if (clearBase) {
-      clearVoiceStopTimer()
-      voiceBaseTextRef.current = null
-    }
-    if (voiceActiveRef.current) {
-      voiceActiveRef.current = false
-      setVoiceState('idle')
-      void window.api.stopVoiceInput?.()
-    }
-  }, [clearVoiceStopTimer])
+  }, [stopVoiceDictation, syncDraft])
 
   useEffect(() => {
     if (!visible) {
@@ -169,98 +163,6 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
   useEffect(() => {
     stopVoiceDictation(true)
   }, [draftKey, stopVoiceDictation])
-
-  useEffect(() => {
-    const unsubVoice = window.api.onVoiceInputEvent?.((ev: VoiceInputEvent) => {
-      if (voiceBaseTextRef.current === null) return
-      if (ev.type === 'ready') {
-        if (voiceActiveRef.current) setVoiceState('listening')
-        return
-      }
-      if (ev.type === 'partial' || ev.type === 'final') {
-        const spoken = (ev.text ?? '').trim()
-        if (spoken) {
-          const base = voiceBaseTextRef.current
-          const sep = base && !/\s$/.test(base) ? ' ' : ''
-          syncDraft(`${base}${sep}${spoken}`)
-        }
-        if (ev.type === 'final') {
-          clearVoiceStopTimer()
-          voiceActiveRef.current = false
-          voiceBaseTextRef.current = null
-          setVoiceState('idle')
-          textareaRef.current?.focus({ preventScroll: true })
-        }
-        return
-      }
-      if (ev.type === 'error') {
-        clearVoiceStopTimer()
-        voiceActiveRef.current = false
-        voiceBaseTextRef.current = null
-        setVoiceState('idle')
-        if (ev.error) onErrorRef.current(ev.error)
-        return
-      }
-      if (ev.type === 'stopped') {
-        clearVoiceStopTimer()
-        voiceActiveRef.current = false
-        voiceBaseTextRef.current = null
-        setVoiceState('idle')
-      }
-    })
-    return () => {
-      unsubVoice?.()
-      clearVoiceStopTimer()
-      if (voiceActiveRef.current) {
-        voiceActiveRef.current = false
-        voiceBaseTextRef.current = null
-        void window.api.stopVoiceInput?.()
-      }
-    }
-  }, [clearVoiceStopTimer, syncDraft])
-
-  const handleToggleVoiceInput = async () => {
-    if (voiceActiveRef.current || voiceState !== 'idle') {
-      voiceActiveRef.current = false
-      setVoiceState('idle')
-      clearVoiceStopTimer()
-      // Keep voiceBaseTextRef alive briefly so the flushed final transcript after stopVoiceInput() is applied.
-      voiceStopTimerRef.current = setTimeout(() => {
-        voiceStopTimerRef.current = null
-        if (!voiceActiveRef.current) {
-          voiceBaseTextRef.current = null
-        }
-      }, 2_500)
-      await window.api.stopVoiceInput?.()
-      textareaRef.current?.focus({ preventScroll: true })
-      return
-    }
-    onError(null)
-    clearVoiceStopTimer()
-    voiceBaseTextRef.current = inputRef.current.trimEnd()
-    voiceActiveRef.current = true
-    setVoiceState('starting')
-    const speechLocale = getLocale().startsWith('en') ? 'en-US' : 'zh-CN'
-    try {
-      const res = await window.api.startVoiceInput?.(speechLocale)
-      if (voiceBaseTextRef.current === null || !voiceActiveRef.current) {
-        if (res?.ok) void window.api.stopVoiceInput?.()
-        return
-      }
-      if (!res?.ok) {
-        voiceActiveRef.current = false
-        voiceBaseTextRef.current = null
-        setVoiceState('idle')
-        onError(res?.error || t('无法启动语音输入'))
-      }
-    } catch {
-      if (voiceBaseTextRef.current === null) return
-      voiceActiveRef.current = false
-      voiceBaseTextRef.current = null
-      setVoiceState('idle')
-      onError(t('无法启动语音输入'))
-    }
-  }
 
   useImperativeHandle(
     ref,
@@ -368,6 +270,11 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
 
   const isBusy = canStopSession || isExternalAnswering
   const hasDraftContent = chatInput.trim().length > 0 || stagedImages.length > 0
+  const submitPrimary = useCallback(() => {
+    if (voiceState !== 'idle') stopVoiceDictation(true)
+    if (isBusy) onEnqueue()
+    else void onSend()
+  }, [isBusy, onEnqueue, onSend, stopVoiceDictation, voiceState])
 
   return (
     <div className="space-y-2">
@@ -491,16 +398,24 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
           <textarea
             ref={textareaRef}
             aria-label={t('继续当前任务会话')}
-            title={t('通过本机官方 {0} 继续此会话（Enter 发送，Shift+Enter 换行）...', cliLabel)}
+            enterKeyHint={mobileInputMode ? 'enter' : 'send'}
+            title={
+              mobileInputMode
+                ? undefined
+                : t('通过本机官方 {0} 继续此会话（Enter 发送，Shift+Enter 换行）...', cliLabel)
+            }
             rows={2}
             value={chatInput}
-            onChange={(e) => syncDraft(e.target.value)}
+            onChange={(e) => {
+              notifyManualTextChange(e.target.value)
+              syncDraft(e.target.value)
+            }}
             onPaste={handleComposerPaste}
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return
               if (e.key === 'Escape' && voiceState !== 'idle') {
                 e.preventDefault()
-                if (!e.repeat) void handleToggleVoiceInput()
+                if (!e.repeat) void toggleVoiceInput()
               } else if (e.key === 'Escape' && canStopSession) {
                 e.preventDefault()
                 if (!e.repeat) void onCancel()
@@ -517,17 +432,18 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
                   e.preventDefault()
                   syncDraft(previous)
                 }
-              } else if (e.key === 'Enter' && !e.shiftKey && !e.altKey) {
+              } else if (!mobileInputMode && e.key === 'Enter' && !e.shiftKey && !e.altKey) {
                 e.preventDefault()
                 if (!e.repeat) {
-                  if (isBusy) onEnqueue()
-                  else void onSend()
+                  submitPrimary()
                 }
               }
             }}
             placeholder={
               isBusy
-                ? t('正在回答，按 Enter 加入排队…')
+                ? mobileInputMode
+                  ? t('正在回答，可继续输入并点击加入排队…')
+                  : t('正在回答，按 Enter 加入排队…')
                 : t('继续当前任务会话')
             }
             className="chat-composer w-full bg-transparent text-xs text-[#1F2329] placeholder:text-[#8F959E] outline-none resize-none leading-relaxed disabled:cursor-not-allowed"
@@ -563,17 +479,24 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
 
             <div className="flex items-center gap-1.5 shrink-0">
               {voiceState !== 'idle' && (
-                <span
+                <button
+                  type="button"
                   role="status"
-                  className="@max-[340px]:sr-only inline-flex items-center gap-1 text-[11px] text-[#D92D20] font-medium select-none"
+                  onClick={() => void toggleVoiceInput()}
+                  className="@max-[340px]:sr-only inline-flex items-center gap-1 text-[11px] text-[#D92D20] font-medium select-none cursor-pointer"
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-[#D92D20] animate-pulse" />
-                  {voiceState === 'starting' ? t('启动语音…') : t('聆听中…')}
-                </span>
+                  {voiceState === 'starting'
+                    ? t('启动语音…')
+                    : mobileInputMode
+                      ? t('持续聆听中…')
+                      : t('聆听中…')}
+                </button>
               )}
               <button
                 type="button"
-                onClick={() => void handleToggleVoiceInput()}
+                data-voice-state={voiceState}
+                onClick={() => void toggleVoiceInput()}
                 aria-label={voiceState === 'idle' ? t('语音输入') : t('停止语音输入')}
                 aria-pressed={voiceState !== 'idle'}
                 title={
@@ -593,6 +516,8 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
               >
                 {voiceState === 'starting' ? (
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : voiceState === 'listening' && mobileInputMode ? (
+                  <Square className="w-3 h-3 fill-current" />
                 ) : (
                   <Mic className="w-3.5 h-3.5" />
                 )}
@@ -603,9 +528,12 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
                   {hasDraftContent && (
                     <button
                       type="button"
-                      onClick={() => onEnqueue()}
+                      onClick={() => {
+                        if (voiceState !== 'idle') stopVoiceDictation(true)
+                        onEnqueue()
+                      }}
                       aria-label={t('加入排队')}
-                      title={t('加入排队 (Enter)')}
+                      title={mobileInputMode ? t('加入排队') : t('加入排队 (Enter)')}
                       className="h-7 px-2.5 rounded-full bg-[#245BDB] hover:bg-[#1D4ED8] text-white inline-flex items-center gap-1 text-[11px] font-medium transition-colors shrink-0 cursor-pointer"
                     >
                       <ArrowUp className="w-3 h-3" />
@@ -631,9 +559,12 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
                 <button
                   type="button"
                   disabled={!hasDraftContent}
-                  onClick={() => onEnqueue()}
+                  onClick={() => {
+                    if (voiceState !== 'idle') stopVoiceDictation(true)
+                    onEnqueue()
+                  }}
                   aria-label={t('加入排队')}
-                  title={t('加入排队 (Enter)')}
+                  title={mobileInputMode ? t('加入排队') : t('加入排队 (Enter)')}
                   className="h-7 px-2.5 rounded-full bg-[#245BDB] hover:bg-[#1D4ED8] disabled:bg-[#D0D3D8] text-white inline-flex items-center gap-1 text-[11px] font-medium transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed"
                 >
                   <ArrowUp className="w-3 h-3" />
@@ -643,7 +574,10 @@ export const SessionDetailComposer = memo(function SessionDetailComposer({
                 <button
                   type="button"
                   disabled={!hasDraftContent}
-                  onClick={() => void onSend()}
+                  onClick={() => {
+                    if (voiceState !== 'idle') stopVoiceDictation(true)
+                    void onSend()
+                  }}
                   aria-label={t('发送消息')}
                   className="w-7 h-7 rounded-full bg-[#1F2329] hover:bg-[#245BDB] disabled:bg-[#D0D3D8] text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
                 >

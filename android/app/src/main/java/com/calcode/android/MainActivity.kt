@@ -5,7 +5,9 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -19,6 +21,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -34,6 +37,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var bridge: CalCodeBridge
     private var fileUploadCallback: ValueCallback<Array<Uri>>? = null
     private var audioPermissionCallback: ((Boolean) -> Unit)? = null
+    private var notificationPermissionCallback: ((Boolean) -> Unit)? = null
     private var speechDialogResult: ((String?) -> Unit)? = null
     private var pageLoaded = false
     private var pendingDeepLink: String? = null
@@ -56,6 +60,18 @@ class MainActivity : AppCompatActivity() {
         cb?.invoke(granted)
     }
 
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val cb = notificationPermissionCallback
+        notificationPermissionCallback = null
+        if (granted) {
+            TriageMonitorService.syncServiceState(this)
+        }
+        cb?.invoke(granted)
+        emitNotificationSettingsChanged()
+    }
+
     private val speechDialogLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -73,6 +89,7 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
+        DecisionNotificationManager.ensureChannels(this)
         capturePairingIntent(intent)
 
         webView = WebView(this)
@@ -104,13 +121,16 @@ class MainActivity : AppCompatActivity() {
             context = this,
             webView = webView,
             onThemeChanged = { dark ->
-                val bars = WindowCompat.getInsetsController(window, webView)
-                bars.isAppearanceLightStatusBars = !dark
-                bars.isAppearanceLightNavigationBars = !dark
+                val insetController = WindowCompat.getInsetsController(window, webView)
+                insetController.isAppearanceLightStatusBars = !dark
+                insetController.isAppearanceLightNavigationBars = !dark
             },
             requestAudioPermission = ::ensureRecordAudioPermission,
-            showSpeechDialog = { intent, callback ->
-                speechDialogLauncher.launch(intent)
+            requestNotificationPermission = ::ensureNotificationPermission,
+            canRequestNotificationPermission = ::canPromptNotificationPermission,
+            openNotificationSettings = ::openAppNotificationSettings,
+            showSpeechDialog = { speechIntent, callback ->
+                speechDialogLauncher.launch(speechIntent)
                 speechDialogResult = callback
             }
         )
@@ -136,7 +156,7 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest
             ): WebResourceResponse? {
                 val scheme = request.url.scheme?.lowercase()
-                if ((scheme == "http" || scheme == "ws") && !isTrustedPrivateHost(request.url.host)) {
+                if ((scheme == "http" || scheme == "ws") && !TrustedHostValidator.isTrustedPrivateHost(request.url.host)) {
                     return WebResourceResponse(
                         "text/plain",
                         "utf-8",
@@ -154,6 +174,7 @@ class MainActivity : AppCompatActivity() {
                 pageLoaded = true
                 ViewCompat.requestApplyInsets(viewport)
                 flushPendingDeepLink()
+                emitNotificationSettingsChanged()
             }
 
             override fun shouldOverrideUrlLoading(
@@ -214,6 +235,15 @@ class MainActivity : AppCompatActivity() {
         })
 
         webView.loadUrl("https://appassets.androidplatform.net/assets/www/index.html")
+        TriageMonitorService.syncServiceState(this)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        TriageMonitorService.syncServiceState(this)
+        if (pageLoaded) {
+            emitNotificationSettingsChanged()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -269,42 +299,62 @@ class MainActivity : AppCompatActivity() {
         recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
-    private fun isTrustedPrivateHost(host: String?): Boolean {
-        var normalized = host?.trim()?.lowercase() ?: return false
-        if (normalized.isEmpty()) return false
-        if (normalized.startsWith("[") && normalized.endsWith("]") && normalized.length >= 2) {
-            normalized = normalized.substring(1, normalized.length - 1)
-        }
-        if (normalized == "localhost" || normalized == "::1") {
-            return true
-        }
-        val parts = normalized.split(".")
-        if (parts.size != 4) return false
-        val octets = IntArray(4)
-        for (i in 0 until 4) {
-            val part = parts[i]
-            if (!STRICT_OCTET_REGEX.matches(part)) return false
-            val value = part.toIntOrNull() ?: return false
-            if (value < 0 || value > 255) return false
-            octets[i] = value
-        }
-        val a = octets[0]
-        val b = octets[1]
-        val c = octets[2]
-        val d = octets[3]
-        // Loopback (127.0.0.1) & Android emulator host alias (10.0.2.2)
-        if (a == 127 && b == 0 && c == 0 && d == 1) return true
-        if (a == 10 && b == 0 && c == 2 && d == 2) return true
-        // RFC1918 private IPv4: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
-        if (a == 10) return true
-        if (a == 172 && b in 16..31) return true
-        if (a == 192 && b == 168) return true
-        // Tailscale CGNAT: 100.64.0.0/10 (100.64.0.0 - 100.127.255.255)
-        if (a == 100 && b in 64..127) return true
-        return false
+    private fun canPromptNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        if (DecisionNotificationManager.hasNotificationPermission(this)) return true
+        val askedBefore = getSharedPreferences("calcode_notification_prefs", MODE_PRIVATE)
+            .getBoolean("asked_post_notifications_once", false)
+        if (!askedBefore) return true
+        return ActivityCompat.shouldShowRequestPermissionRationale(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS
+        )
     }
 
-    companion object {
-        private val STRICT_OCTET_REGEX = Regex("^(?:0|[1-9]\\d{0,2})$")
+    private fun ensureNotificationPermission(onResult: (Boolean) -> Unit) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            onResult(DecisionNotificationManager.hasNotificationPermission(this))
+            return
+        }
+        if (DecisionNotificationManager.hasNotificationPermission(this)) {
+            onResult(true)
+            return
+        }
+        getSharedPreferences("calcode_notification_prefs", MODE_PRIVATE)
+            .edit()
+            .putBoolean("asked_post_notifications_once", true)
+            .apply()
+        notificationPermissionCallback = onResult
+        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun openAppNotificationSettings(): Boolean {
+        return try {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+            true
+        } catch (_: Throwable) {
+            try {
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                    data = Uri.fromParts("package", packageName, null)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(fallback)
+                true
+            } catch (_: Throwable) {
+                false
+            }
+        }
+    }
+
+    private fun emitNotificationSettingsChanged() {
+        val snapshot = DecisionNotificationManager.getSettingsSnapshot(
+            this,
+            canRequestPermission = canPromptNotificationPermission()
+        )
+        bridge.emitEvent("android:notification-settings", JSONArray().put(snapshot))
     }
 }

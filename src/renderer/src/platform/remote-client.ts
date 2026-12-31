@@ -11,6 +11,10 @@ import {
   type RemoteTestConnectionResult
 } from '../../../shared/types/remote'
 import type { ElectronAPI, VoiceInputEvent } from '../../../shared/types'
+import {
+  clearAndroidMonitorHostHistory,
+  syncMonitorHostToAndroid
+} from './decision-notifications'
 
 export const REMOTE_HOSTS_STORAGE_KEY = 'calcode.mobile.remote-hosts.v1'
 export const REMOTE_ACTIVE_HOST_KEY = 'calcode.mobile.active-host.v1'
@@ -86,6 +90,14 @@ export interface AndroidNativeShellBridge {
   removeSecureItem?: (key: string) => boolean
   getDeviceName?: () => string
   openExternalUrl?: (url: string) => boolean
+  getNotificationSettings?: () => string
+  setNotificationEnabled?: (enabled: boolean) => string
+  setBackgroundMonitorEnabled?: (enabled: boolean) => string
+  requestNotificationPermissionFromJs?: () => boolean
+  openAppNotificationSettings?: () => boolean
+  syncMonitorHostConfig?: (hostJson: string) => boolean
+  clearMonitorHostHistory?: (hostId: string) => boolean
+  reportTriageSnapshot?: (hostId: string, hostLabel: string, itemsJson: string) => number
 }
 
 export function isNativeSecureStorageEncrypted(): boolean | null {
@@ -534,6 +546,7 @@ export class RemoteClientController {
 
     this.api = this.buildElectronApi()
     this.installWindowLifecycleListeners()
+    syncMonitorHostToAndroid(this.getActiveHost())
   }
 
   setConfirmSensitiveHandler(
@@ -586,6 +599,12 @@ export class RemoteClientController {
       if (typeof raw === 'string' && raw.trim()) {
         listener(raw.trim())
       }
+    })
+  }
+
+  onNotificationSettingsChanged = (listener: (raw: unknown) => void): (() => void) => {
+    return this.hub.add('android:notification-settings', (raw) => {
+      listener(raw)
     })
   }
 
@@ -708,6 +727,7 @@ export class RemoteClientController {
     this.lastError = null
     this.reconnectAttempt = 0
     this.recentIdemKeys.clear()
+    syncMonitorHostToAndroid(this.getActiveHost())
     await this.connectActiveHost()
   }
 
@@ -729,6 +749,9 @@ export class RemoteClientController {
       baseUrl: nextUrl
     }
     saveHostsList(this.hosts, this.secureStorage)
+    if (hostId === this.activeHostId) {
+      syncMonitorHostToAndroid(this.getActiveHost())
+    }
     if (hostId === this.activeHostId && nextUrl !== target.baseUrl) {
       void this.switchHost(hostId)
     } else {
@@ -742,6 +765,7 @@ export class RemoteClientController {
     // Local credentials and subscriptions must be removed even if logout is offline.
     this.hosts = this.hosts.filter(h => h.id !== hostId)
     saveHostsList(this.hosts, this.secureStorage)
+    clearAndroidMonitorHostHistory(hostId)
     const reconnect = this.activeHostId === hostId
       ? this.switchHost(this.hosts[0]?.id ?? null)
       : this.notifyStateChanged()
@@ -1134,11 +1158,16 @@ export class RemoteClientController {
     return win?.SpeechRecognition ?? win?.webkitSpeechRecognition ?? null
   }
 
-  private async startLocalVoiceInput(locale?: string): Promise<{ ok: boolean; error?: string }> {
+  private async startLocalVoiceInput(
+    locale?: string,
+    options?: { continuous?: boolean }
+  ): Promise<{ ok: boolean; error?: string }> {
+    const continuous = Boolean(options?.continuous)
     const native = getRuntimeWindow()?.AndroidCalCodeBridge
     if (native?.invoke) {
       try {
-        const raw = await native.invoke(IPC_REQUESTS.startVoiceInput, JSON.stringify([locale]))
+        const argsPayload = continuous ? [locale, { continuous: true }] : [locale]
+        const raw = await native.invoke(IPC_REQUESTS.startVoiceInput, JSON.stringify(argsPayload))
         const parsed = JSON.parse(raw) as { ok?: boolean; result?: { ok: boolean; error?: string }; error?: string }
         if (parsed.ok && parsed.result) return parsed.result
         if (!parsed.ok && parsed.error) return { ok: false, error: parsed.error }
@@ -1160,11 +1189,33 @@ export class RemoteClientController {
     }
     const rec = new SpeechCtor()
     rec.lang = locale || 'zh-CN'
-    rec.continuous = false
+    rec.continuous = continuous
     rec.interimResults = true
     const emit = (ev: VoiceInputEvent) => this.hub.emit(IPC_EVENTS.onVoiceInputEvent, [ev])
+    let committedLen = 0
     rec.onstart = () => emit({ type: 'ready' })
     rec.onresult = (evt) => {
+      if (continuous) {
+        let interim = ''
+        let newlyFinal = ''
+        for (let i = committedLen; i < evt.results.length; i++) {
+          const item = evt.results[i]
+          const chunk = item?.[0]?.transcript ?? ''
+          if (item?.isFinal) {
+            newlyFinal += chunk
+            committedLen = i + 1
+          } else {
+            interim += chunk
+          }
+        }
+        if (newlyFinal.trim()) {
+          emit({ type: 'commit', text: newlyFinal })
+        }
+        if (interim.trim()) {
+          emit({ type: 'partial', text: interim })
+        }
+        return
+      }
       let text = ''
       let isFinal = false
       for (let i = 0; i < evt.results.length; i++) {
@@ -1226,7 +1277,8 @@ export class RemoteClientController {
         continue
       }
       if (method === 'startVoiceInput') {
-        api[method] = (locale?: string) => this.startLocalVoiceInput(locale)
+        api[method] = (locale?: string, options?: { continuous?: boolean }) =>
+          this.startLocalVoiceInput(locale, options)
         continue
       }
       if (method === 'stopVoiceInput') {

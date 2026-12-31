@@ -2,6 +2,7 @@ import { type ReactNode, type TouchEvent, useEffect, useLayoutEffect, useMemo, u
 import {
   AlertCircle,
   AlertTriangle,
+  Bell,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -31,6 +32,11 @@ import {
 import { STATUS_META, TOOL_META } from '../../utils/ui-tokens'
 import { formatTriageWaitShort } from '../TriageDockHeader'
 import { mobilePreviewText } from './MobileTaskSummary'
+import {
+  openAndroidNotificationSettings,
+  setAndroidNotificationsEnabled,
+  type AndroidNotificationSettings
+} from '../../platform/decision-notifications'
 import type { MobileDashboardSection } from './MobileDashboardView'
 import { MobileQuotaButton } from './MobileQuotaSection'
 import { MobileToday, type ProgressFilter } from './MobileToday'
@@ -71,6 +77,9 @@ export interface MobileHomeViewProps {
   quotaSnapshot?: QuotaSnapshot | null
   quotaBusy?: boolean
   onRefreshQuota?: () => void
+  focusTriageTarget?: { cardId: string; itemId?: string; nonce: number } | null
+  onConsumeTriageFocus?: () => void
+  notificationSettings?: AndroidNotificationSettings
   onToast?: (message: string, type?: 'info' | 'success' | 'error') => void
 }
 
@@ -1211,7 +1220,37 @@ export function MobileHomeView(props: MobileHomeViewProps) {
   const [selectedOptionByCard, setSelectedOptionByCard] = useState<Record<string, string>>({})
   const [customTextByCard, setCustomTextByCard] = useState<Record<string, string>>({})
   const [dragOffsetX, setDragOffsetX] = useState(0)
+  const [notifBannerDismissed, setNotifBannerDismissed] = useState(() => {
+    try {
+      return localStorage.getItem('calcode.mobile.notif-banner-dismissed.v1') === '1'
+    } catch {
+      return false
+    }
+  })
+  const triageSectionRef = useRef<HTMLElement>(null)
   const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null)
+
+  useEffect(() => {
+    const target = props.focusTriageTarget
+    if (!target) return
+    const decisionCards = cards.filter((card): card is DecisionCard => card.bucket !== 'running')
+    const matched = decisionCards.find(
+      (card) => card.id === target.cardId || (target.itemId && card.triage?.itemId === target.itemId)
+    )
+    if (matched) {
+      setFilter('all')
+      setActiveId(matched.id)
+      triageSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+      props.onConsumeTriageFocus?.()
+      return
+    }
+    if (!props.isLoading) {
+      setFilter('all')
+      triageSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+      props.onToast?.(t('该待决策项已处理或已关闭'), 'info')
+      props.onConsumeTriageFocus?.()
+    }
+  }, [props.focusTriageTarget, cards, props.isLoading, props.onConsumeTriageFocus, props.onToast])
 
   const blockerCount = counts.questioning + counts.error
   const effectiveFilter: FilterMode =
@@ -1325,7 +1364,56 @@ export function MobileHomeView(props: MobileHomeViewProps) {
           onRefreshQuota={props.onRefreshQuota}
         />
 
-        <section className="sectionwrap mobile-triage-section">
+        <section ref={triageSectionRef} className="sectionwrap mobile-triage-section">
+          {props.notificationSettings?.supported &&
+            !props.notificationSettings.enabled &&
+            !notifBannerDismissed && (
+              <div
+                role="region"
+                aria-label={t('待决策系统通知')}
+                className="mb-2 px-3 py-2 rounded-xl flex items-center justify-between gap-2 text-xs"
+                style={{
+                  backgroundColor: 'var(--m-primary-container)',
+                  color: 'var(--m-on-primary-container)'
+                }}
+              >
+                <span className="inline-flex items-center gap-1.5 min-w-0">
+                  <Bell size={14} className="shrink-0" />
+                  <span className="truncate">{t('开启系统通知，有新反问或待验收时及时提醒')}</span>
+                </span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!props.notificationSettings?.permissionGranted && !props.notificationSettings?.canRequestPermission) {
+                        openAndroidNotificationSettings()
+                        return
+                      }
+                      setAndroidNotificationsEnabled(true)
+                    }}
+                    className="px-2.5 py-1 rounded-full font-semibold text-white cursor-pointer"
+                    style={{ backgroundColor: 'var(--m-solid)' }}
+                  >
+                    {t('开启')}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t('关闭提示')}
+                    onClick={() => {
+                      setNotifBannerDismissed(true)
+                      try {
+                        localStorage.setItem('calcode.mobile.notif-banner-dismissed.v1', '1')
+                      } catch {
+                        // Ignore
+                      }
+                    }}
+                    className="p-1 rounded-full opacity-75 hover:opacity-100 cursor-pointer"
+                  >
+                    <X size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
           <div className="triage-head">
             <div className="triage-head-left">
               <h2>{t('待决策')}</h2>

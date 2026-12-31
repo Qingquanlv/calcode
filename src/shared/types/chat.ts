@@ -211,7 +211,7 @@ export interface TaskChatMessage {
 }
 
 export interface VoiceInputEvent {
-  type: 'ready' | 'partial' | 'final' | 'error' | 'stopped'
+  type: 'ready' | 'partial' | 'commit' | 'final' | 'error' | 'stopped'
   text?: string
   error?: string
 }

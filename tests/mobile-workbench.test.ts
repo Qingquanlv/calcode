@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { readFileSync } from 'node:fs'
-import type { HTMLButtonElement, HTMLDivElement, Window } from 'happy-dom'
+import type { HTMLButtonElement, HTMLDivElement, HTMLTextAreaElement, Window } from 'happy-dom'
 import { act, createElement, type ComponentType } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -1786,5 +1786,277 @@ describe('Android workspace', () => {
     )
     expect(host.querySelector('[data-session-detail-loading]')).toBeTruthy()
     expect(host.textContent).not.toContain('暂未解析到该会话的问答轮次记录')
+  })
+
+  it('supports Android notification settings controls, decision deep-link focus, and GPT-style mobile composer input', async () => {
+    const { MobileProfileView } = await vi.importActual<{
+      MobileProfileView: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileProfileView')
+    const { TaskChatComposer } = await vi.importActual<{
+      TaskChatComposer: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/TaskChatComposer')
+    const { SessionDetailComposer } = await vi.importActual<{
+      SessionDetailComposer: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/SessionDetailComposer')
+    const { appendVoiceSegment } = await vi.importActual<{
+      appendVoiceSegment: (base: string, spoken: string) => string
+    }>('../src/renderer/src/hooks/useVoiceDictation')
+
+    expect(appendVoiceSegment('你好', '世界')).toBe('你好 世界')
+    expect(appendVoiceSegment('hello', 'world')).toBe('hello world')
+
+    // 1. MobileProfileView notification settings panel & toggles
+    const setNotificationEnabled = vi.fn(() =>
+      JSON.stringify({
+        supported: true,
+        sdkInt: 34,
+        requiresRuntimePermission: true,
+        permissionGranted: true,
+        canRequestPermission: true,
+        enabled: true,
+        backgroundMonitorEnabled: true,
+        serviceRunning: true
+      })
+    )
+    const setBackgroundMonitorEnabled = vi.fn(() =>
+      JSON.stringify({
+        supported: true,
+        sdkInt: 34,
+        requiresRuntimePermission: true,
+        permissionGranted: true,
+        canRequestPermission: true,
+        enabled: true,
+        backgroundMonitorEnabled: false,
+        serviceRunning: false
+      })
+    )
+    vi.stubGlobal('AndroidCalCodeBridge', {
+      isSecureStorageEncrypted: () => true,
+      getNotificationSettings: () =>
+        JSON.stringify({
+          supported: true,
+          sdkInt: 34,
+          requiresRuntimePermission: true,
+          permissionGranted: true,
+          canRequestPermission: true,
+          enabled: false,
+          backgroundMonitorEnabled: true,
+          serviceRunning: false
+        }),
+      setNotificationEnabled,
+      setBackgroundMonitorEnabled
+    })
+    await act(async () =>
+      root.render(
+        createElement(MobileProfileView, {
+          controller: {
+            connectActiveHost: vi.fn(),
+            updateHostLabelOrUrl: vi.fn(),
+            unbindHost: vi.fn()
+          },
+          snapshot: {
+            status: 'connected',
+            activeHost: {
+              id: 'h1',
+              label: 'MacBook',
+              baseUrl: 'https://calcode.example.com',
+              deviceId: 'd1',
+              token: 't1',
+              scope: 'operate',
+              hostName: 'MacBook',
+              platform: 'macos',
+              createdAt: 1,
+              lastConnectedAt: 1
+            },
+            hosts: [],
+            identity: null,
+            lastSyncAt: 1,
+            lastEventSeq: 1,
+            lastError: null,
+            reconnectAttempt: 0,
+            networkOnline: true,
+            isInsecureHttp: false
+          },
+          notificationSettings: {
+            supported: true,
+            sdkInt: 34,
+            requiresRuntimePermission: true,
+            permissionGranted: true,
+            canRequestPermission: true,
+            enabled: false,
+            backgroundMonitorEnabled: true,
+            serviceRunning: false
+          },
+          onOpenPairFlow: vi.fn(),
+          onToast: vi.fn()
+        })
+      )
+    )
+    const notifBtn = Array.from(host.querySelectorAll('button.pref')).find((b) =>
+      b.textContent?.includes('待决策通知')
+    ) as HTMLButtonElement | undefined
+    expect(notifBtn).toBeTruthy()
+    await act(async () => notifBtn?.click())
+    const toggleBtn = window.document.body.querySelector(
+      'button[role="switch"][aria-label="待决策系统通知"]'
+    ) as HTMLButtonElement | null
+    expect(toggleBtn).toBeTruthy()
+    await act(async () => toggleBtn?.click())
+    expect(setNotificationEnabled).toHaveBeenCalledWith(true)
+
+    // 2. MobileHomeView jumps to the target decision card from notification deep link even under another filter
+    const twoCards = toTriage(rows.slice(0, 2))
+    const onConsumeTriageFocus = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(MobileHomeView, {
+          rows: rows.slice(0, 2),
+          progressFilter: null,
+          setProgressFilter: vi.fn(),
+          onRangeChange: vi.fn(),
+          onOpenDay: vi.fn(),
+          overview: buildHomeOverview(rows.slice(0, 2), twoCards, []),
+          isLoading: false,
+          isReadOnly: false,
+          nowMs: 1000,
+          onOpenSession: vi.fn(),
+          onOpenTaskDetail: vi.fn(),
+          pendingAction: false,
+          deferAction: vi.fn(async (_c, _m, run) => await run()),
+          onQuickReplyTriage: send,
+          onRetryTask: retry,
+          onStopTask: vi.fn(),
+          onAcceptTask: accept,
+          focusTriageTarget: { cardId: 'triage:item-1', itemId: 'item-1', nonce: 1 },
+          onConsumeTriageFocus,
+          onToast: notify
+        })
+      )
+    )
+    expect(host.querySelector('[data-mobile-triage-card="triage:item-1"]')).toBeTruthy()
+    expect(onConsumeTriageFocus).toHaveBeenCalled()
+
+    // 3. GPT-style mobile composer: Enter inserts newline instead of sending; continuous voice stays listening across commits
+    let voiceListener: ((ev: { type: string; text?: string }) => void) | null = null
+    const startVoiceInput = vi.fn(async () => {
+      voiceListener?.({ type: 'ready' })
+      return { ok: true }
+    })
+    const stopVoiceInput = vi.fn(async () => {
+      voiceListener?.({ type: 'stopped' })
+      return { ok: true }
+    })
+    vi.stubGlobal('__calcodeRemoteController', {})
+    vi.stubGlobal('api', {
+      startVoiceInput,
+      stopVoiceInput,
+      onVoiceInputEvent: vi.fn((cb: (ev: { type: string; text?: string }) => void) => {
+        voiceListener = cb
+        return () => {
+          voiceListener = null
+        }
+      })
+    })
+
+    const onSendComposer = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(TaskChatComposer, {
+          visible: true,
+          sending: false,
+          rows: [],
+          attachedRows: [],
+          attachedEvents: [],
+          maxAttachments: 6,
+          repeatedTitles: new Set(),
+          stagedImages: [],
+          llmProviders: [],
+          agentOptions: [],
+          selectedProviderId: '',
+          apiModel: '',
+          apiEffort: 'medium',
+          memoryStatus: null,
+          locale: 'zh-CN',
+          onSelectModel: vi.fn(),
+          onSelectEffort: vi.fn(),
+          onOpenSettings: vi.fn(),
+          onSendComposer,
+          onEnqueueComposer: vi.fn(),
+          onCancel: vi.fn(),
+          onOpenMemoryModal: vi.fn(),
+          onPickImages: vi.fn(),
+          onIngestFiles: vi.fn(),
+          onReadClipboardImages: vi.fn(async () => false),
+          onRemoveStagedImage: vi.fn(),
+          onOpenImage: vi.fn(),
+          getPreviousUserMessage: () => null,
+          onError: vi.fn()
+        })
+      )
+    )
+    const textarea = host.querySelector('textarea[aria-label="主会话消息"]') as HTMLTextAreaElement
+    expect(textarea.getAttribute('enterkeyhint')).toBe('enter')
+    await act(async () => {
+      textarea.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(onSendComposer).not.toHaveBeenCalled()
+
+    const micBtn = host.querySelector('button[aria-label="语音输入"]') as HTMLButtonElement
+    await act(async () => micBtn.click())
+    expect(startVoiceInput).toHaveBeenCalledWith('zh-CN', { continuous: true })
+    await act(async () => voiceListener?.({ type: 'commit', text: '第一句' }))
+    await act(async () => voiceListener?.({ type: 'partial', text: '第二句' }))
+    expect(textarea.value).toBe('第一句 第二句')
+    // Must stay listening continuously after commit
+    expect(host.querySelector('button[data-voice-state="listening"]')).toBeTruthy()
+    // Clicking send stops continuous voice dictation and submits
+    const sendBtn = host.querySelector('button[aria-label="发送消息"]') as HTMLButtonElement
+    await act(async () => sendBtn.click())
+    expect(stopVoiceInput).toHaveBeenCalled()
+    expect(onSendComposer).toHaveBeenCalledTimes(1)
+
+    // 4. SessionDetailComposer also disables Enter-to-send in mobile mode and uses continuous dictation
+    const onSessionSend = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(SessionDetailComposer, {
+          visible: true,
+          tool: 'codex',
+          draftKey: 'd1',
+          drafts: new Map(),
+          cliLabel: 'Codex',
+          agyDesktopSession: false,
+          supportsDirectChat: true,
+          canStopSession: false,
+          cancelling: false,
+          isExternalAnswering: false,
+          stagedImages: [],
+          chatError: null,
+          chatNotice: null,
+          retryPrompt: null,
+          onSend: onSessionSend,
+          onEnqueue: vi.fn(),
+          onCancel: vi.fn(),
+          onPickImages: vi.fn(),
+          onIngestFiles: vi.fn(),
+          onReadClipboardImages: vi.fn(async () => false),
+          onRemoveStagedImage: vi.fn(),
+          onOpenImage: vi.fn(),
+          onError: vi.fn(),
+          onDismissError: vi.fn(),
+          onDismissNotice: vi.fn(),
+          getPreviousUserPrompt: () => null
+        })
+      )
+    )
+    const sessionTextarea = host.querySelector('textarea[aria-label="继续当前任务会话"]') as HTMLTextAreaElement
+    expect(sessionTextarea.getAttribute('enterkeyhint')).toBe('enter')
+    await act(async () => {
+      sessionTextarea.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(onSessionSend).not.toHaveBeenCalled()
+    const sessionMicBtn = host.querySelector('button[aria-label="语音输入"]') as HTMLButtonElement
+    await act(async () => sessionMicBtn.click())
+    expect(startVoiceInput).toHaveBeenLastCalledWith('zh-CN', { continuous: true })
   })
 })

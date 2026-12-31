@@ -77,6 +77,8 @@ type RemoteClientControllerCtor = new (opts?: Record<string, unknown>) => {
     token: string
     identity: RemoteAuthIdentity
   }) => Promise<unknown>
+  getActiveHost: () => { id: string; baseUrl: string; label: string } | null
+  unbindHost: (hostId: string) => Promise<void>
   updateHostLabelOrUrl: (hostId: string, patch: { label?: string; baseUrl?: string }) => void
   onDeepLink: (cb: (url: string) => void) => () => void
   dispose: () => void
@@ -1427,6 +1429,10 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       resolve(root, 'android/app/src/main/java/com/calcode/android/CalCodeBridge.kt'),
       'utf8'
     )
+    const secureStore = readFileSync(
+      resolve(root, 'android/app/src/main/java/com/calcode/android/SecureRemoteStore.kt'),
+      'utf8'
+    )
     const manifest = readFileSync(resolve(root, 'android/app/src/main/AndroidManifest.xml'), 'utf8')
 
     expect(manifest).toContain('android:launchMode="singleTop"')
@@ -1438,8 +1444,8 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(mainActivity).toContain('scheme == "http" || scheme == "ws"')
     expect(bridge).toContain('requestAudioPermission')
     expect(bridge).toContain('isSecureStorageEncrypted')
-    expect(bridge).toContain('withSecurePrefs')
-    expect(bridge).toContain('fallbackPrefs')
+    expect(secureStore).toContain('withPrefs')
+    expect(secureStore).toContain('fallbackPrefs')
     expect(existsSync(resolve(root, 'android/app/proguard-rules.pro'))).toBe(true)
     expect(existsSync(resolve(root, 'android/gradle/wrapper/gradle-wrapper.properties'))).toBe(true)
     const res = resolve(root, 'android/app/src/main/res')
@@ -1533,6 +1539,170 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
       expect(controller.getSnapshot().status).toBe('reconnecting')
     } finally {
       controller.dispose()
+    }
+  })
+
+  it('configures Android decision NotificationChannels, POST_NOTIFICATIONS, background SSE service, and continuous dictation bridge', async () => {
+    const decisionNotificationsMod = await vi.importActual<{
+      buildDecisionDeepLink: (t: { hostId?: string; itemId: string; cardId?: string }) => string
+      parseDecisionDeepLink: (raw: string) => { hostId?: string; itemId?: string; cardId: string } | null
+      diffNewDecisionItems: (
+        seen: Map<string, string>,
+        hostId: string,
+        items: unknown[],
+        seeded: boolean
+      ) => { newItems: Array<{ itemId: string }>; resolvedItemKeys: string[] }
+      parseAndroidNotificationSettings: (raw: unknown) => {
+        supported: boolean
+        permissionGranted: boolean
+        enabled: boolean
+        backgroundMonitorEnabled: boolean
+      }
+      describeNotificationStatus: (s: unknown) => string
+    }>('../src/renderer/src/platform/decision-notifications')
+
+    // 1. Deep link round-trip & isolation from pairing links
+    const deepLink = decisionNotificationsMod.buildDecisionDeepLink({
+      hostId: 'host-1',
+      itemId: 'codex:ses-123'
+    })
+    expect(deepLink).toContain('calcode://triage?')
+    expect(decisionNotificationsMod.parseDecisionDeepLink(deepLink)).toEqual({
+      hostId: 'host-1',
+      itemId: 'codex:ses-123',
+      cardId: 'triage:codex:ses-123'
+    })
+    expect(decisionNotificationsMod.parseDecisionDeepLink('calcode://pair?url=https://a.test&code=123456')).toBeNull()
+
+    // 2. Deduplication: initial baseline seeds without emitting; only new or updated signatures emit; resolved keys are detected
+    const seen = new Map<string, string>()
+    const initial = [
+      { itemId: 'a', category: 'questioning', lastMessageTs: 100, waitingSinceAt: 100 },
+      { itemId: 'b', category: 'ready_review', lastMessageTs: 200, waitingSinceAt: 200 }
+    ]
+    const seedRes = decisionNotificationsMod.diffNewDecisionItems(seen, 'h1', initial, false)
+    expect(seedRes.newItems).toHaveLength(0)
+
+    const sameRes = decisionNotificationsMod.diffNewDecisionItems(seen, 'h1', initial, true)
+    expect(sameRes.newItems).toHaveLength(0)
+
+    const updated = [
+      { itemId: 'a', category: 'questioning', lastMessageTs: 100, waitingSinceAt: 100 },
+      { itemId: 'b', category: 'questioning', lastMessageTs: 250, waitingSinceAt: 250 },
+      { itemId: 'c', category: 'error', lastMessageTs: 300, waitingSinceAt: 300 }
+    ]
+    const nextRes = decisionNotificationsMod.diffNewDecisionItems(seen, 'h1', updated, true)
+    expect(nextRes.newItems.map((i) => i.itemId)).toEqual(['b', 'c'])
+
+    const afterResolve = decisionNotificationsMod.diffNewDecisionItems(seen, 'h1', [updated[2]], true)
+    expect(afterResolve.resolvedItemKeys).toEqual(['h1::a', 'h1::b'])
+
+    // 3. Settings parser & status labels
+    const parsedSettings = decisionNotificationsMod.parseAndroidNotificationSettings(
+      JSON.stringify({
+        supported: true,
+        sdkInt: 34,
+        requiresRuntimePermission: true,
+        permissionGranted: true,
+        canRequestPermission: true,
+        enabled: true,
+        backgroundMonitorEnabled: true,
+        serviceRunning: true
+      })
+    )
+    expect(parsedSettings.supported).toBe(true)
+    expect(decisionNotificationsMod.describeNotificationStatus(parsedSettings)).toBe('后台实时运行中')
+
+    // 4. Native Android manifest, channels, background service, and continuous voice assertions
+    const root = resolve(process.cwd(), 'android/app/src/main')
+    const manifest = readFileSync(resolve(root, 'AndroidManifest.xml'), 'utf8')
+    const notifMgr = readFileSync(resolve(root, 'java/com/calcode/android/DecisionNotificationManager.kt'), 'utf8')
+    const monitorSvc = readFileSync(resolve(root, 'java/com/calcode/android/TriageMonitorService.kt'), 'utf8')
+    const bridge = readFileSync(resolve(root, 'java/com/calcode/android/CalCodeBridge.kt'), 'utf8')
+    const activity = readFileSync(resolve(root, 'java/com/calcode/android/MainActivity.kt'), 'utf8')
+
+    expect(manifest).toContain('android.permission.POST_NOTIFICATIONS')
+    expect(manifest).toContain('android.permission.FOREGROUND_SERVICE_DATA_SYNC')
+    expect(manifest).toContain('android:foregroundServiceType="dataSync"')
+    expect(notifMgr).toContain('NotificationChannel')
+    expect(notifMgr).toContain('triage_decisions')
+    expect(notifMgr).toContain('triage_monitor_service')
+    expect(notifMgr).toContain('Manifest.permission.POST_NOTIFICATIONS')
+    expect(notifMgr).toContain('.scheme("calcode")')
+    expect(notifMgr).toContain('.authority("triage")')
+    expect(monitorSvc).toContain('FOREGROUND_SERVICE_TYPE_DATA_SYNC')
+    expect(monitorSvc).toContain('override fun onTimeout')
+    expect(monitorSvc).toContain('/api/events/ticket')
+    expect(monitorSvc).toContain('triage:updated')
+    expect(activity).toContain('ActivityResultContracts.RequestPermission()')
+    expect(activity).toContain('android:notification-settings')
+    expect(bridge).toContain('continuousVoiceMode')
+    expect(bridge).toContain('voiceEvent("commit", text)')
+    expect(bridge).toContain('syncMonitorHostConfig')
+    expect(bridge).toContain('reportTriageSnapshot')
+  })
+
+  it('syncs active monitor host to AndroidCalCodeBridge and supports continuous voice start options', async () => {
+    const invoke = vi.fn(() => JSON.stringify({ ok: true, result: { ok: true } }))
+    const syncMonitorHostConfig = vi.fn((_raw: string) => true)
+    const clearMonitorHostHistory = vi.fn((_hostId: string) => true)
+    const runtime = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      AndroidCalCodeBridge: {
+        invoke,
+        syncMonitorHostConfig,
+        clearMonitorHostHistory
+      },
+      __calcodeDispatchNativeEvent: vi.fn() as (channel: string, payload: string) => void
+    }
+    vi.stubGlobal('window', runtime)
+    const storage = createMemoryStorage()
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    const client = new RemoteClientController({
+      storage,
+      secureStorage: storage,
+      fetchImpl: fetchMock as unknown as typeof fetch,
+      createEventSource: () => ({
+        readyState: 1,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+        onerror: null,
+        onopen: null,
+        close: () => undefined
+      })
+    })
+    try {
+      await client.api.startVoiceInput('zh-CN', { continuous: true })
+      expect(invoke).toHaveBeenCalledWith('voice:start', JSON.stringify(['zh-CN', { continuous: true }]))
+
+      await client.addOrSelectHost({
+        baseUrl: 'https://calcode.example.com',
+        label: 'Studio Mac',
+        deviceId: 'dev-9',
+        token: 'tok-9',
+        identity: {
+          deviceId: 'dev-9',
+          deviceName: 'Pixel',
+          devicePlatform: 'android',
+          scope: 'operate',
+          hostName: 'Studio Mac',
+          platform: 'macos',
+          protocolVersion: 1,
+          serverTime: Date.now()
+        }
+      })
+      expect(syncMonitorHostConfig).toHaveBeenCalled()
+      const lastSyncArg = String(syncMonitorHostConfig.mock.calls.at(-1)?.[0] ?? '')
+      expect(lastSyncArg).toContain('Studio Mac')
+      expect(lastSyncArg).toContain('https://calcode.example.com')
+
+      const hostId = client.getActiveHost()?.id ?? ''
+      await client.unbindHost(hostId)
+      expect(clearMonitorHostHistory).toHaveBeenCalledWith(hostId)
+      expect(syncMonitorHostConfig).toHaveBeenLastCalledWith('null')
+    } finally {
+      client.dispose()
     }
   })
 })
