@@ -358,19 +358,22 @@ describe('Ready-review triage analysis with Main Chat model, Tag/Task context, a
       }
     }
 
+    const renderPanel = (item: TriageQueueItem) =>
+      renderToStaticMarkup(
+        createElement(TriageInboxPanel, {
+          visible: true,
+          items: [item],
+          onRefresh: vi.fn(),
+          onOpenTaskTab: vi.fn(),
+          onOpenNativeByRowId: vi.fn(),
+          onBoardChanged: vi.fn(),
+          onToast: vi.fn()
+        })
+      )
+
     // 1. While analyzing: shows loading indicator, omits fixed A/B/C radio list, keeps empty textarea & bottom closing pills
     setLanguagePreference('zh-CN')
-    const loadingHtml = renderToStaticMarkup(
-      createElement(TriageInboxPanel, {
-        visible: true,
-        items: [baseItem],
-        onRefresh: vi.fn(),
-        onOpenTaskTab: vi.fn(),
-        onOpenNativeByRowId: vi.fn(),
-        onBoardChanged: vi.fn(),
-        onToast: vi.fn()
-      })
-    )
+    const loadingHtml = renderPanel(baseItem)
     expect(loadingHtml).toContain('正在结合标签与任务上下文分析下一步选项')
     expect(loadingHtml).not.toContain('role="radio"')
     expect(loadingHtml).toContain('data-ready-close-pills=""')
@@ -409,17 +412,7 @@ describe('Ready-review triage analysis with Main Chat model, Tag/Task context, a
         analyzedAt: now
       }
     }
-    const zhReadyHtml = renderToStaticMarkup(
-      createElement(TriageInboxPanel, {
-        visible: true,
-        items: [analyzedItem],
-        onRefresh: vi.fn(),
-        onOpenTaskTab: vi.fn(),
-        onOpenNativeByRowId: vi.fn(),
-        onBoardChanged: vi.fn(),
-        onToast: vi.fn()
-      })
-    )
+    const zhReadyHtml = renderPanel(analyzedItem)
     expect(zhReadyHtml).toContain('写入共享目录文档')
     expect(zhReadyHtml).toContain('补跑端到端校验')
     expect(zhReadyHtml).toContain('data-ready-close-pills=""')
@@ -427,64 +420,40 @@ describe('Ready-review triage analysis with Main Chat model, Tag/Task context, a
 
     // 3. English locale has zero Han characters
     setLanguagePreference('en')
-    const enReadyHtml = renderToStaticMarkup(
-      createElement(TriageInboxPanel, {
-        visible: true,
-        items: [
+    const enReadyHtml = renderPanel({
+      ...analyzedItem,
+      analysis: {
+        ...analyzedItem.analysis!,
+        blockerSummary: 'API and tests pass; update shared docs before unlocking downstream.',
+        riskReason: 'Routine delivery check',
+        recommendedReply: 'Write the API contract to the shared folder.',
+        quickOptions: [
           {
-            ...analyzedItem,
-            analysis: {
-              ...analyzedItem.analysis!,
-              blockerSummary: 'API and tests pass; update shared docs before unlocking downstream.',
-              riskReason: 'Routine delivery check',
-              recommendedReply: 'Write the API contract to the shared folder.',
-              quickOptions: [
-                {
-                  id: 'opt-0',
-                  label: 'Update shared docs',
-                  description: 'Unblock downstream frontend task',
-                  reply: 'Write the API contract to the shared folder.',
-                  action: 'reply',
-                  recommended: true
-                }
-              ]
-            }
+            id: 'opt-0',
+            label: 'Update shared docs',
+            description: 'Unblock downstream frontend task',
+            reply: 'Write the API contract to the shared folder.',
+            action: 'reply',
+            recommended: true
           }
-        ],
-        onRefresh: vi.fn(),
-        onOpenTaskTab: vi.fn(),
-        onOpenNativeByRowId: vi.fn(),
-        onBoardChanged: vi.fn(),
-        onToast: vi.fn()
-      })
-    )
+        ]
+      }
+    })
     expect(enReadyHtml).toContain('Update shared docs')
     expect(enReadyHtml).toContain('data-ready-close-pills=""')
     expect(enReadyHtml).not.toMatch(/\p{Script=Han}/u)
 
     // 4. When readyToAccept=true and quickOptions is empty: omits radio cards and highlights green close pill
     setLanguagePreference('zh-CN')
-    const acceptReadyHtml = renderToStaticMarkup(
-      createElement(TriageInboxPanel, {
-        visible: true,
-        items: [
-          {
-            ...analyzedItem,
-            analysis: {
-              ...analyzedItem.analysis!,
-              readyToAccept: true,
-              recommendedReply: '',
-              quickOptions: []
-            }
-          }
-        ],
-        onRefresh: vi.fn(),
-        onOpenTaskTab: vi.fn(),
-        onOpenNativeByRowId: vi.fn(),
-        onBoardChanged: vi.fn(),
-        onToast: vi.fn()
-      })
-    )
+    const acceptReadyHtml = renderPanel({
+      ...analyzedItem,
+      analysis: {
+        ...analyzedItem.analysis!,
+        readyToAccept: true,
+        recommendedReply: '',
+        quickOptions: []
+      }
+    })
     expect(acceptReadyHtml).not.toContain('role="radio"')
     expect(acceptReadyHtml).toContain('bg-[#16A34A]')
     expect(acceptReadyHtml).toContain('仅验收完成，保留 Worktree')

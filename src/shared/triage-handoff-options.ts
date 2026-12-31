@@ -171,18 +171,18 @@ export function buildTriageHandoffOptions(item: TriageQueueItem): HandoffOptionC
 
   // 2. Ready for acceptance / review (AI contextual options when analyzed, deterministic fallback otherwise)
   if (item.category === 'ready_review' || item.category === 'answered') {
-    if (item.analysis && item.analysis.quickOptions.length > 0) {
+    if (item.analysis?.quickOptions.length) {
       const readyToAccept = item.analysis.readyToAccept === true
-      for (const opt of item.analysis.quickOptions) {
-        list.push({
+      return assignKeys(
+        item.analysis.quickOptions.map((opt) => ({
           label: opt.label,
           description: opt.description,
           action: opt.action ?? 'reply',
           replyText: opt.reply,
           recommended: readyToAccept ? false : opt.recommended
-        })
-      }
-      return assignKeys(list, { allowNoRecommended: readyToAccept })
+        })),
+        { allowNoRecommended: readyToAccept }
+      )
     }
 
     const closeOptions = buildReadyReviewCloseOptions(item)
@@ -192,25 +192,18 @@ export function buildTriageHandoffOptions(item: TriageQueueItem): HandoffOptionC
       auto.prState !== 'merged' &&
       auto.prCiStatus === 'failing'
     ) {
-      list.push({
-        label: t('核对交付物'),
-        description: t('请智能体列出结果、文件位置及尚未完成的验收项'),
-        action: 'reply',
-        replyText: t(
-          '请只核对本轮已有交付物，列出结果、文件位置、验证证据和未完成项。不要修改文件、重跑或推送。'
-        ),
-        recommended: true
-      })
-      for (const closeOpt of closeOptions) {
-        list.push({
-          label: closeOpt.label,
-          description: closeOpt.description,
-          action: closeOpt.action,
-          replyText: closeOpt.replyText,
-          recommended: false
-        })
-      }
-      return assignKeys(list)
+      return assignKeys([
+        {
+          label: t('核对交付物'),
+          description: t('请智能体列出结果、文件位置及尚未完成的验收项'),
+          action: 'reply',
+          replyText: t(
+            '请只核对本轮已有交付物，列出结果、文件位置、验证证据和未完成项。不要修改文件、重跑或推送。'
+          ),
+          recommended: true
+        },
+        ...closeOptions.map(({ key: _key, ...rest }) => ({ ...rest, recommended: false }))
+      ])
     }
     return closeOptions
   }

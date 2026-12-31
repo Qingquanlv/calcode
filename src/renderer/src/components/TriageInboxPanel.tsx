@@ -257,31 +257,24 @@ export function TriageInboxPanel({
 
   const activeItem = activeIndex >= 0 ? visibleItems[activeIndex] : null
 
-  const options = useMemo<HandoffOptionCardItem[]>(
-    () => (activeItem ? buildTriageHandoffOptions(activeItem) : []),
-    [activeItem]
+  const isSessionItem = Boolean(activeItem && activeItem.hasSession && activeItem.tool !== 'event')
+  const isReadyProfile = Boolean(
+    activeItem && (activeItem.category === 'ready_review' || activeItem.category === 'answered')
   )
+  const isReadySession = isSessionItem && isReadyProfile
 
-  const isActiveReadySession = Boolean(
-    activeItem &&
-      activeItem.hasSession &&
-      activeItem.tool !== 'event' &&
-      (activeItem.category === 'ready_review' || activeItem.category === 'answered')
-  )
-
-  const cardOptions = useMemo<HandoffOptionCardItem[]>(
-    () =>
-      isActiveReadySession
-        ? activeItem?.analysis && activeItem.analysis.quickOptions.length > 0
-          ? options
-          : []
-        : options,
-    [activeItem?.analysis, isActiveReadySession, options]
-  )
+  const cardOptions = useMemo<HandoffOptionCardItem[]>(() => {
+    if (!activeItem) return []
+    if (isReadySession && !activeItem.analysis?.quickOptions.length) return []
+    return buildTriageHandoffOptions(activeItem)
+  }, [activeItem, isReadySession])
 
   const recommendedKey = useMemo(
-    () => cardOptions.find((o) => o.recommended)?.key ?? cardOptions[0]?.key ?? 'CUSTOM',
-    [cardOptions]
+    () =>
+      activeItem?.analysis?.readyToAccept
+        ? 'CUSTOM'
+        : (cardOptions.find((o) => o.recommended)?.key ?? cardOptions[0]?.key ?? 'CUSTOM'),
+    [activeItem?.analysis?.readyToAccept, cardOptions]
   )
 
   // Sync local card state when focused item changes
@@ -312,7 +305,7 @@ export function TriageInboxPanel({
     }
   }, [allAvailableItems])
 
-  // On-demand isolated pre-analysis for open blockers (questioning, error, waiting_human)
+  // On-demand isolated pre-analysis for open blockers and ready-review cards
   useEffect(() => {
     if (!visible || collapsed || !activeItem) return
     if (!shouldAutoAnalyzeTriageItem(activeItem)) return
@@ -879,18 +872,13 @@ export function TriageInboxPanel({
   const headerItem = activeItem ?? allAvailableItems[0]
   const hasAnyBounceError = allAvailableItems.some((i) => Boolean(i.lastReplyError))
   const auto = activeItem?.automation ?? null
-  const isSessionItem = Boolean(activeItem && activeItem.hasSession && activeItem.tool !== 'event')
-  const isReadyProfile = Boolean(
-    activeItem && (activeItem.category === 'ready_review' || activeItem.category === 'answered')
-  )
   const isErrorProfile = Boolean(activeItem && isErrorRecoveryCategory(activeItem.category))
   const activeToolMeta = activeItem ? getToolLabel(activeItem.tool) : null
   const activeCategoryMeta = activeItem ? getCategoryMeta(activeItem) : null
   const decisionQuestion = activeItem ? resolveTriageDecisionQuestion(activeItem) : ''
 
-  const isReadySessionCard = isActiveReadySession
   const readyCloseOptions =
-    isReadySessionCard && activeItem ? buildReadyReviewCloseOptions(activeItem) : []
+    isReadySession && activeItem ? buildReadyReviewCloseOptions(activeItem) : []
 
   const isCustomSelected = selectedOptionKey === 'CUSTOM'
   const chosenOption = isCustomSelected
@@ -1437,79 +1425,50 @@ export function TriageInboxPanel({
                 </div>
 
                 {/* Minimal Clean Footer */}
-                {isReadySessionCard ? (
-                  <div className="pt-1.5 border-t border-[#F2F3F5] space-y-1.5">
-                    <div
-                      data-ready-close-pills=""
-                      className="flex items-center justify-between gap-1.5 flex-wrap"
+                <div
+                  {...(isReadySession ? { 'data-ready-close-pills': '' } : {})}
+                  className="pt-1.5 border-t border-[#F2F3F5] flex items-center justify-between gap-2 flex-wrap"
+                >
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {isReadySession &&
+                      readyCloseOptions.map((pill) => {
+                        const isPrimaryClose =
+                          pill.recommended &&
+                          (activeItem.analysis?.readyToAccept === true ||
+                            (cardOptions.length === 0 && !customText.trim()))
+                        return (
+                          <button
+                            key={pill.action}
+                            type="button"
+                            disabled={isBusy}
+                            title={pill.description}
+                            onClick={() => void executeOption(activeItem, pill)}
+                            className={`h-[26px] px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                              isPrimaryClose
+                                ? 'bg-[#16A34A] hover:bg-[#15803D] text-white'
+                                : pill.action === 'create_pr'
+                                  ? 'bg-[#EEF3FF] hover:bg-[#E0EAFF] text-[#245BDB] border border-[#D4E2FF]'
+                                  : 'bg-[#F5F6F7] hover:bg-[#EBEDF0] text-[#1F2329] border border-[#DEE0E3]'
+                            }`}
+                          >
+                            {(pill.action === 'complete' ||
+                              pill.action === 'complete_keep_worktree') && (
+                              <Check className="w-3 h-3 shrink-0" />
+                            )}
+                            <span>{pill.label}</span>
+                          </button>
+                        )
+                      })}
+                    <button
+                      type="button"
+                      onClick={() => void handleDismiss(activeItem, false)}
+                      className={`h-[26px] px-2 ${isReadySession ? 'rounded-full' : 'rounded-md'} text-[11.5px] text-[#646A73] hover:text-[#1F2329] hover:bg-[#F2F4F7] cursor-pointer transition-colors`}
                     >
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        {readyCloseOptions.map((pill) => {
-                          const isPrimaryClose =
-                            pill.recommended &&
-                            (activeItem.analysis?.readyToAccept === true ||
-                              (cardOptions.length === 0 && !customText.trim()))
-                          return (
-                            <button
-                              key={pill.action}
-                              type="button"
-                              disabled={isBusy}
-                              title={pill.description}
-                              onClick={() => void executeOption(activeItem, pill)}
-                              className={`h-[26px] px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
-                                isPrimaryClose
-                                  ? 'bg-[#16A34A] hover:bg-[#15803D] text-white'
-                                  : pill.action === 'create_pr'
-                                    ? 'bg-[#EEF3FF] hover:bg-[#E0EAFF] text-[#245BDB] border border-[#D4E2FF]'
-                                    : 'bg-[#F5F6F7] hover:bg-[#EBEDF0] text-[#1F2329] border border-[#DEE0E3]'
-                              }`}
-                            >
-                              {(pill.action === 'complete' ||
-                                pill.action === 'complete_keep_worktree') && (
-                                <Check className="w-3 h-3 shrink-0" />
-                              )}
-                              <span>{pill.label}</span>
-                            </button>
-                          )
-                        })}
-                        <button
-                          type="button"
-                          onClick={() => void handleDismiss(activeItem, false)}
-                          className="h-[26px] px-2 rounded-full text-[11.5px] text-[#646A73] hover:text-[#1F2329] hover:bg-[#F2F4F7] cursor-pointer transition-colors"
-                        >
-                          {t('忽略')}
-                        </button>
-                      </div>
-
-                      {(chosenOption || customText.trim().length > 0) && (
-                        <button
-                          type="button"
-                          disabled={!canSubmit}
-                          onClick={() => void handleSubmitSelection()}
-                          className="h-[28px] px-3 rounded-lg bg-[#245BDB] hover:bg-[#1E4EC2] text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
-                        >
-                          {isBusy ? (
-                            <Loader2 className="w-3 h-3 animate-spin" />
-                          ) : (
-                            <CornerDownLeft className="w-3 h-3" />
-                          )}
-                          <span>{primaryCta.label}</span>
-                        </button>
-                      )}
-                    </div>
+                      {t('忽略')}
+                    </button>
                   </div>
-                ) : (
-                  <div className="pt-1.5 border-t border-[#F2F3F5] flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => void handleDismiss(activeItem, false)}
-                        className="h-[26px] px-2 rounded-md text-[11.5px] text-[#646A73] hover:text-[#1F2329] hover:bg-[#F2F4F7] cursor-pointer transition-colors"
-                      >
-                        {t('忽略')}
-                      </button>
-                    </div>
 
+                  {(!isReadySession || chosenOption || customText.trim().length > 0) && (
                     <button
                       type="button"
                       disabled={!canSubmit}
@@ -1529,8 +1488,8 @@ export function TriageInboxPanel({
                       )}
                       <span>{primaryCta.label}</span>
                     </button>
-                  </div>
-                )}
+                  )}
+                </div>
               </div>
             )}
           </div>
