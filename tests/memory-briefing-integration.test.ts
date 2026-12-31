@@ -174,21 +174,6 @@ describe('Memory and briefings', () => {
     expect(briefing.topActions[0].reason).not.toContain('立即解锁')
   })
 
-  it('the advertised 20 percent review buffer should remain available after packing a window', () => {
-    const [item] = f.triage().listQueue()
-    const questions = Array.from({ length: 5 }, (_, i) => ({
-      ...item, taskKey: 'task-' + i, sessionId: 'sample-' + i, itemId: 'item-' + i, rowId: 'row-' + i
-    }))
-    const agenda = buildReviewAgenda({
-      ...workSnapshot(f.db), events: [
-        { eventId: 'sample-window', title: 'Review', startAt: now, endAt: at(25), reviewScope: 'all' }
-      ]
-    }, questions, now)
-    const [window] = agenda.windows
-    expect(window.bufferMinutes).toBe(5)
-    expect(window.used).toBeLessThanOrEqual(20)
-  })
-
   it('silent policy suppresses nudges and balanced policy enforces cooldown on explicit evaluation', async () => {
     const svc = service(f.triage().listQueue())
     expect(await svc.evaluateProactiveTick({ nowMs: now, proactivity: 'silent' }))

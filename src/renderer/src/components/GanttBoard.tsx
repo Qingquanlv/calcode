@@ -1,4 +1,4 @@
-import { MyTime, type Workbench } from './Workbench'
+import type { Workbench } from './Workbench'
 import { readGanttPlans } from '../utils/calendar-snapshot'
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../../shared/i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -35,7 +35,6 @@ export interface GanttViewport {
 export interface GanttBoardProps {
   attentionOnly?: boolean
   workbench?: Workbench
-  onWorkEvent?: (time:number,id:string)=>void
   lastViewport?: React.RefObject<GanttViewport | null>
   sidebar: HTMLDivElement | null
   refreshTick: number
@@ -160,7 +159,7 @@ function GanttDatePicker({
 }
 
 export const GanttBoard = memo(function GanttBoard({
-  workbench, onWorkEvent, attentionOnly,
+  workbench, attentionOnly,
   lastViewport,
   sidebar,
   refreshTick,
@@ -737,7 +736,6 @@ export const GanttBoard = memo(function GanttBoard({
           <span className="hidden @min-[960px]:inline-flex items-center gap-1.5 pl-2">
             <span aria-hidden="true" className="w-3.5 h-2.5 rounded-sm border border-dashed border-primary-bright bg-primary/10" />
             {t('日历计划')}
-            <span className="w-3.5 h-2.5 rounded-sm bg-[#B7A2ED]" />{t('人工安排')}
           </span>
         </div>
 
@@ -928,8 +926,6 @@ export const GanttBoard = memo(function GanttBoard({
             />
           </div>
 
-          {workbench && <MyTime work={workbench} left={isLeftCollapsed ? COLLAPSED_LEFT_WIDTH : leftWidth}
-            scroll={scrollLeft} width={totalWidthPx} start={rangeStart} end={rangeEnd} onEvent={onWorkEvent ?? onOpenCalendar}/>}
           {/* Unified Vertical Scroll Container for Left Cards + Right Gantt Cards */}
           <div
             ref={verticalRef}
@@ -1004,8 +1000,7 @@ export const GanttBoard = memo(function GanttBoard({
           </div>
           {workbench && <div className="flex shrink-0 items-center flex-wrap gap-x-3 gap-y-1 px-3 py-2.5 text-[11px] text-text-secondary bg-white border-t border-[#E1E4EA]">
             {[[t('日历计划'),'border border-dashed border-primary-bright bg-primary/10'],
-              [t('AI 执行'),'bg-[#3370FF]'],[t('等我处理'),'bg-[repeating-linear-gradient(135deg,#FFD198_0_3px,#FFF5E6_3px_6px)]'],
-              [t('人工安排'),'bg-[#B7A2ED]'],[t('预计验收'),'bg-[repeating-linear-gradient(135deg,#B7A2ED_0_3px,#F1ECFF_3px_6px)]']
+              [t('AI 执行'),'bg-[#3370FF]'],[t('等我处理'),'bg-[repeating-linear-gradient(135deg,#FFD198_0_3px,#FFF5E6_3px_6px)]']
             ].map(([name,style])=><span key={name} className="flex items-center gap-1">
               <span className={`w-3.5 h-2.5 rounded-sm ${style}`}/>{name}</span>)}
             <button className="ml-auto cursor-pointer text-primary" onClick={()=>{

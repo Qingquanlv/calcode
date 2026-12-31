@@ -1,7 +1,7 @@
 import { useChiefOfStaffNudges } from './hooks/useChiefOfStaff'
 import { QuotaBar } from './components/QuotaBar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { ALL_REVIEWS, AttentionChips, useWorkbench } from './components/Workbench'
+import { AttentionChips, useWorkbench } from './components/Workbench'
 import type { WorkTask } from '../../shared/workbench'
 import calcodeIcon from './assets/calcode.svg'
 import { AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
@@ -581,11 +581,8 @@ export function App() {
   const toggleAttention = useCallback(() => {
     setBoardFilters({ statusFilter: [...ALL_STATUS_VALUES] })
     setAttentionOnly(!attentionOnly)
-    if (!attentionOnly) workbench.open('review', ALL_REVIEWS)
+    if (!attentionOnly) workbench.open('review')
   }, [attentionOnly, setBoardFilters, workbench.open])
-  const openReviewWindow = useCallback((id: string, entry?: string) => {
-    workbench.open('review', id, entry)
-  }, [workbench.open])
   useEffect(() => {
     if (chatDraftInjection) workbench.open('main')
   }, [chatDraftInjection, workbench.open])
@@ -1369,8 +1366,6 @@ export function App() {
           <div ref={center} className="flex-1 flex min-w-0 h-full overflow-hidden">
             {activeSection === 'calendar' ? (
               <CalendarView
-                reviewWindows={workbench.agenda.windows}
-                onReviewWindow={openReviewWindow}
                 createOnOpen={createOnOpen}
                 onCreateOpened={()=>setCreateOnOpen(false)}
                 sidebar={showMonth ? calendarSlot : null}
@@ -1463,7 +1458,6 @@ export function App() {
                 <GanttBoard
                   attentionOnly={attentionOnly}
                   workbench={workbench}
-                  onWorkEvent={handleOpenCalendarDateFromTriage}
                   lastViewport={ganttViewport}
                   sidebar={showMonth ? calendarSlot : null}
                   refreshTick={calendarRefreshTick}

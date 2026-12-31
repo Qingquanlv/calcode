@@ -233,7 +233,6 @@ export function CalendarEventModal({
 
   const [title, setTitle] = useState(savedEvent?.title ?? '')
   const [priority, setPriority] = useState<TaskPriority>(savedPriority)
-  const [reviewScope, setReviewScope] = useState('')
   const [allDay, setAllDay] = useState(false)
   const [startStr, setStartStr] = useState('')
   const [endStr, setEndStr] = useState('')
@@ -442,7 +441,6 @@ export function CalendarEventModal({
     setUnlinkedProjectName(savedUnlinkedName)
     setSelectedTagId(savedAutomation?.tagId ?? null)
     setFallbackTagName(savedAutomation?.tagName ?? null)
-    setReviewScope(savedEvent?.reviewScope || '')
     setTitle(savedEvent?.title ?? '')
     setPriority(savedAutomation?.priority ?? 'P1')
     setNotes(savedEvent?.notes ?? '')
@@ -802,16 +800,12 @@ export function CalendarEventModal({
       setError(t('结束时间不能早于开始时间'))
       return
     }
-    if (reviewScope && (endAt <= startAt || allDay || initialAutomation)) {
-      setError(t('集中验收仅适用于不含自动化任务的分时日程'))
-      return
-    }
-    if (!reviewScope && effectiveCreateWorktree && !baseBranch.trim()) {
+    if (effectiveCreateWorktree && !baseBranch.trim()) {
       setError(t('已勾选新增 Worktree，请选择源分支'))
       return
     }
 
-    const automationInput = reviewScope ? null : buildAutomationPayload(startAt)
+    const automationInput = buildAutomationPayload(startAt)
 
     setSubmitting(true)
     setError(null)
@@ -823,8 +817,7 @@ export function CalendarEventModal({
             baseEventId: initialEvent.baseEventId,
             occurrenceAt: initialEvent.occurrenceAt,
             span: isRecurring ? span : 'thisEvent',
-            ...(reviewScope || savedEvent?.reviewScope ? { reviewScope: reviewScope || null } : {}),
-            projectName: reviewScope ? undefined : effectiveProjectName,
+            projectName: effectiveProjectName,
             title: cleanTitle,
             startAt,
             endAt,
@@ -837,8 +830,7 @@ export function CalendarEventModal({
       } else {
         await onCreate(
           {
-            ...(reviewScope || savedEvent?.reviewScope ? { reviewScope: reviewScope || null } : {}),
-            projectName: reviewScope ? undefined : effectiveProjectName,
+            projectName: effectiveProjectName,
             title: cleanTitle,
             startAt,
             endAt,
@@ -984,7 +976,6 @@ export function CalendarEventModal({
             </div>
           )}
 
-          {!reviewScope && <>
           {/* Execution Host Selector (Local Primary vs Remote SSH Workers) */}
           {(remoteWorkers.length > 0 || selectedWorkerId) && (
             <div className="space-y-1">
@@ -1698,7 +1689,6 @@ export function CalendarEventModal({
             )}
           </div>
 
-          </>}
           {/* Event Title & Task Priority */}
           <div className="space-y-1">
             <div className="flex items-center justify-between gap-2">
@@ -1706,7 +1696,6 @@ export function CalendarEventModal({
               <div
                 role="group"
                 aria-label={t('优先级')}
-                hidden={!!reviewScope}
                 data-task-priority-picker=""
                 className="inline-flex items-center gap-0.5 rounded-lg border border-[#E5E7EB] bg-[#F5F6F7] p-0.5"
               >
@@ -1751,28 +1740,11 @@ export function CalendarEventModal({
             />
           </div>
 
-          {!initialAutomation && !allDay && (
-            <label className="flex items-center justify-between gap-2 text-xs text-[#646A73]">
-              {t('日程用途')}
-              <select className="min-w-0 max-w-3/4 rounded-md px-2 py-1.5 border border-[#DEE0E3] text-violet-700"
-                value={reviewScope} disabled={isReadOnly} onChange={e => {
-                  setReviewScope(e.target.value)
-                  if (e.target.value && !title.trim()) setTitle(t('集中验收'))
-                }}>
-                <option value="">{t('普通日程或任务')}</option>
-                <option value="all">{t('集中验收 · 全部任务')}</option>
-                {projects.map(project => <option key={project.id} value={`project:${project.id}`}>
-                  {t('集中验收 · 项目 {0}',project.name)}</option>)}
-                {tags.map(tag => <option key={tag.id} value={`tag:${tag.id}`}>
-                  {t('集中验收 · 标签 {0}',[tag.projectName,tag.name].filter(Boolean).join(' / '))}</option>)}
-              </select>
-            </label>
-          )}
           {/* All-day toggle */}
           <label className="inline-flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
-              disabled={isReadOnly || !!reviewScope}
+              disabled={isReadOnly}
               checked={allDay}
               onChange={handleToggleAllDay}
               className="rounded border-[#DEE0E3] text-[#245BDB]"
@@ -1807,7 +1779,7 @@ export function CalendarEventModal({
           </div>
 
           {/* Agent & Automation Section */}
-          {!reviewScope && <div className="p-3 rounded-xl bg-[#FAFBFD] border border-[#EBEDF0] space-y-3">
+          <div className="p-3 rounded-xl bg-[#FAFBFD] border border-[#EBEDF0] space-y-3">
             <div className="space-y-1">
               <label className="font-medium text-[#646A73] inline-flex items-center gap-1.5">
                 <Bot className="w-3.5 h-3.5 text-[#8F959E]" />
@@ -2118,7 +2090,7 @@ export function CalendarEventModal({
             )}
             {/* Preserve retry warnings and queue status alongside unsaved edits. */}
             {(!initialAutomation?.agentTool || initialAutomation.status !== 'pending') && launchHint}
-          </div>}
+          </div>
 
           {/* Target Calendar (macOS EventKit only; non-macOS stores events locally in SQLite) */}
           {isMacPlatform() && (

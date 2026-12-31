@@ -15,7 +15,6 @@ export interface TriageDockBinding {
   onClearTagFilter?: () => void
   focusItemKey?: string | null
   onSelectItem?: (item: TriageQueueItem) => void
-  reviewWindowLabel?: string | null
   etrByItemId?: ReadonlyMap<string, string>
   onResolved?: (item: TriageQueueItem, action: string, receipt: { ok: boolean }) => void
 }
@@ -66,7 +65,6 @@ export function TriageDockHeader({
   firstVisibleTagName,
   onClearTagFilter,
   hasAnyBounceError,
-  reviewWindowLabel,
   showQueueList,
   onToggleQueueList,
   onStep,
@@ -89,7 +87,6 @@ export function TriageDockHeader({
   firstVisibleTagName?: string | null
   onClearTagFilter?: () => void
   hasAnyBounceError: boolean
-  reviewWindowLabel?: string | null
   showQueueList: boolean
   onToggleQueueList: () => void
   onStep: (delta: -1 | 1) => void
@@ -188,12 +185,6 @@ export function TriageDockHeader({
       </div>
 
       <div className="flex items-center gap-1 shrink-0">
-        {!collapsed && reviewWindowLabel && (
-          <span className="px-1.5 py-0.5 rounded bg-[#F0EBFF] text-[#6B3FD1] text-[10.5px] font-medium tabular-nums">
-            {reviewWindowLabel}
-          </span>
-        )}
-
         {!collapsed && visibleCount > 1 && (
           <>
             <button

@@ -314,7 +314,7 @@ export function buildReviewRecommendationsHandoffPrompt(params: {
   })
 
   const closingInstruction = t(
-    '请把以上提效改进建议落地到我接下来的工作流：先查看接下来日历安排与空档，结合当前并发度（峰值 {0}）与流效率（{1}），按这些方法帮我调整后续日历（例如拆小超长块、控制并行数、插入集中验收窗口、为冲突任务补前置依赖）；其中适合长期复用的协作规矩请单独列出，等我确认后再写入记忆。修改日历前先让我预览方案。',
+    '请把以上提效改进建议落地到我接下来的工作流：先查看接下来日历安排与空档，结合当前并发度（峰值 {0}）与流效率（{1}），按这些方法帮我调整后续日历（例如拆小超长块、控制并行数、为冲突任务补前置依赖）；其中适合长期复用的协作规矩请单独列出，等我确认后再写入记忆。修改日历前先让我预览方案。',
     snapshot.flow.peakAgentConcurrency,
     formatFlowEfficiency(snapshot.flow)
   )
