@@ -59,7 +59,14 @@ export async function buildSingleFileWorker() {
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isMain = (() => {
+  if (!process.argv[1]) return false
+  const a = resolve(process.argv[1])
+  const b = resolve(fileURLToPath(import.meta.url))
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+})()
+
+if (isMain) {
   const res = await buildSingleFileWorker()
   console.log(
     `Built single-file worker out/worker/${OUT_FILE} (${(res.bytes / 1024).toFixed(1)} KB, sha256:${res.sha256.slice(0, 12)})`

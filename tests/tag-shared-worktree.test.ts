@@ -41,6 +41,7 @@ function createTempGitRepo(): { baseDir: string; repoPath: string; worktreesRoot
   execFileSync('git', ['init', '-b', 'main', repoPath], { stdio: 'ignore' })
   git(repoPath, ['config', 'user.name', 'Test User'])
   git(repoPath, ['config', 'user.email', 'test@example.com'])
+  git(repoPath, ['config', 'core.autocrlf', 'false'])
   writeFileSync(join(repoPath, 'README.md'), 'hello\n', 'utf8')
   git(repoPath, ['add', '.'])
   git(repoPath, ['commit', '-m', 'init'])
@@ -129,7 +130,7 @@ describe('tag-shared worktree deterministic naming & Git lifecycle', () => {
     ])
     expect(second).toEqual(first)
     expect(third).toEqual(first)
-    expect(readFileSync(join(first.worktreePath, 'draft.txt'), 'utf8')).toBe('unsaved draft\n')
+    expect(readFileSync(join(first.worktreePath, 'draft.txt'), 'utf8').trim()).toBe('unsaved draft')
 
     // 3. Remove the worktree directory while preserving the local branch -> next launch remounts existing branch with prior commit intact
     const removed = await removeGitWorktree({
@@ -152,7 +153,7 @@ describe('tag-shared worktree deterministic naming & Git lifecycle', () => {
     })
     expect(remounted).toEqual(first)
     expect(existsSync(remounted.worktreePath)).toBe(true)
-    expect(readFileSync(join(remounted.worktreePath, 'feature.txt'), 'utf8')).toBe('v1\n')
+    expect(readFileSync(join(remounted.worktreePath, 'feature.txt'), 'utf8').trim()).toBe('v1')
   })
 })
 
