@@ -578,6 +578,7 @@ export interface HandoffDecisionReceipt {
 
 export interface TriageAnalysisResult {
   blockerSummary: string
+  readyToAccept?: boolean
   riskLevel: TriageRiskLevel
   riskReason: string
   recommendedReply: string

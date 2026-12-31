@@ -25,6 +25,7 @@ import type {
   TriageStateTool
 } from '../../../shared/types'
 import {
+  buildReadyReviewCloseOptions,
   buildTriageHandoffOptions,
   resolveTriageDecisionQuestion,
   shouldAutoAnalyzeTriageItem,
@@ -256,14 +257,24 @@ export function TriageInboxPanel({
 
   const activeItem = activeIndex >= 0 ? visibleItems[activeIndex] : null
 
-  const options = useMemo<HandoffOptionCardItem[]>(
-    () => (activeItem ? buildTriageHandoffOptions(activeItem) : []),
-    [activeItem]
+  const isSessionItem = Boolean(activeItem && activeItem.hasSession && activeItem.tool !== 'event')
+  const isReadyProfile = Boolean(
+    activeItem && (activeItem.category === 'ready_review' || activeItem.category === 'answered')
   )
+  const isReadySession = isSessionItem && isReadyProfile
+
+  const cardOptions = useMemo<HandoffOptionCardItem[]>(() => {
+    if (!activeItem) return []
+    if (isReadySession && !activeItem.analysis?.quickOptions.length) return []
+    return buildTriageHandoffOptions(activeItem)
+  }, [activeItem, isReadySession])
 
   const recommendedKey = useMemo(
-    () => options.find((o) => o.recommended)?.key ?? options[0]?.key ?? 'CUSTOM',
-    [options]
+    () =>
+      activeItem?.analysis?.readyToAccept
+        ? 'CUSTOM'
+        : (cardOptions.find((o) => o.recommended)?.key ?? cardOptions[0]?.key ?? 'CUSTOM'),
+    [activeItem?.analysis?.readyToAccept, cardOptions]
   )
 
   // Sync local card state when focused item changes
@@ -294,7 +305,7 @@ export function TriageInboxPanel({
     }
   }, [allAvailableItems])
 
-  // On-demand isolated pre-analysis for open blockers (questioning, error, waiting_human)
+  // On-demand isolated pre-analysis for open blockers and ready-review cards
   useEffect(() => {
     if (!visible || collapsed || !activeItem) return
     if (!shouldAutoAnalyzeTriageItem(activeItem)) return
@@ -851,7 +862,7 @@ export function TriageInboxPanel({
       })
       return
     }
-    const chosen = options.find((o) => o.key === selectedOptionKey) ?? options[0]
+    const chosen = cardOptions.find((o) => o.key === selectedOptionKey) ?? cardOptions[0]
     if (!chosen) return
     await executeOption(activeItem, chosen)
   }
@@ -861,19 +872,18 @@ export function TriageInboxPanel({
   const headerItem = activeItem ?? allAvailableItems[0]
   const hasAnyBounceError = allAvailableItems.some((i) => Boolean(i.lastReplyError))
   const auto = activeItem?.automation ?? null
-  const isSessionItem = Boolean(activeItem && activeItem.hasSession && activeItem.tool !== 'event')
-  const isReadyProfile = Boolean(
-    activeItem && (activeItem.category === 'ready_review' || activeItem.category === 'answered')
-  )
   const isErrorProfile = Boolean(activeItem && isErrorRecoveryCategory(activeItem.category))
   const activeToolMeta = activeItem ? getToolLabel(activeItem.tool) : null
   const activeCategoryMeta = activeItem ? getCategoryMeta(activeItem) : null
   const decisionQuestion = activeItem ? resolveTriageDecisionQuestion(activeItem) : ''
 
+  const readyCloseOptions =
+    isReadySession && activeItem ? buildReadyReviewCloseOptions(activeItem) : []
+
   const isCustomSelected = selectedOptionKey === 'CUSTOM'
   const chosenOption = isCustomSelected
     ? null
-    : (options.find((o) => o.key === selectedOptionKey) ?? options[0] ?? null)
+    : (cardOptions.find((o) => o.key === selectedOptionKey) ?? cardOptions[0] ?? null)
   const isBusy = busyAction !== null || (activeItem !== null && sendingId === activeItem.itemId)
   const canSubmit = !isBusy && (isCustomSelected ? customText.trim().length > 0 : Boolean(chosenOption))
 
@@ -1226,7 +1236,9 @@ export function TriageInboxPanel({
                       <div className="pl-5 text-[11px] text-[#245BDB] flex items-center gap-1.5">
                         <Loader2 className="w-3 h-3 animate-spin shrink-0" />
                         <span className="truncate">
-                          {t('主 Agent 正在分析卡点并生成 A/B/C 选项…')}
+                          {isReadyProfile
+                            ? t('主 Agent 正在结合标签与任务上下文分析下一步选项…')
+                            : t('主 Agent 正在分析卡点并生成 A/B/C 选项…')}
                         </span>
                       </div>
                     )}
@@ -1312,7 +1324,7 @@ export function TriageInboxPanel({
 
                 {/* Cursor-Style Vertical A / B / C Option List + Inline Manual Custom Input */}
                 <div role="radiogroup" aria-label={t('决策选项')} className="space-y-1.5">
-                  {options.map((opt) => {
+                  {cardOptions.map((opt) => {
                     const selected = !isCustomSelected && chosenOption?.key === opt.key
                     return (
                       <button
@@ -1413,36 +1425,70 @@ export function TriageInboxPanel({
                 </div>
 
                 {/* Minimal Clean Footer */}
-                <div className="pt-1.5 border-t border-[#F2F3F5] flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1">
+                <div
+                  {...(isReadySession ? { 'data-ready-close-pills': '' } : {})}
+                  className="pt-1.5 border-t border-[#F2F3F5] flex items-center justify-between gap-2 flex-wrap"
+                >
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {isReadySession &&
+                      readyCloseOptions.map((pill) => {
+                        const isPrimaryClose =
+                          pill.recommended &&
+                          (activeItem.analysis?.readyToAccept === true ||
+                            (cardOptions.length === 0 && !customText.trim()))
+                        return (
+                          <button
+                            key={pill.action}
+                            type="button"
+                            disabled={isBusy}
+                            title={pill.description}
+                            onClick={() => void executeOption(activeItem, pill)}
+                            className={`h-[26px] px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                              isPrimaryClose
+                                ? 'bg-[#16A34A] hover:bg-[#15803D] text-white'
+                                : pill.action === 'create_pr'
+                                  ? 'bg-[#EEF3FF] hover:bg-[#E0EAFF] text-[#245BDB] border border-[#D4E2FF]'
+                                  : 'bg-[#F5F6F7] hover:bg-[#EBEDF0] text-[#1F2329] border border-[#DEE0E3]'
+                            }`}
+                          >
+                            {(pill.action === 'complete' ||
+                              pill.action === 'complete_keep_worktree') && (
+                              <Check className="w-3 h-3 shrink-0" />
+                            )}
+                            <span>{pill.label}</span>
+                          </button>
+                        )
+                      })}
                     <button
                       type="button"
                       onClick={() => void handleDismiss(activeItem, false)}
-                      className="h-[26px] px-2 rounded-md text-[11.5px] text-[#646A73] hover:text-[#1F2329] hover:bg-[#F2F4F7] cursor-pointer transition-colors"
+                      className={`h-[26px] px-2 ${isReadySession ? 'rounded-full' : 'rounded-md'} text-[11.5px] text-[#646A73] hover:text-[#1F2329] hover:bg-[#F2F4F7] cursor-pointer transition-colors`}
                     >
                       {t('忽略')}
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={!canSubmit}
-                    onClick={() => void handleSubmitSelection()}
-                    className={`h-[28px] px-3 rounded-lg text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
-                      primaryCta.tone === 'green'
-                        ? 'bg-[#16A34A] hover:bg-[#15803D]'
-                        : 'bg-[#245BDB] hover:bg-[#1E4EC2]'
-                    }`}
-                  >
-                    {isBusy ? (
-                      <Loader2 className="w-3 h-3 animate-spin" />
-                    ) : primaryCta.tone === 'green' ? (
-                      <Check className="w-3 h-3" />
-                    ) : (
-                      <CornerDownLeft className="w-3 h-3" />
-                    )}
-                    <span>{primaryCta.label}</span>
-                  </button>
+                  {(!isReadySession || chosenOption || customText.trim().length > 0) && (
+                    <button
+                      type="button"
+                      disabled={!canSubmit}
+                      onClick={() => void handleSubmitSelection()}
+                      className={`h-[28px] px-3 rounded-lg text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                        primaryCta.tone === 'green'
+                          ? 'bg-[#16A34A] hover:bg-[#15803D]'
+                          : 'bg-[#245BDB] hover:bg-[#1E4EC2]'
+                      }`}
+                    >
+                      {isBusy ? (
+                        <Loader2 className="w-3 h-3 animate-spin" />
+                      ) : primaryCta.tone === 'green' ? (
+                        <Check className="w-3 h-3" />
+                      ) : (
+                        <CornerDownLeft className="w-3 h-3" />
+                      )}
+                      <span>{primaryCta.label}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             )}

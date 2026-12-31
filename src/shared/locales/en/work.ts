@@ -628,6 +628,7 @@ export default {
   '确认执行 {0}': 'Confirm {0}',
   '打开该任务完整子会话 Tab': 'Open full sub-session tab for this task',
   '主 Agent 正在分析卡点并生成 A/B/C 选项…': 'Main Agent is analyzing the blocker and preparing A/B/C options…',
+  '主 Agent 正在结合标签与任务上下文分析下一步选项…': 'Main Agent is analyzing tag and task context to prepare next-step options…',
   '✦ 主 Agent 已分析': '✦ Analyzed by Main Agent',
   '子智能体正在等待你的确认，请选择处理方式：': 'The sub-agent is waiting for your confirmation. How would you like to proceed?',
   '该任务需要人工介入，请选择下一步处理方式：': 'This task needs human input. How would you like to proceed?',

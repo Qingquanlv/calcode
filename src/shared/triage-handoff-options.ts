@@ -12,13 +12,20 @@ export interface HandoffOptionCardItem {
 
 const OPTION_KEYS = ['A', 'B', 'C', 'D', 'E'] as const
 
-function assignKeys(raw: Array<Omit<HandoffOptionCardItem, 'key'>>): HandoffOptionCardItem[] {
+function assignKeys(
+  raw: Array<Omit<HandoffOptionCardItem, 'key'>>,
+  opts?: { allowNoRecommended?: boolean }
+): HandoffOptionCardItem[] {
   const limited = raw.slice(0, OPTION_KEYS.length)
   const hasRecommended = limited.some((item) => item.recommended)
   return limited.map((item, idx) => ({
     ...item,
     key: OPTION_KEYS[idx],
-    recommended: hasRecommended ? Boolean(item.recommended) : idx === 0
+    recommended: hasRecommended
+      ? Boolean(item.recommended)
+      : opts?.allowNoRecommended
+        ? false
+        : idx === 0
   }))
 }
 
@@ -31,7 +38,64 @@ function isMissingDiff(item: TriageQueueItem) {
 
 export function shouldAutoAnalyzeTriageItem(item: TriageQueueItem): boolean {
   if (!item.hasSession || item.tool === 'event') return false
-  return item.category === 'questioning' || item.category === 'error' || item.category === 'waiting_human'
+  return (
+    item.category === 'questioning' ||
+    item.category === 'error' ||
+    item.category === 'waiting_human' ||
+    item.category === 'ready_review' ||
+    item.category === 'answered'
+  )
+}
+
+/**
+ * Builds deterministic close / handoff actions for ready_review & answered items
+ * (used both as compact bottom close pills in TriageInboxPanel and as fallback options before AI analysis).
+ */
+export function buildReadyReviewCloseOptions(item: TriageQueueItem): HandoffOptionCardItem[] {
+  const auto = item.automation ?? null
+  const list: Array<Omit<HandoffOptionCardItem, 'key'>> = []
+
+  if (auto && auto.pendingCommentCount > 0) {
+    list.push({
+      label: t('补发 {0} 条新评论继续执行', auto.pendingCommentCount),
+      description: t('将排队的新外部评论补发给当前子会话继续处理'),
+      action: 'replay_comments',
+      recommended: true
+    })
+  }
+
+  if (auto?.worktreePath && auto.prState !== 'merged') {
+    list.push({
+      label: t('仅验收完成，保留 Worktree'),
+      description: t('关闭子任务但保留本地分支与目录方便二次核对'),
+      action: 'complete_keep_worktree',
+      recommended: list.length === 0
+    })
+    list.push({
+      label: t('验收完成并清理 Worktree'),
+      description: t('标记完成并自动清理干净的隔离 Worktree 与已合分支'),
+      action: 'complete'
+    })
+  } else {
+    list.push({
+      label: auto?.worktreePath ? t('验收完成并清理 Worktree') : t('验收完成'),
+      description: auto?.worktreePath
+        ? t('标记完成并自动清理干净的隔离 Worktree 与已合分支')
+        : t('标记本轮任务已验收完成'),
+      action: 'complete',
+      recommended: list.length === 0
+    })
+  }
+
+  if (auto?.canCreatePr) {
+    list.push({
+      label: t('推送并创建 PR/MR'),
+      description: t('在当前独立 Worktree 分支上推送并创建远端 PR/MR'),
+      action: 'create_pr'
+    })
+  }
+
+  return assignKeys(list)
 }
 
 /**
@@ -105,65 +169,43 @@ export function buildTriageHandoffOptions(item: TriageQueueItem): HandoffOptionC
     return assignKeys(list)
   }
 
-  // 2. Ready for acceptance / review (0ms deterministic A/B/C)
+  // 2. Ready for acceptance / review (AI contextual options when analyzed, deterministic fallback otherwise)
   if (item.category === 'ready_review' || item.category === 'answered') {
-    if (auto && auto.pendingCommentCount > 0) {
-      list.push({
-        label: t('补发 {0} 条新评论继续执行', auto.pendingCommentCount),
-        description: t('将排队的新外部评论补发给当前子会话继续处理'),
-        action: 'replay_comments',
-        recommended: true
-      })
+    if (item.analysis?.quickOptions.length) {
+      const readyToAccept = item.analysis.readyToAccept === true
+      return assignKeys(
+        item.analysis.quickOptions.map((opt) => ({
+          label: opt.label,
+          description: opt.description,
+          action: opt.action ?? 'reply',
+          replyText: opt.reply,
+          recommended: readyToAccept ? false : opt.recommended
+        })),
+        { allowNoRecommended: readyToAccept }
+      )
     }
 
+    const closeOptions = buildReadyReviewCloseOptions(item)
     if (
       auto?.worktreePath &&
       !auto.pendingCommentCount &&
       auto.prState !== 'merged' &&
       auto.prCiStatus === 'failing'
     ) {
-      list.push({
-        label: t('核对交付物'),
-        description: t('请智能体列出结果、文件位置及尚未完成的验收项'),
-        action: 'reply',
-        replyText: t(
-          '请只核对本轮已有交付物，列出结果、文件位置、验证证据和未完成项。不要修改文件、重跑或推送。'
-        ),
-        recommended: true
-      })
+      return assignKeys([
+        {
+          label: t('核对交付物'),
+          description: t('请智能体列出结果、文件位置及尚未完成的验收项'),
+          action: 'reply',
+          replyText: t(
+            '请只核对本轮已有交付物，列出结果、文件位置、验证证据和未完成项。不要修改文件、重跑或推送。'
+          ),
+          recommended: true
+        },
+        ...closeOptions.map(({ key: _key, ...rest }) => ({ ...rest, recommended: false }))
+      ])
     }
-    if (auto?.worktreePath && auto.prState !== 'merged') {
-      list.push({
-        label: t('仅验收完成，保留 Worktree'),
-        description: t('关闭子任务但保留本地分支与目录方便二次核对'),
-        action: 'complete_keep_worktree',
-        recommended: list.length === 0
-      })
-      list.push({
-        label: t('验收完成并清理 Worktree'),
-        description: t('标记完成并自动清理干净的隔离 Worktree 与已合分支'),
-        action: 'complete'
-      })
-    } else {
-      list.push({
-        label: auto?.worktreePath ? t('验收完成并清理 Worktree') : t('验收完成'),
-        description: auto?.worktreePath
-          ? t('标记完成并自动清理干净的隔离 Worktree 与已合分支')
-          : t('标记本轮任务已验收完成'),
-        action: 'complete',
-        recommended: list.length === 0
-      })
-    }
-
-    if (auto?.canCreatePr) {
-      list.push({
-        label: t('推送并创建 PR/MR'),
-        description: t('在当前独立 Worktree 分支上推送并创建远端 PR/MR'),
-        action: 'create_pr'
-      })
-    }
-
-    return assignKeys(list)
+    return closeOptions
   }
 
   if (isMissingDiff(item) && !item.analysis) {
