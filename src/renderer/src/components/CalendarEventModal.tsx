@@ -67,6 +67,7 @@ import { filterTagOptions } from '../utils/task-filters'
 import { AgentLauncherPicker, type AgentLauncherSelection } from './AgentLauncherPicker'
 import { ExecutionSkillPicker } from './ExecutionSkillPicker'
 import { PrerequisitePicker } from './PrerequisitePicker'
+import { PaginationBar } from './PaginationBar'
 import { RemoteDirectoryBrowser } from './RemoteDirectoryBrowser'
 import { useExecutionSkills } from '../hooks/useExecutionSkills'
 import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
@@ -281,6 +282,7 @@ export function CalendarEventModal({
 
   const projectMenuRef = useRef<HTMLDivElement | null>(null)
   const tagMenuRef = useRef<HTMLDivElement | null>(null)
+  const tagListRef = useRef<HTMLDivElement | null>(null)
   const tagSearchInputRef = useRef<HTMLInputElement | null>(null)
   const titleRef = useRef<HTMLInputElement | null>(null)
 
@@ -544,9 +546,7 @@ export function CalendarEventModal({
         exactMatch: null as TagRecord | null,
         canCreateNew: false,
         trimmedQuery: '',
-        total: 0,
-        loadedCount: 0,
-        hasMore: false
+        loadedCount: 0
       }
     }
     const trimmedQuery = tagSearch.trim()
@@ -563,9 +563,7 @@ export function CalendarEventModal({
       exactMatch,
       canCreateNew: Boolean(trimmedQuery) && !exactMatch && !tagPage.loading,
       trimmedQuery,
-      total: tagPage.total,
-      loadedCount: tagPage.items.length,
-      hasMore: tagPage.hasMore
+      loadedCount: tagPage.items.length
     }
   }, [
     isOpen,
@@ -576,9 +574,7 @@ export function CalendarEventModal({
     localTagResult.exactMatch,
     tagPage.items,
     tagPage.extra,
-    tagPage.loading,
-    tagPage.total,
-    tagPage.hasMore
+    tagPage.loading
   ])
 
   // Load Git branches when a project is selected
@@ -1489,8 +1485,8 @@ export function CalendarEventModal({
                     )}
                   </div>
 
-                  <div className="max-h-[208px] overflow-y-auto space-y-0.5" onScroll={tagPage.onScroll}>
-                    {!tagGroups.trimmedQuery && (
+                  <div ref={tagListRef} className="max-h-[208px] overflow-y-auto space-y-0.5">
+                    {!tagGroups.trimmedQuery && tagPage.page === 1 && (
                       <button
                         type="button"
                         role="option"
@@ -1579,23 +1575,25 @@ export function CalendarEventModal({
                           {t('暂无匹配标签')}
                         </div>
                       )}
-
-                    {tagGroups.hasMore && (
-                      <div className="pt-1 text-center">
-                        <button
-                          type="button"
-                          data-tag-load-more=""
-                          disabled={tagPage.loadingMore}
-                          onClick={() => void tagPage.loadMore()}
-                          className="w-full px-2.5 py-1.5 rounded-lg text-[11px] text-[#245BDB] hover:bg-[#EEF3FF] font-medium cursor-pointer disabled:opacity-50"
-                        >
-                          {tagPage.loadingMore
-                            ? t('加载中…')
-                            : t('加载更多（还有 {0} 条）', Math.max(0, tagGroups.total - tagGroups.loadedCount))}
-                        </button>
-                      </div>
-                    )}
                   </div>
+
+                  <PaginationBar
+                    scope="tag"
+                    page={tagPage.page}
+                    totalPages={tagPage.totalPages}
+                    total={tagPage.total}
+                    canPrev={tagPage.canPrev}
+                    canNext={tagPage.canNext}
+                    loading={tagPage.loading}
+                    onPrev={() => {
+                      if (tagListRef.current) tagListRef.current.scrollTop = 0
+                      tagPage.prevPage()
+                    }}
+                    onNext={() => {
+                      if (tagListRef.current) tagListRef.current.scrollTop = 0
+                      tagPage.nextPage()
+                    }}
+                  />
 
                   {onCreateTag && (
                     <div className="pt-1 border-t border-[#EBEDF0]">

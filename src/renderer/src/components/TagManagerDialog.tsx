@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Check, FolderOpen, Pencil, Search, Tag, Trash2, X } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import type { DeleteTagResult, TagRecord } from '../../../shared/types'
 import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
+import { PaginationBar } from './PaginationBar'
 import { normalizeTagName, sortTagsForSelect } from '../utils/task-filters'
 
 const TAG_MANAGER_PAGE_SIZE = 20
@@ -59,6 +60,7 @@ export function TagManagerDialog({
   const [tagTableError, setTagTableError] = useState<string | null>(null)
   const [tableSearch, setTableSearch] = useState('')
   const [localRefreshNonce, setLocalRefreshNonce] = useState(0)
+  const tableListRef = useRef<HTMLDivElement | null>(null)
   const useRemoteQuery =
     typeof window !== 'undefined' && typeof window.api?.queryTags === 'function'
 
@@ -90,7 +92,6 @@ export function TagManagerDialog({
 
   const manageableTags = tagPage.items
   const totalTagCount = tagPage.total
-  const hasMoreTags = tagPage.hasMore
 
   const activeInlineEditRowId =
     inlineEditRowId && manageableTags.some((item) => item.id === inlineEditRowId)
@@ -336,7 +337,8 @@ export function TagManagerDialog({
                 {tableSearch.trim() ? t('暂无匹配标签') : t('暂无手动标签')}
               </div>
             ) : (
-              <div className="max-h-[268px] overflow-y-auto" onScroll={tagPage.onScroll}>
+              <>
+                <div ref={tableListRef} className="max-h-[268px] overflow-y-auto">
                 <table
                   data-tag-manager-table=""
                   className="w-full text-left border-collapse text-xs"
@@ -494,21 +496,26 @@ export function TagManagerDialog({
                     })}
                   </tbody>
                 </table>
-                {hasMoreTags && (
-                  <div className="p-2 border-t border-[#F2F3F5] text-center">
-                    <button
-                      type="button"
-                      disabled={tagPage.loadingMore}
-                      onClick={() => void tagPage.loadMore()}
-                      className="text-[11px] text-[#245BDB] hover:underline font-medium cursor-pointer disabled:opacity-50"
-                    >
-                      {tagPage.loadingMore
-                        ? t('加载中…')
-                        : t('加载更多（还有 {0} 条）', Math.max(0, totalTagCount - manageableTags.length))}
-                    </button>
-                  </div>
-                )}
               </div>
+              <PaginationBar
+                scope="tag-manager"
+                page={tagPage.page}
+                totalPages={tagPage.totalPages}
+                total={totalTagCount}
+                canPrev={tagPage.canPrev}
+                canNext={tagPage.canNext}
+                loading={tagPage.loading}
+                onPrev={() => {
+                  if (tableListRef.current) tableListRef.current.scrollTop = 0
+                  tagPage.prevPage()
+                }}
+                onNext={() => {
+                  if (tableListRef.current) tableListRef.current.scrollTop = 0
+                  tagPage.nextPage()
+                }}
+                className="px-4 py-2 border-t border-[#EBEDF0] bg-[#FAFBFD]"
+              />
+              </>
             )}
           </div>
         )}

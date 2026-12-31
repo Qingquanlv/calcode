@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type UIEvent } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 export interface PaginatedQueryPage<T, Extra = undefined> {
   items: T[]
@@ -29,12 +29,14 @@ export interface UsePaginatedQueryOptions<T, Extra = undefined> {
 export interface UsePaginatedQueryResult<T, Extra = undefined> {
   items: readonly T[]
   total: number
-  hasMore: boolean
+  page: number
+  totalPages: number
+  canPrev: boolean
+  canNext: boolean
   loading: boolean
-  loadingMore: boolean
   extra: Extra | undefined
-  loadMore: () => Promise<void>
-  onScroll: (e: UIEvent<HTMLElement>) => void
+  prevPage: () => void
+  nextPage: () => void
   removeItem: (id: string) => void
 }
 
@@ -61,105 +63,79 @@ export function usePaginatedQuery<T, Extra = undefined>(
   const getIdRef = useRef(getId)
   getIdRef.current = getId
 
-  const [localVisibleCount, setLocalVisibleCount] = useState(pageSize)
+  const trimmedQuery = query.trim()
+  const scopeKey = `${enabled ? 1 : 0}\0${remote ? 1 : 0}\0${trimmedQuery}\0${depsKey}\0${pageSize}`
+  const [pageState, setPageState] = useState<{ scope: string; page: number }>({
+    scope: scopeKey,
+    page: 1
+  })
+  const currentPage = pageState.scope === scopeKey ? pageState.page : 1
+
   const [remoteState, setRemoteState] = useState<{
     items: T[]
     total: number
     hasMore: boolean
-    nextOffset: number
     extra: Extra | undefined
     loading: boolean
-    loadingMore: boolean
   }>({
     items: [],
     total: 0,
     hasMore: false,
-    nextOffset: 0,
     extra: undefined,
-    loading: false,
-    loadingMore: false
+    loading: false
   })
   const seqRef = useRef(0)
+  const prevQueryRef = useRef(trimmedQuery)
 
   useEffect(() => {
-    if (!enabled) return
-    if (!remote) {
-      setLocalVisibleCount(pageSize)
-      return
-    }
+    const queryChanged = prevQueryRef.current !== trimmedQuery
+    prevQueryRef.current = trimmedQuery
+    if (!enabled || !remote) return
+
     const seq = ++seqRef.current
-    const trimmed = query.trim()
+    const offset = (currentPage - 1) * pageSize
+    const delay = queryChanged && trimmedQuery ? debounceMs : 0
     const timer = setTimeout(() => {
-      setRemoteState((prev) => ({ ...prev, loading: true, loadingMore: false }))
+      setRemoteState((prev) => ({ ...prev, loading: true }))
       void fetchPageRef
-        .current({ query: trimmed, limit: pageSize, offset: 0 })
+        .current({ query: trimmedQuery, limit: pageSize, offset })
         .then((res) => {
           if (seq !== seqRef.current) return
           setRemoteState({
             items: res.items,
             total: res.total,
             hasMore: res.hasMore,
-            nextOffset: res.nextOffset,
             extra: res.extra,
-            loading: false,
-            loadingMore: false
+            loading: false
           })
         })
         .catch(() => {
           if (seq !== seqRef.current) return
-          setRemoteState((prev) => ({ ...prev, loading: false, loadingMore: false }))
+          setRemoteState((prev) => ({ ...prev, loading: false }))
         })
-    }, trimmed ? debounceMs : 0)
+    }, delay)
     return () => {
       clearTimeout(timer)
       seqRef.current++
     }
-  }, [enabled, remote, query, depsKey, pageSize, debounceMs])
+  }, [enabled, remote, trimmedQuery, depsKey, pageSize, currentPage, debounceMs])
 
-  const loadMore = useCallback(async () => {
-    if (!remote) {
-      setLocalVisibleCount((prev) => prev + pageSize)
-      return
-    }
-    if (!remoteState.hasMore || remoteState.loading || remoteState.loadingMore) return
-    const seq = seqRef.current
-    setRemoteState((prev) => ({ ...prev, loadingMore: true }))
-    try {
-      const res = await fetchPageRef.current({
-        query: query.trim(),
-        limit: pageSize,
-        offset: remoteState.nextOffset
-      })
-      if (seq !== seqRef.current) return
-      setRemoteState((prev) => {
-        const seen = new Set(prev.items.map((item) => getIdRef.current(item)))
-        const appended = res.items.filter((item) => !seen.has(getIdRef.current(item)))
-        return {
-          items: [...prev.items, ...appended],
-          total: res.total,
-          hasMore: res.hasMore,
-          nextOffset: res.nextOffset,
-          extra: prev.extra ?? res.extra,
-          loading: false,
-          loadingMore: false
-        }
-      })
-    } catch {
-      if (seq === seqRef.current) {
-        setRemoteState((prev) => ({ ...prev, loadingMore: false }))
-      }
-    }
-  }, [remote, remoteState.hasMore, remoteState.loading, remoteState.loadingMore, remoteState.nextOffset, query, pageSize])
+  const total = remote ? remoteState.total : localItems.length
+  const totalPages = Math.max(1, Math.ceil(total / pageSize))
+  const safePage = Math.min(currentPage, totalPages)
+  const loading = remote ? remoteState.loading : false
+  const canPrev = safePage > 1 && !loading
+  const canNext = (remote ? remoteState.hasMore : safePage < totalPages) && !loading
 
-  const onScroll = useCallback(
-    (e: UIEvent<HTMLElement>) => {
-      const el = e.currentTarget
-      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 28) {
-        void loadMore()
-      }
-    },
-    [loadMore]
-  )
+  const prevPage = useCallback(() => {
+    if (!canPrev) return
+    setPageState({ scope: scopeKey, page: safePage - 1 })
+  }, [canPrev, scopeKey, safePage])
+
+  const nextPage = useCallback(() => {
+    if (!canNext) return
+    setPageState({ scope: scopeKey, page: safePage + 1 })
+  }, [canNext, scopeKey, safePage])
 
   const removeItem = useCallback((id: string) => {
     setRemoteState((prev) => ({
@@ -169,15 +145,18 @@ export function usePaginatedQuery<T, Extra = undefined>(
     }))
   }, [])
 
+  const localStart = (safePage - 1) * pageSize
   return {
-    items: remote ? remoteState.items : localItems.slice(0, localVisibleCount),
-    total: remote ? remoteState.total : localItems.length,
-    hasMore: remote ? remoteState.hasMore : localVisibleCount < localItems.length,
-    loading: remote ? remoteState.loading : false,
-    loadingMore: remote ? remoteState.loadingMore : false,
+    items: remote ? remoteState.items : localItems.slice(localStart, localStart + pageSize),
+    total,
+    page: safePage,
+    totalPages,
+    canPrev,
+    canNext,
+    loading,
     extra: remote ? remoteState.extra : undefined,
-    loadMore,
-    onScroll,
+    prevPage,
+    nextPage,
     removeItem
   }
 }

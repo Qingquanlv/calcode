@@ -3,6 +3,7 @@ import { Check, ChevronDown, Search, X } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import type { PrerequisiteCandidate } from '../utils/prerequisite-candidates'
 import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
+import { PaginationBar } from './PaginationBar'
 
 const PICKER_PAGE_SIZE = 20
 
@@ -29,6 +30,7 @@ export const PrerequisitePicker = memo(function PrerequisitePicker({
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState('')
   const containerRef = useRef<HTMLDivElement | null>(null)
+  const listRef = useRef<HTMLDivElement | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const selectedDepKey = selectedDepIds.join(',')
 
@@ -148,7 +150,7 @@ export const PrerequisitePicker = memo(function PrerequisitePicker({
             )}
           </div>
 
-          <div className="max-h-[208px] overflow-y-auto space-y-0.5" onScroll={page.onScroll}>
+          <div ref={listRef} className="max-h-[208px] overflow-y-auto space-y-0.5">
             {page.loading && page.items.length === 0 ? (
               <div className="px-2.5 py-3 text-center text-[11px] text-[#8F959E]">
                 {t('加载中…')}
@@ -187,23 +189,25 @@ export const PrerequisitePicker = memo(function PrerequisitePicker({
                 </button>
               ))
             )}
-
-            {page.hasMore && (
-              <div className="pt-1 text-center">
-                <button
-                  type="button"
-                  data-prerequisite-load-more=""
-                  disabled={page.loadingMore}
-                  onClick={() => void page.loadMore()}
-                  className="w-full px-2.5 py-1.5 rounded-lg text-[11px] text-[#245BDB] hover:bg-[#EEF3FF] font-medium cursor-pointer disabled:opacity-50"
-                >
-                  {page.loadingMore
-                    ? t('加载中…')
-                    : t('加载更多（还有 {0} 条）', Math.max(0, page.total - page.items.length))}
-                </button>
-              </div>
-            )}
           </div>
+
+          <PaginationBar
+            scope="prerequisite"
+            page={page.page}
+            totalPages={page.totalPages}
+            total={page.total}
+            canPrev={page.canPrev}
+            canNext={page.canNext}
+            loading={page.loading}
+            onPrev={() => {
+              if (listRef.current) listRef.current.scrollTop = 0
+              page.prevPage()
+            }}
+            onNext={() => {
+              if (listRef.current) listRef.current.scrollTop = 0
+              page.nextPage()
+            }}
+          />
         </div>
       )}
     </div>
