@@ -1796,7 +1796,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         <div className="flex items-start gap-3 py-2">
           <ShieldAlert className="w-6 h-6 shrink-0 mt-0.5" style={{ color: 'var(--m-warn)' }} />
           <div className="space-y-1">
-            <p className="text-mobile-body font-medium leading-relaxed">{pendingConfirm?.message}</p>
+            <p className="text-mobile-body font-medium leading-relaxed whitespace-pre-line">
+              {pendingConfirm?.message}
+            </p>
             <p className="text-mobile-meta" style={{ color: 'var(--m-text-secondary)' }}>
               {t('该操作会远程变更桌面端任务或代码状态，已记录至桌面端审计日志。')}
             </p>

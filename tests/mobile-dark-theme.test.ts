@@ -135,6 +135,7 @@ it('keeps mobile dashboard review markdown, handoff, and custom range controls r
       </div>
     </div>`
   checkText('.md-custom-pill')
+  expect(window.getComputedStyle(document.querySelector('.md-custom-pill')!).display).toBe('flex')
   checkText('.md-review-markdown h2', '.md-review-markdown')
   checkText('.md-review-markdown p', '.md-review-markdown')
   checkText('.md-review-markdown th')

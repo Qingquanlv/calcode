@@ -3164,7 +3164,10 @@ html[data-theme='dark'] .mobile-complete-circle.is-done {
   color: var(--brand);
   font-size: 12.5px;
   font-weight: 500;
+  display: flex;
+  align-items: center;
   justify-content: space-between;
+  gap: 8px;
   font-variant-numeric: tabular-nums;
 }
 .md-range-presets {
@@ -3280,7 +3283,10 @@ html[data-theme='dark'] .mobile-complete-circle.is-done {
   flex: 1 0 auto;
   padding: 0 9px;
   border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
+  gap: 4px;
   font-size: 12px;
   color: var(--sub);
   white-space: nowrap;
@@ -3315,7 +3321,10 @@ html[data-theme='dark'] .mobile-complete-circle.is-done {
   color: #ffffff;
   font-size: 12.5px;
   font-weight: 600;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
+  gap: 6px;
   flex-shrink: 0;
 }
 .mw.mobile-dashboard .md-review-gen-btn:disabled {
@@ -3450,5 +3459,8 @@ html[data-theme='dark'] .mw.mobile-dashboard .md-review-markdown .chat-markdown 
   color: var(--brand);
   font-size: 12.5px;
   font-weight: 600;
+  display: inline-flex;
+  align-items: center;
   justify-content: center;
+  gap: 6px;
 }
