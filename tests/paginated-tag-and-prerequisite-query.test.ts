@@ -277,7 +277,7 @@ describe('CalendarEventModal paginated backend Tag & Prerequisite pickers', () =
     vi.unstubAllGlobals()
   })
 
-  it('loads 20 items per page from backend queryTags and queryPrerequisiteCandidates, supports search and load-more paging', async () => {
+  it('loads 20 items per page from backend queryTags and queryPrerequisiteCandidates with explicit prev/next pagination and search', async () => {
     const allTags: TagRecord[] = Array.from({ length: 30 }, (_, i) => ({
       id: `tag-${i}`,
       name: i === 25 ? 'Target Special Tag' : `Tag ${String(i).padStart(2, '0')}`,
@@ -371,7 +371,7 @@ describe('CalendarEventModal paginated backend Tag & Prerequisite pickers', () =
       )
     })
 
-    // 1. Open Tag combobox -> fetches page 1 (20 items), then load-more fetches page 2 (10 items)
+    // 1. Open Tag combobox -> fetches page 1 (20 items), fixed bottom bar shows 1 / 2 and prev/next buttons
     const tagTrigger = host.querySelector('[data-tag-combobox-trigger]') as HTMLButtonElement
     await act(async () => {
       tagTrigger.click()
@@ -381,22 +381,39 @@ describe('CalendarEventModal paginated backend Tag & Prerequisite pickers', () =
     })
 
     expect(queryTags).toHaveBeenCalledWith(expect.objectContaining({ limit: 20, offset: 0 }))
-    // 1 "无标签" option + 20 tag options
-    const tagOptionsPage1 = host.querySelectorAll('[data-tag-combobox-menu] [data-tag-option]')
-    expect(tagOptionsPage1.length).toBe(21)
+    // 1 "无标签" option + 20 tag options on page 1
+    expect(host.querySelectorAll('[data-tag-combobox-menu] [data-tag-option]').length).toBe(21)
+    expect(host.querySelector('[data-pagination-bar="tag"]')?.textContent).toContain('共 30 条')
+    expect(host.querySelector('[data-pagination-status="tag"]')?.textContent).toBe('1 / 2')
+    const prevTagsBtn = host.querySelector('[data-pagination-prev="tag"]') as HTMLButtonElement
+    const nextTagsBtn = host.querySelector('[data-pagination-next="tag"]') as HTMLButtonElement
+    expect(prevTagsBtn.disabled).toBe(true)
+    expect(nextTagsBtn.disabled).toBe(false)
 
-    const loadMoreTagsBtn = host.querySelector('[data-tag-load-more]') as HTMLButtonElement
-    expect(loadMoreTagsBtn?.textContent).toContain('10')
+    // Turn to page 2 -> fetches offset 20 (10 items)
     await act(async () => {
-      loadMoreTagsBtn.click()
+      nextTagsBtn.click()
     })
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20))
     })
     expect(queryTags).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 20, offset: 20 }))
-    expect(host.querySelectorAll('[data-tag-combobox-menu] [data-tag-option]').length).toBe(31)
+    expect(host.querySelectorAll('[data-tag-combobox-menu] [data-tag-option]').length).toBe(10)
+    expect(host.querySelector('[data-pagination-status="tag"]')?.textContent).toBe('2 / 2')
+    expect((host.querySelector('[data-pagination-prev="tag"]') as HTMLButtonElement).disabled).toBe(false)
+    expect((host.querySelector('[data-pagination-next="tag"]') as HTMLButtonElement).disabled).toBe(true)
 
-    // Search tag -> backend query filters to Target Special Tag
+    // Turn back to page 1
+    await act(async () => {
+      ;(host.querySelector('[data-pagination-prev="tag"]') as HTMLButtonElement).click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 20))
+    })
+    expect(queryTags).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 20, offset: 0 }))
+    expect(host.querySelector('[data-pagination-status="tag"]')?.textContent).toBe('1 / 2')
+
+    // Search tag -> backend query filters to Target Special Tag (resets to 1 / 1)
     const tagSearchInput = host.querySelector('[data-tag-combobox-menu] input') as HTMLInputElement
     await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(
@@ -412,8 +429,9 @@ describe('CalendarEventModal paginated backend Tag & Prerequisite pickers', () =
       expect.objectContaining({ query: 'Special Tag', limit: 20, offset: 0 })
     )
     expect(host.querySelector('[data-tag-option="tag-25"]')).not.toBeNull()
+    expect(host.querySelector('[data-pagination-status="tag"]')?.textContent).toBe('1 / 1')
 
-    // 2. Open Prerequisite combobox -> fetches page 1 (20 items), load-more fetches page 2 (8 items), search & select
+    // 2. Open Prerequisite combobox -> fetches page 1 (20 items), next page fetches page 2 (8 items), search & select
     const prereqTrigger = host.querySelector('[data-prerequisite-combobox-trigger]') as HTMLButtonElement
     await act(async () => {
       prereqTrigger.click()
@@ -426,11 +444,13 @@ describe('CalendarEventModal paginated backend Tag & Prerequisite pickers', () =
       expect.objectContaining({ limit: 20, offset: 0 })
     )
     expect(host.querySelectorAll('[data-prerequisite-option]').length).toBe(20)
+    expect(host.querySelector('[data-pagination-bar="prerequisite"]')?.textContent).toContain('共 28 条')
+    expect(host.querySelector('[data-pagination-status="prerequisite"]')?.textContent).toBe('1 / 2')
 
-    const loadMorePrereqsBtn = host.querySelector('[data-prerequisite-load-more]') as HTMLButtonElement
-    expect(loadMorePrereqsBtn?.textContent).toContain('8')
+    const nextPrereqsBtn = host.querySelector('[data-pagination-next="prerequisite"]') as HTMLButtonElement
+    expect(nextPrereqsBtn.disabled).toBe(false)
     await act(async () => {
-      loadMorePrereqsBtn.click()
+      nextPrereqsBtn.click()
     })
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20))
@@ -438,9 +458,10 @@ describe('CalendarEventModal paginated backend Tag & Prerequisite pickers', () =
     expect(queryPrerequisiteCandidates).toHaveBeenLastCalledWith(
       expect.objectContaining({ limit: 20, offset: 20 })
     )
-    expect(host.querySelectorAll('[data-prerequisite-option]').length).toBe(28)
+    expect(host.querySelectorAll('[data-prerequisite-option]').length).toBe(8)
+    expect(host.querySelector('[data-pagination-status="prerequisite"]')?.textContent).toBe('2 / 2')
 
-    // Search prerequisite -> backend query filters to dep-24 -> click to attach chip with title
+    // Search prerequisite -> resets to page 1 and filters to dep-24 -> click to attach chip with title
     const prereqSearchInput = host.querySelector('[data-prerequisite-search]') as HTMLInputElement
     await act(async () => {
       Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(

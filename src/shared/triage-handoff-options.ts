@@ -47,11 +47,7 @@ export function shouldAutoAnalyzeTriageItem(item: TriageQueueItem): boolean {
   )
 }
 
-/**
- * Builds deterministic close / handoff actions for ready_review & answered items
- * (used both as compact bottom close pills in TriageInboxPanel and as fallback options before AI analysis).
- */
-export function buildReadyReviewCloseOptions(item: TriageQueueItem): HandoffOptionCardItem[] {
+function buildReadyReviewCloseOptions(item: TriageQueueItem): HandoffOptionCardItem[] {
   const auto = item.automation ?? null
   const list: Array<Omit<HandoffOptionCardItem, 'key'>> = []
 

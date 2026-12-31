@@ -10,7 +10,6 @@ import { ensureTagSharedDir } from '../src/main/services/tag-shared-dir'
 import { TriageQueueService } from '../src/main/services/triage-queue-service'
 import { setLanguagePreference } from '../src/shared/i18n'
 import {
-  buildReadyReviewCloseOptions,
   buildTriageHandoffOptions,
   shouldAutoAnalyzeTriageItem
 } from '../src/shared/triage-handoff-options'
@@ -88,7 +87,7 @@ function makeAnsweredRow(overrides: Partial<GanttRow> = {}): GanttRow {
   }
 }
 
-describe('Ready-review triage analysis with Main Chat model, Tag/Task context, and compact close pills', () => {
+describe('Ready-review triage analysis with Main Chat model and Tag/Task context', () => {
   it('enables auto-analysis for ready_review and answered session items while skipping event-only items', () => {
     const base = {
       hasSession: true,
@@ -296,15 +295,11 @@ describe('Ready-review triage analysis with Main Chat model, Tag/Task context, a
     ])
     expect(dynamicOptions.every((o) => o.action === 'reply')).toBe(true)
 
-    // Closing pills remain available via buildReadyReviewCloseOptions
-    const closePills = buildReadyReviewCloseOptions(analyzedItem)
-    expect(closePills.map((o) => o.action)).toEqual(['complete_keep_worktree', 'complete'])
-
     // Must not pollute Main Chat transcript
     expect(cache.listTaskChatMessages()).toHaveLength(0)
   })
 
-  it('renders ready_review card with loading state, dynamic A/B/C options, empty custom input, compact bottom close pills, and zero Han in English', async () => {
+  it('renders ready_review card with loading state, dynamic A/B/C options, empty custom input, no bottom close pills, and zero Han in English', async () => {
     const { TriageInboxPanel } = await vi.importActual<{
       TriageInboxPanel: ComponentType<Record<string, unknown>>
     }>('../src/renderer/src/components/TriageInboxPanel')
@@ -371,18 +366,19 @@ describe('Ready-review triage analysis with Main Chat model, Tag/Task context, a
         })
       )
 
-    // 1. While analyzing: shows loading indicator, omits fixed A/B/C radio list, keeps empty textarea & bottom closing pills
+    // 1. While analyzing: shows loading indicator, omits fixed A/B/C radio list and bottom close pills, keeps empty textarea
     setLanguagePreference('zh-CN')
     const loadingHtml = renderPanel(baseItem)
     expect(loadingHtml).toContain('正在结合标签与任务上下文分析下一步选项')
     expect(loadingHtml).not.toContain('role="radio"')
-    expect(loadingHtml).toContain('data-ready-close-pills=""')
-    expect(loadingHtml).toContain('验收完成')
-    expect(loadingHtml).toContain('推送并创建 PR/MR')
+    expect(loadingHtml).not.toContain('data-ready-close-pills')
+    expect(loadingHtml).not.toContain('仅验收完成，保留 Worktree')
+    expect(loadingHtml).not.toContain('验收完成并清理 Worktree')
+    expect(loadingHtml).toContain('忽略')
     // Textarea must remain empty (no ghost text injected)
     expect(loadingHtml).toMatch(/<textarea[^>]*><\/textarea>/)
 
-    // 2. After analysis arrives: shows dynamic A/B/C options, empty textarea, and bottom close pills
+    // 2. After analysis arrives: shows dynamic A/B/C options, empty textarea, and no bottom close pills
     const analyzedItem: TriageQueueItem = {
       ...baseItem,
       analyzing: false,
@@ -415,7 +411,8 @@ describe('Ready-review triage analysis with Main Chat model, Tag/Task context, a
     const zhReadyHtml = renderPanel(analyzedItem)
     expect(zhReadyHtml).toContain('写入共享目录文档')
     expect(zhReadyHtml).toContain('补跑端到端校验')
-    expect(zhReadyHtml).toContain('data-ready-close-pills=""')
+    expect(zhReadyHtml).not.toContain('data-ready-close-pills')
+    expect(zhReadyHtml).not.toContain('仅验收完成，保留 Worktree')
     expect(zhReadyHtml).toMatch(/<textarea[^>]*><\/textarea>/)
 
     // 3. English locale has zero Han characters
@@ -440,10 +437,10 @@ describe('Ready-review triage analysis with Main Chat model, Tag/Task context, a
       }
     })
     expect(enReadyHtml).toContain('Update shared docs')
-    expect(enReadyHtml).toContain('data-ready-close-pills=""')
+    expect(enReadyHtml).not.toContain('data-ready-close-pills')
     expect(enReadyHtml).not.toMatch(/\p{Script=Han}/u)
 
-    // 4. When readyToAccept=true and quickOptions is empty: omits radio cards and highlights green close pill
+    // 4. When readyToAccept=true and quickOptions is empty: omits radio cards and bottom close pills
     setLanguagePreference('zh-CN')
     const acceptReadyHtml = renderPanel({
       ...analyzedItem,
@@ -455,7 +452,7 @@ describe('Ready-review triage analysis with Main Chat model, Tag/Task context, a
       }
     })
     expect(acceptReadyHtml).not.toContain('role="radio"')
-    expect(acceptReadyHtml).toContain('bg-[#16A34A]')
-    expect(acceptReadyHtml).toContain('仅验收完成，保留 Worktree')
+    expect(acceptReadyHtml).not.toContain('仅验收完成，保留 Worktree')
+    expect(acceptReadyHtml).not.toContain('验收完成并清理 Worktree')
   })
 })

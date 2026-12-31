@@ -25,7 +25,6 @@ import type {
   TriageStateTool
 } from '../../../shared/types'
 import {
-  buildReadyReviewCloseOptions,
   buildTriageHandoffOptions,
   resolveTriageDecisionQuestion,
   shouldAutoAnalyzeTriageItem,
@@ -877,9 +876,6 @@ export function TriageInboxPanel({
   const activeCategoryMeta = activeItem ? getCategoryMeta(activeItem) : null
   const decisionQuestion = activeItem ? resolveTriageDecisionQuestion(activeItem) : ''
 
-  const readyCloseOptions =
-    isReadySession && activeItem ? buildReadyReviewCloseOptions(activeItem) : []
-
   const isCustomSelected = selectedOptionKey === 'CUSTOM'
   const chosenOption = isCustomSelected
     ? null
@@ -1425,70 +1421,36 @@ export function TriageInboxPanel({
                 </div>
 
                 {/* Minimal Clean Footer */}
-                <div
-                  {...(isReadySession ? { 'data-ready-close-pills': '' } : {})}
-                  className="pt-1.5 border-t border-[#F2F3F5] flex items-center justify-between gap-2 flex-wrap"
-                >
-                  <div className="flex items-center gap-1.5 flex-wrap">
-                    {isReadySession &&
-                      readyCloseOptions.map((pill) => {
-                        const isPrimaryClose =
-                          pill.recommended &&
-                          (activeItem.analysis?.readyToAccept === true ||
-                            (cardOptions.length === 0 && !customText.trim()))
-                        return (
-                          <button
-                            key={pill.action}
-                            type="button"
-                            disabled={isBusy}
-                            title={pill.description}
-                            onClick={() => void executeOption(activeItem, pill)}
-                            className={`h-[26px] px-2.5 rounded-full text-[11.5px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
-                              isPrimaryClose
-                                ? 'bg-[#16A34A] hover:bg-[#15803D] text-white'
-                                : pill.action === 'create_pr'
-                                  ? 'bg-[#EEF3FF] hover:bg-[#E0EAFF] text-[#245BDB] border border-[#D4E2FF]'
-                                  : 'bg-[#F5F6F7] hover:bg-[#EBEDF0] text-[#1F2329] border border-[#DEE0E3]'
-                            }`}
-                          >
-                            {(pill.action === 'complete' ||
-                              pill.action === 'complete_keep_worktree') && (
-                              <Check className="w-3 h-3 shrink-0" />
-                            )}
-                            <span>{pill.label}</span>
-                          </button>
-                        )
-                      })}
+                <div className="pt-1.5 border-t border-[#F2F3F5] flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => void handleDismiss(activeItem, false)}
-                      className={`h-[26px] px-2 ${isReadySession ? 'rounded-full' : 'rounded-md'} text-[11.5px] text-[#646A73] hover:text-[#1F2329] hover:bg-[#F2F4F7] cursor-pointer transition-colors`}
+                      className="h-[26px] px-2 rounded-md text-[11.5px] text-[#646A73] hover:text-[#1F2329] hover:bg-[#F2F4F7] cursor-pointer transition-colors"
                     >
                       {t('忽略')}
                     </button>
                   </div>
 
-                  {(!isReadySession || chosenOption || customText.trim().length > 0) && (
-                    <button
-                      type="button"
-                      disabled={!canSubmit}
-                      onClick={() => void handleSubmitSelection()}
-                      className={`h-[28px] px-3 rounded-lg text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
-                        primaryCta.tone === 'green'
-                          ? 'bg-[#16A34A] hover:bg-[#15803D]'
-                          : 'bg-[#245BDB] hover:bg-[#1E4EC2]'
-                      }`}
-                    >
-                      {isBusy ? (
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                      ) : primaryCta.tone === 'green' ? (
-                        <Check className="w-3 h-3" />
-                      ) : (
-                        <CornerDownLeft className="w-3 h-3" />
-                      )}
-                      <span>{primaryCta.label}</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    disabled={!canSubmit}
+                    onClick={() => void handleSubmitSelection()}
+                    className={`h-[28px] px-3 rounded-lg text-white text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed transition-colors ${
+                      primaryCta.tone === 'green'
+                        ? 'bg-[#16A34A] hover:bg-[#15803D]'
+                        : 'bg-[#245BDB] hover:bg-[#1E4EC2]'
+                    }`}
+                  >
+                    {isBusy ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : primaryCta.tone === 'green' ? (
+                      <Check className="w-3 h-3" />
+                    ) : (
+                      <CornerDownLeft className="w-3 h-3" />
+                    )}
+                    <span>{primaryCta.label}</span>
+                  </button>
                 </div>
               </div>
             )}

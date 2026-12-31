@@ -508,7 +508,6 @@ export default {
   '前置任务列表': 'Prerequisite task list',
   '暂无匹配的前置任务': 'No matching prerequisite tasks',
   '加载中…': 'Loading…',
-  '加载更多（还有 {0} 条）': 'Load more ({0} remaining)',
   '新建标签': 'New tag',
   '管理标签': 'Manage tags',
   '标签管理': 'Manage tags',
