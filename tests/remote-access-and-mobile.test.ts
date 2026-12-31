@@ -1380,11 +1380,29 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
         ['retry-system', '再点一次麦克风'],
         ['no-match', '靠近麦克风'],
         ['permission', '系统设置'],
-        ['unavailable', '输入法听写']
+        ['unavailable', '输入法听写'],
+        ['network', '网络异常'],
+        ['network-timeout', '网络异常'],
+        ['server', '返回错误'],
+        ['server-disconnected', '返回错误'],
+        ['client', '客户端异常'],
+        ['language-unsupported', '语音包'],
+        ['language-unavailable', '语音包'],
+        ['rate-limit', '过于频繁']
       ]) {
         emit({ type: 'error', error: reason })
         expect(onVoice).toHaveBeenLastCalledWith({ type: 'error', error: expect.stringContaining(message) })
       }
+      emit({ type: 'error', error: 'network', code: 2, service: 'com.miui.voiceassist' })
+      expect(onVoice).toHaveBeenLastCalledWith({
+        type: 'error',
+        error: expect.stringMatching(/网络异常.*code 2.*com\.miui\.voiceassist/)
+      })
+      emit({ type: 'error', error: 'client', code: 5 })
+      expect(onVoice).toHaveBeenLastCalledWith({
+        type: 'error',
+        error: expect.stringMatching(/客户端异常.*code 5/)
+      })
       expect(fetchImpl).not.toHaveBeenCalled()
     } finally {
       client.dispose()
@@ -1641,6 +1659,23 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(bridge).toContain('voiceEvent("rms", level = normalized)')
     expect(bridge).toContain('syncMonitorHostConfig')
     expect(bridge).toContain('reportTriageSnapshot')
+    // Route B voice resilience: calling package, no fragile silence extras, granular codes, retries & offline fallback
+    expect(bridge).toContain('RecognizerIntent.EXTRA_CALLING_PACKAGE')
+    expect(bridge).not.toContain('EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS')
+    expect(bridge).not.toContain('EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS')
+    expect(bridge).toContain('recognizer.cancel()')
+    expect(bridge).toContain('SpeechRecognizer.ERROR_NETWORK')
+    expect(bridge).toContain('SpeechRecognizer.ERROR_NETWORK_TIMEOUT')
+    expect(bridge).toContain('SpeechRecognizer.ERROR_SERVER')
+    expect(bridge).toContain('SpeechRecognizer.ERROR_SERVER_DISCONNECTED')
+    expect(bridge).toContain('SpeechRecognizer.ERROR_CLIENT')
+    expect(bridge).toContain('SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED')
+    expect(bridge).toContain('SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE')
+    expect(bridge).toContain('SpeechRecognizer.ERROR_TOO_MANY_REQUESTS')
+    expect(bridge).toContain('isOnDeviceRecognitionAvailable')
+    expect(bridge).toContain('createOnDeviceSpeechRecognizer')
+    expect(bridge).toContain('RecognizerIntent.EXTRA_PREFER_OFFLINE')
+    expect(bridge).toContain('voice_recognition_service')
   })
 
   it('syncs active monitor host to AndroidCalCodeBridge and supports continuous voice start options', async () => {

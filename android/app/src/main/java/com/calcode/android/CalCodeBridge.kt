@@ -1,13 +1,18 @@
 package com.calcode.android
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.speech.RecognitionListener
+import android.speech.RecognitionService
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebView
 import org.json.JSONArray
@@ -42,8 +47,11 @@ class CalCodeBridge(
     private var continuousVoiceMode = false
     private var userStoppingVoice = false
     private var activeVoiceLocale: String? = null
+    private var preferOfflineVoice = false
+    private var useOnDeviceRecognizer = false
     private var consecutiveNoMatchCount = 0
     private var busyRetryCount = 0
+    private var transientErrorRetryCount = 0
     private var pendingRestartRunnable: Runnable? = null
     private var pendingStopTimeoutRunnable: Runnable? = null
 
@@ -268,15 +276,57 @@ class CalCodeBridge(
         type: String,
         text: String? = null,
         error: String? = null,
-        level: Float? = null
+        level: Float? = null,
+        code: Int? = null,
+        service: String? = null
     ) {
         val event = JSONObject().put("type", type).put("text", text).put("error", error)
         if (level != null) event.put("level", level.toDouble())
+        if (code != null) event.put("code", code)
+        if (!service.isNullOrBlank()) event.put("service", service)
         emitEvent("voice:event", JSONArray().put(event))
+    }
+
+    private fun resolveRecognitionServiceLabel(): String? {
+        try {
+            val raw = Settings.Secure.getString(context.contentResolver, "voice_recognition_service")?.trim()
+            if (!raw.isNullOrEmpty()) {
+                val comp = ComponentName.unflattenFromString(raw)
+                if (comp != null && comp.packageName.isNotBlank()) {
+                    return comp.packageName
+                }
+                return raw.substringBefore('/').ifBlank { null }
+            }
+        } catch (_: Throwable) {
+            // Ignore Settings.Secure access restrictions on OEM ROMs
+        }
+        return try {
+            val intent = Intent(RecognitionService.SERVICE_INTERFACE)
+            val services = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.queryIntentServices(intent, 0)
+            }
+            services.firstOrNull()?.serviceInfo?.packageName?.takeIf { it.isNotBlank() }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun speechIntent() = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
         putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
+    }
+
+    private fun createActiveSpeechRecognizer(): SpeechRecognizer {
+        if (useOnDeviceRecognizer && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (SpeechRecognizer.isOnDeviceRecognitionAvailable(context)) {
+                return SpeechRecognizer.createOnDeviceSpeechRecognizer(context)
+            }
+            useOnDeviceRecognizer = false
+        }
+        return SpeechRecognizer.createSpeechRecognizer(context)
     }
 
     private fun clearVoiceTimers() {
@@ -286,18 +336,19 @@ class CalCodeBridge(
         pendingStopTimeoutRunnable = null
     }
 
-    private fun scheduleContinuousRestart(request: Int, delayMs: Long) {
+    private fun scheduleContinuousRestart(request: Int, delayMs: Long, requireContinuous: Boolean = true) {
         pendingRestartRunnable?.let { webView.removeCallbacks(it) }
         val runnable = Runnable {
             pendingRestartRunnable = null
-            if (request != speechRequest || !continuousVoiceMode || userStoppingVoice) return@Runnable
+            if (request != speechRequest || userStoppingVoice) return@Runnable
+            if (requireContinuous && !continuousVoiceMode) return@Runnable
             try {
                 launchSpeechRecognizer(request, activeVoiceLocale)
             } catch (_: RuntimeException) {
                 continuousVoiceMode = false
                 speechRecognizer?.destroy()
                 speechRecognizer = null
-                voiceEvent("error", error = "unavailable")
+                voiceEvent("error", error = "unavailable", service = resolveRecognitionServiceLabel())
             }
         }
         pendingRestartRunnable = runnable
@@ -312,8 +363,11 @@ class CalCodeBridge(
             speechRecognizer = null
             continuousVoiceMode = continuous
             userStoppingVoice = false
+            preferOfflineVoice = false
+            useOnDeviceRecognizer = false
             consecutiveNoMatchCount = 0
             busyRetryCount = 0
+            transientErrorRetryCount = 0
             val retry = retryWithSystemSpeech
             retryWithSystemSpeech = false
             activeVoiceLocale = if (retry) null else locale
@@ -341,7 +395,7 @@ class CalCodeBridge(
                 }
                 if (!inline) {
                     continuousVoiceMode = false
-                    voiceEvent("error", error = "unavailable")
+                    voiceEvent("error", error = "unavailable", service = resolveRecognitionServiceLabel())
                     return@post
                 }
             }
@@ -358,7 +412,7 @@ class CalCodeBridge(
                     continuousVoiceMode = false
                     speechRecognizer?.destroy()
                     speechRecognizer = null
-                    voiceEvent("error", error = "unavailable")
+                    voiceEvent("error", error = "unavailable", service = resolveRecognitionServiceLabel())
                 }
             }
         }
@@ -366,7 +420,7 @@ class CalCodeBridge(
     }
 
     private fun launchSpeechRecognizer(request: Int, locale: String?) {
-        val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
+        val recognizer = createActiveSpeechRecognizer()
         speechRecognizer = recognizer
         val listener = object : RecognitionListener {
             private var lastPartial = ""
@@ -390,7 +444,16 @@ class CalCodeBridge(
                 pendingStopTimeoutRunnable = null
                 if (speechRecognizer !== recognizer) return false
                 speechRecognizer = null
-                recognizer.destroy()
+                try {
+                    recognizer.cancel()
+                } catch (_: Throwable) {
+                    // Ignore cancellation errors during teardown
+                }
+                try {
+                    recognizer.destroy()
+                } catch (_: Throwable) {
+                    // Ignore
+                }
                 return true
             }
 
@@ -419,6 +482,11 @@ class CalCodeBridge(
             }
             override fun onError(error: Int) {
                 if (!finish()) return
+                val serviceLabel = resolveRecognitionServiceLabel()
+                Log.w(
+                    "CalCodeBridge",
+                    "SpeechRecognizer onError code=$error continuous=$continuousVoiceMode retries=$transientErrorRetryCount onDevice=$useOnDeviceRecognizer offline=$preferOfflineVoice service=${serviceLabel ?: "unknown"}"
+                )
                 if (userStoppingVoice && request == speechRequest) {
                     if (lastPartial.isNotBlank()) {
                         voiceEvent("final", lastPartial)
@@ -433,12 +501,12 @@ class CalCodeBridge(
                             if (lastPartial.isNotBlank()) {
                                 consecutiveNoMatchCount = 0
                                 voiceEvent("commit", lastPartial)
-                                scheduleContinuousRestart(request, 120L)
+                                scheduleContinuousRestart(request, 220L)
                                 return
                             }
                             consecutiveNoMatchCount++
                             if (consecutiveNoMatchCount < MAX_CONTINUOUS_SILENCE_RETRIES) {
-                                scheduleContinuousRestart(request, 180L)
+                                scheduleContinuousRestart(request, 240L)
                                 return
                             }
                             continuousVoiceMode = false
@@ -447,9 +515,61 @@ class CalCodeBridge(
                         }
                         SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
                             if (busyRetryCount++ < 3) {
-                                scheduleContinuousRestart(request, 300L)
+                                scheduleContinuousRestart(request, 350L)
                                 return
                             }
+                        }
+                    }
+                }
+                if (request == speechRequest && transientErrorRetryCount < MAX_TRANSIENT_RETRIES) {
+                    when (error) {
+                        SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED,
+                        SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> {
+                            if (activeVoiceLocale != null) {
+                                if (lastPartial.isNotBlank()) voiceEvent("commit", lastPartial)
+                                transientErrorRetryCount++
+                                activeVoiceLocale = null
+                                scheduleContinuousRestart(request, 250L, requireContinuous = false)
+                                return
+                            }
+                        }
+                        SpeechRecognizer.ERROR_NETWORK,
+                        SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                        SpeechRecognizer.ERROR_SERVER -> {
+                            if (lastPartial.isNotBlank()) voiceEvent("commit", lastPartial)
+                            transientErrorRetryCount++
+                            if (transientErrorRetryCount == 1) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                    !useOnDeviceRecognizer &&
+                                    SpeechRecognizer.isOnDeviceRecognitionAvailable(context)
+                                ) {
+                                    useOnDeviceRecognizer = true
+                                    scheduleContinuousRestart(request, 250L, requireContinuous = false)
+                                } else {
+                                    scheduleContinuousRestart(request, 300L, requireContinuous = false)
+                                }
+                                return
+                            }
+                            if (useOnDeviceRecognizer) {
+                                useOnDeviceRecognizer = false
+                                preferOfflineVoice = true
+                                scheduleContinuousRestart(request, 350L, requireContinuous = false)
+                                return
+                            }
+                            if (!preferOfflineVoice) {
+                                preferOfflineVoice = true
+                                scheduleContinuousRestart(request, 350L, requireContinuous = false)
+                                return
+                            }
+                        }
+                        SpeechRecognizer.ERROR_CLIENT,
+                        SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> {
+                            if (lastPartial.isNotBlank()) voiceEvent("commit", lastPartial)
+                            transientErrorRetryCount++
+                            useOnDeviceRecognizer = false
+                            val delayMs = if (transientErrorRetryCount == 1) 350L else 500L
+                            scheduleContinuousRestart(request, delayMs, requireContinuous = false)
+                            return
                         }
                     }
                 }
@@ -466,9 +586,20 @@ class CalCodeBridge(
                     SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "permission"
                     SpeechRecognizer.ERROR_AUDIO -> "audio"
                     SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "busy"
+                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "network-timeout"
+                    SpeechRecognizer.ERROR_NETWORK -> "network"
+                    SpeechRecognizer.ERROR_SERVER -> "server"
+                    SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "server-disconnected"
+                    SpeechRecognizer.ERROR_CLIENT -> "client"
+                    SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "rate-limit"
+                    SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "language-unsupported"
+                    SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "language-unavailable"
                     else -> "unavailable"
                 }
-                voiceEvent("error", error = reason)
+                if (lastPartial.isNotBlank()) {
+                    voiceEvent("commit", lastPartial)
+                }
+                voiceEvent("error", error = reason, code = error, service = serviceLabel)
             }
             override fun onResults(results: Bundle?) {
                 val text = transcript(results)
@@ -478,9 +609,11 @@ class CalCodeBridge(
                 }
                 if (!finish()) return
                 consecutiveNoMatchCount = 0
+                busyRetryCount = 0
+                transientErrorRetryCount = 0
                 if (continuousVoiceMode && !userStoppingVoice && request == speechRequest) {
                     voiceEvent("commit", text)
-                    scheduleContinuousRestart(request, 120L)
+                    scheduleContinuousRestart(request, 220L)
                 } else {
                     continuousVoiceMode = false
                     voiceEvent("final", text)
@@ -491,6 +624,7 @@ class CalCodeBridge(
                 val text = transcript(partialResults)
                 if (text.isNotBlank()) {
                     consecutiveNoMatchCount = 0
+                    transientErrorRetryCount = 0
                     lastPartial = text
                     voiceEvent("partial", text)
                 }
@@ -501,9 +635,9 @@ class CalCodeBridge(
         val intent = speechIntent().apply {
             if (locale != null) putExtra(RecognizerIntent.EXTRA_LANGUAGE, locale)
             putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-            if (continuousVoiceMode) {
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 3_000L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 2_500L)
+            putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+            if (preferOfflineVoice) {
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
         }
         listener.waitForProvider()
@@ -576,5 +710,6 @@ class CalCodeBridge(
 
     companion object {
         private const val MAX_CONTINUOUS_SILENCE_RETRIES = 24
+        private const val MAX_TRANSIENT_RETRIES = 2
     }
 }

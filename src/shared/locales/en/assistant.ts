@@ -409,6 +409,16 @@ export default {
   '语音识别正在使用中，请稍后重试。': 'Speech recognition is busy. Try again in a moment.',
   '系统语音识别不可用，请检查语音服务或使用输入法听写。':
     'Speech recognition is unavailable. Check your speech service or use keyboard dictation.',
+  '系统语音识别网络异常，请检查网络或改用输入法语音。':
+    'Speech recognition network error. Check your connection or use keyboard voice input.',
+  '系统语音服务返回错误，请重试或改用输入法语音。':
+    'System speech service returned an error. Try again or use keyboard voice input.',
+  '系统语音识别客户端异常，请重试或切换默认语音服务。':
+    'Speech recognition client error. Try again or switch the default speech service.',
+  '当前系统语音服务缺少中文语音包，请下载离线语音包或改用输入法语音。':
+    'The system speech service is missing the requested language pack. Download offline speech data or use keyboard voice input.',
+  '系统语音识别请求过于频繁，请稍后重试。':
+    'Too many speech recognition requests. Try again in a moment.',
   '当前系统语音识别暂不可用，请检查网络连接或系统听写设置':
     'macOS speech recognition is currently unavailable. Check your connection or Dictation settings.',
   '无法打开麦克风录音，请检查音频输入设备': 'Could not start microphone recording. Check your audio input device.',

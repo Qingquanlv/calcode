@@ -27,6 +27,8 @@ export interface UseVoiceDictationOptions {
   setText: (nextText: string) => void
   continuous?: boolean
   onError?: (message: string | null) => void
+  onStart?: () => void
+  onReady?: () => void
   onFinalized?: () => void
   onVoiceUpdate?: () => void
 }
@@ -36,6 +38,8 @@ export function useVoiceDictation({
   setText,
   continuous = false,
   onError,
+  onStart,
+  onReady,
   onFinalized,
   onVoiceUpdate
 }: UseVoiceDictationOptions) {
@@ -55,6 +59,10 @@ export function useVoiceDictation({
   setTextRef.current = setText
   const onErrorRef = useRef(onError)
   onErrorRef.current = onError
+  const onStartRef = useRef(onStart)
+  onStartRef.current = onStart
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
   const onFinalizedRef = useRef(onFinalized)
   onFinalizedRef.current = onFinalized
   const onVoiceUpdateRef = useRef(onVoiceUpdate)
@@ -171,7 +179,10 @@ export function useVoiceDictation({
       }
       if (voiceBaseTextRef.current === null) return
       if (ev.type === 'ready') {
-        if (voiceActiveRef.current) setVoiceState('listening')
+        if (voiceActiveRef.current) {
+          setVoiceState('listening')
+          onReadyRef.current?.()
+        }
         return
       }
       if (ev.type === 'partial') {
@@ -252,6 +263,7 @@ export function useVoiceDictation({
     setElapsedSec(0)
     setAudioLevels(INITIAL_LEVELS)
     setVoiceState('starting')
+    onStartRef.current?.()
     const speechLocale = getLocale().startsWith('en') ? 'en-US' : 'zh-CN'
     try {
       const res = await window.api.startVoiceInput?.(
