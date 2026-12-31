@@ -31,6 +31,7 @@ import type { MemoryStore } from '../memory-store'
 import type { resolveProjectRemoteSource } from '../project-git-service'
 import { redactSecrets } from '../secret-redaction'
 import type { SettingsStore } from '../settings-store'
+import { resolveTagSharedDir } from '../tag-shared-dir'
 import type { TaskDeliveryVerifier } from '../task-delivery-verifier'
 import type { TriageQueueService } from '../triage-queue-service'
 import type { WorkTaskService } from '../work-task-service'
@@ -125,6 +126,67 @@ export const CHAT_AGENT_PARAMETER = {
   type: 'string',
   enum: [...LAUNCHER_TOOLS],
   description: '智能体 ID。Antigravity Client / AGY Client 使用 antigravity，AGY CLI 使用 agy。'
+}
+
+export const CHAT_AGENT_MODEL_PARAMETER = {
+  type: 'string',
+  description: '可选，智能体模型名（传 default 或空字符串恢复默认）'
+}
+
+export const CHAT_AGENT_EFFORT_PARAMETER = {
+  type: 'string',
+  enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
+  description: '可选，推理强度（传 default 恢复默认）'
+}
+
+export const CHAT_WORKTREE_MODE_PARAMETER = {
+  type: 'string',
+  enum: ['isolated', 'tag_shared'],
+  description: '可选，Worktree 模式：isolated 独立分支（默认）或 tag_shared 同标签共享分支'
+}
+
+export const CHAT_ALLOW_EARLY_START_PARAMETER = {
+  type: 'boolean',
+  description: '可选，前置依赖完成且并发空闲时是否允许不等 startAt 提前开始'
+}
+
+export const CHAT_DEPENDS_ON_PARAMETER = {
+  type: 'array',
+  items: { type: 'string' },
+  description: '可选，前置依赖日程 eventId 列表（空数组清空依赖）'
+}
+
+export function parseDependsOnArg(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  return raw.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
+}
+
+export function tryResolveTagSharedDir(
+  tagId: string | null | undefined,
+  baseDir?: string
+): string | undefined {
+  if (!tagId) return undefined
+  try {
+    return resolveTagSharedDir(tagId, baseDir)
+  } catch {
+    return undefined
+  }
+}
+
+export function formatAutomationFields(auto: CalendarEventAutomation | null | undefined) {
+  return {
+    agentTool: auto?.agentTool ?? null,
+    agentModel: auto?.agentModel ?? null,
+    agentEffort: auto?.agentEffort ?? null,
+    autoCreateSession: Boolean(auto?.autoCreateSession),
+    launchMode: auto?.launchMode ?? 'scheduled',
+    allowEarlyStart: Boolean(auto?.allowEarlyStart),
+    dependsOnEventIds: auto?.dependsOnEventIds ?? [],
+    createWorktree: Boolean(auto?.createWorktree),
+    worktreeMode: auto?.worktreeMode ?? 'isolated',
+    baseBranch: auto?.baseBranch ?? null,
+    executionSkill: auto?.executionSkill ?? null
+  }
 }
 
 export function resolveChatAgent(value: unknown) {

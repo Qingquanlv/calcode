@@ -1,6 +1,7 @@
 import type {
   CalendarAutomationSnapshot,
   CalendarChatMutationAction,
+  CalendarEventAutomationInput,
   CalendarLaunchMode,
   CalendarMutationSpan
 } from '../../../shared/types'
@@ -9,20 +10,27 @@ import { resolveEffectiveExecutionSkill } from '../../../shared/execution-skill'
 import { t } from '../../../shared/i18n'
 import { TOOL_LABELS } from '../../../shared/agents'
 import type { OpenAiToolDefinition } from '../openai-client'
-import { resolveTagSharedDir } from '../tag-shared-dir'
 import {
+  CHAT_AGENT_EFFORT_PARAMETER,
+  CHAT_AGENT_MODEL_PARAMETER,
   CHAT_AGENT_PARAMETER,
+  CHAT_ALLOW_EARLY_START_PARAMETER,
+  CHAT_DEPENDS_ON_PARAMETER,
+  CHAT_WORKTREE_MODE_PARAMETER,
   findExistingChatTag,
+  formatAutomationFields,
   normalizeChatAgentEffort,
   normalizeChatAgentModel,
   normalizeChatExecutionSkill,
   normalizeChatWorktreeMode,
   notifyAutomationSaved,
   parseChatTagArgs,
+  parseDependsOnArg,
   resolveChatAgent,
   resolveChatProject,
   resolveOrCreateChatTag,
   snapshotCalendarAutomation,
+  tryResolveTagSharedDir,
   clipText,
   formatLocalIso,
   formatShortRange,
@@ -120,28 +128,14 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             description: '可选，本地执行项目 ID（用于自动建 Worktree 和拉起 Agent）'
           },
           agentTool: CHAT_AGENT_PARAMETER,
-          agentModel: {
-            type: 'string',
-            description: '可选，智能体模型名'
-          },
-          agentEffort: {
-            type: 'string',
-            enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
-            description: '可选，推理强度'
-          },
+          agentModel: CHAT_AGENT_MODEL_PARAMETER,
+          agentEffort: CHAT_AGENT_EFFORT_PARAMETER,
           autoCreateSession: {
             type: 'boolean',
             description: '可选，是否在开始时间自动拉起智能体会话'
           },
-          allowEarlyStart: {
-            type: 'boolean',
-            description: '可选，前置依赖完成且并发空闲时是否允许不等 startAt 提前开始'
-          },
-          dependsOnEventIds: {
-            type: 'array',
-            items: { type: 'string' },
-            description: '可选，前置依赖日程 eventId 列表（所有前置显式完成后才解锁）'
-          },
+          allowEarlyStart: CHAT_ALLOW_EARLY_START_PARAMETER,
+          dependsOnEventIds: CHAT_DEPENDS_ON_PARAMETER,
           tagId: {
             type: 'string',
             description: '可选，关联的已有标签 ID（同标签任务共用 ~/.calcode/shared/<tagId>/ 共享目录）'
@@ -154,11 +148,7 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'boolean',
             description: '可选，是否基于源分支自动创建独立 Git Worktree'
           },
-          worktreeMode: {
-            type: 'string',
-            enum: ['isolated', 'tag_shared'],
-            description: '可选，Worktree 模式：isolated 独立分支（默认）或 tag_shared 同标签共享分支（需关联 Tag 且开启 createWorktree）'
-          },
+          worktreeMode: CHAT_WORKTREE_MODE_PARAMETER,
           baseBranch: {
             type: 'string',
             description: '可选，创建 Worktree 时的源分支名（如 main）'
@@ -227,15 +217,8 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             description: '可选，更新任务优先级（P0 最高，P1 默认，P2 较低）'
           },
           agentTool: CHAT_AGENT_PARAMETER,
-          agentModel: {
-            type: 'string',
-            description: '可选，更新智能体模型名（传 default 或空字符串恢复默认）'
-          },
-          agentEffort: {
-            type: 'string',
-            enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
-            description: '可选，更新推理强度（传 default 恢复默认）'
-          },
+          agentModel: CHAT_AGENT_MODEL_PARAMETER,
+          agentEffort: CHAT_AGENT_EFFORT_PARAMETER,
           autoCreateSession: {
             type: 'boolean',
             description: '可选，是否在开始时间自动拉起智能体会话'
@@ -245,24 +228,13 @@ export const CALENDAR_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             enum: ['scheduled', 'immediate'],
             description: '可选，启动模式：scheduled 按时间排期或 immediate 立即入队'
           },
-          allowEarlyStart: {
-            type: 'boolean',
-            description: '可选，是否允许在前置完成且并发空闲时提前开始'
-          },
-          dependsOnEventIds: {
-            type: 'array',
-            items: { type: 'string' },
-            description: '可选，更新前置依赖日程 eventId 列表（空数组清空依赖）'
-          },
+          allowEarlyStart: CHAT_ALLOW_EARLY_START_PARAMETER,
+          dependsOnEventIds: CHAT_DEPENDS_ON_PARAMETER,
           createWorktree: {
             type: 'boolean',
             description: '可选，是否创建独立 Git Worktree'
           },
-          worktreeMode: {
-            type: 'string',
-            enum: ['isolated', 'tag_shared'],
-            description: '可选，Worktree 模式：isolated 独立分支或 tag_shared 同标签共享分支'
-          },
+          worktreeMode: CHAT_WORKTREE_MODE_PARAMETER,
           baseBranch: {
             type: 'string',
             description: '可选，创建 Worktree 时的源分支名（如 main）'
@@ -355,17 +327,7 @@ export function executeCalendarTool(
             tagName: auto?.tagName ?? null,
             ...(auto
               ? {
-                  agentTool: auto.agentTool,
-                  agentModel: auto.agentModel,
-                  agentEffort: auto.agentEffort,
-                  autoCreateSession: auto.autoCreateSession,
-                  launchMode: auto.launchMode ?? 'scheduled',
-                  allowEarlyStart: Boolean(auto.allowEarlyStart),
-                  dependsOnEventIds: auto.dependsOnEventIds ?? [],
-                  createWorktree: auto.createWorktree,
-                  worktreeMode: auto.worktreeMode ?? 'isolated',
-                  baseBranch: auto.baseBranch,
-                  executionSkill: auto.executionSkill ?? null,
+                  ...formatAutomationFields(auto),
                   status: auto.status
                 }
               : {}),
@@ -403,9 +365,7 @@ export function executeCalendarTool(
     const parsedTag = parseChatTagArgs(rawArgs, { allowLegacyTaskId: true })
     const priority = isTaskPriority(rawArgs.priority) ? rawArgs.priority : undefined
     const allowEarlyStart = rawArgs.allowEarlyStart === true
-    const dependsOnEventIds = Array.isArray(rawArgs.dependsOnEventIds)
-      ? rawArgs.dependsOnEventIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      : []
+    const dependsOnEventIds = parseDependsOnArg(rawArgs.dependsOnEventIds) ?? []
     const agentTool = resolveChatAgent(rawArgs.agentTool)
     // A plain calendar label must not opt the user into project automation.
     const projectId = resolveChatProject(ctx.cache, rawArgs,
@@ -565,14 +525,7 @@ export function executeCalendarTool(
     if (autoCreateSession && agentTool) action.summary += t(' · 自动拉起 {0}', TOOL_LABELS[agentTool])
     if (hasAutomation) notifyAutomationSaved(ctx)
 
-    let tagSharedDir: string | undefined
-    if (effectiveTagId) {
-      try {
-        tagSharedDir = resolveTagSharedDir(effectiveTagId, ctx.tagSharedBaseDir)
-      } catch {
-        tagSharedDir = undefined
-      }
-    }
+    const tagSharedDir = tryResolveTagSharedDir(effectiveTagId, ctx.tagSharedBaseDir)
     return {
       ok: true,
       result: {
@@ -588,17 +541,21 @@ export function executeCalendarTool(
         projectId: effectiveProjectId,
         sourceKind: dedup.normalizedSourceRef ? dedup.effectiveSourceKind : undefined,
         sourceRef: dedup.normalizedSourceRef,
-        agentTool,
-        agentModel: createdAuto?.agentModel ?? agentModel,
-        agentEffort: createdAuto?.agentEffort ?? agentEffort,
-        autoCreateSession,
-        allowEarlyStart,
-        dependsOnEventIds,
-        createWorktree,
-        worktreeMode: createdAuto?.worktreeMode ?? 'isolated',
-        baseBranch,
-        executionSkill: createdAuto?.executionSkill ?? (hasAutomation ? effectiveExecutionSkill : null),
-        launchMode,
+        ...(createdAuto
+          ? formatAutomationFields(createdAuto)
+          : {
+              agentTool,
+              agentModel,
+              agentEffort,
+              autoCreateSession,
+              allowEarlyStart,
+              dependsOnEventIds,
+              createWorktree,
+              worktreeMode: 'isolated',
+              baseBranch,
+              executionSkill: null,
+              launchMode
+            }),
         startAt: formatLocalIso(created.startAt),
         endAt: formatLocalIso(created.endAt),
         calendarName: created.calendarName
@@ -688,9 +645,7 @@ export function executeCalendarTool(
         : undefined
     const nextAllowEarlyStart =
       typeof rawArgs.allowEarlyStart === 'boolean' ? rawArgs.allowEarlyStart : undefined
-    const nextDependsOnEventIds = Array.isArray(rawArgs.dependsOnEventIds)
-      ? rawArgs.dependsOnEventIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      : undefined
+    const nextDependsOnEventIds = parseDependsOnArg(rawArgs.dependsOnEventIds)
     const nextCreateWorktree =
       typeof rawArgs.createWorktree === 'boolean' ? rawArgs.createWorktree : undefined
     const nextWorktreeMode = normalizeChatWorktreeMode(rawArgs.worktreeMode)
@@ -796,83 +751,79 @@ export function executeCalendarTool(
         })
         if (!item) return null
         if (hasAutomationUpdate) {
-          const effectiveCreateWorktree = nextCreateWorktree ?? existingAuto?.createWorktree ?? false
-          const effectiveBaseBranch = hasBaseBranchUpdate
-            ? nextBaseBranch
-            : existingAuto
-              ? existingAuto.baseBranch
-              : effectiveCreateWorktree && nextProjectId
-                ? (ctx.cache.listGithubBindings().find((b) => b.projectId === nextProjectId)?.defaultBranch ?? null)
-                : null
-          if (existingAuto) {
-            ctx.cache.upsertCalendarAutomation(item.eventId, {
-              projectId: hasProjectUpdate ? nextProjectId : existingAuto.projectId,
-              projectName: hasProjectUpdate
-                ? (boundProject?.name ?? (item.projectName || null))
-                : existingAuto.projectName,
-              projectPath: hasProjectUpdate
-                ? (boundProject?.rootPath ?? null)
-                : existingAuto.projectPath,
-              tagId: hasTagUpdate ? nextTagId : existingAuto.tagId,
-              tagName: hasTagUpdate ? nextTagName : existingAuto.tagName,
-              priority: nextPriority ?? existingAuto.priority,
-              description: rawArgs.notes !== undefined ? (notes.trim() || null) : existingAuto.description,
-              agentTool: hasAgentToolUpdate ? (nextAgentTool ?? null) : existingAuto.agentTool,
-              agentModel: nextAgentModel !== undefined ? nextAgentModel : existingAuto.agentModel,
-              agentEffort: nextAgentEffort !== undefined ? nextAgentEffort : existingAuto.agentEffort,
-              autoCreateSession: nextAutoCreateSession ?? existingAuto.autoCreateSession,
-              allowEarlyStart: nextAllowEarlyStart ?? existingAuto.allowEarlyStart,
-              dependsOnEventIds: nextDependsOnEventIds ?? existingAuto.dependsOnEventIds,
-              createWorktree: effectiveCreateWorktree,
-              worktreeMode: nextWorktreeMode ?? existingAuto.worktreeMode,
-              baseBranch: effectiveBaseBranch,
-              launchMode: nextLaunchMode ?? existingAuto.launchMode,
-              bindingId: existingAuto.bindingId,
-              preRunPrompt: existingAuto.preRunPrompt,
-              executionSkill:
-                nextExecutionSkill !== undefined ? nextExecutionSkill : existingAuto.executionSkill,
-              deliveryMode: existingAuto.deliveryMode
-            })
-          } else if (
-            (hasTagUpdate && nextTagId !== null) ||
-            nextProjectId !== null ||
-            (hasAgentToolUpdate && nextAgentTool !== null) ||
-            (nextAgentModel !== undefined && nextAgentModel !== null) ||
-            (nextAgentEffort !== undefined && nextAgentEffort !== null) ||
-            nextAutoCreateSession === true ||
-            nextLaunchMode !== undefined ||
-            nextCreateWorktree === true ||
-            nextWorktreeMode !== undefined ||
-            (hasBaseBranchUpdate && nextBaseBranch !== null) ||
-            nextExecutionSkill !== undefined ||
-            (nextPriority !== undefined && nextPriority !== 'P1') ||
-            nextAllowEarlyStart === true ||
-            (nextDependsOnEventIds?.length ?? 0) > 0
-          ) {
-            const effectiveSkill = resolveEffectiveExecutionSkill({
-              taskSkill: nextExecutionSkill,
-              projectSkill: boundProject?.executionSkill
-            })
-            ctx.cache.upsertCalendarAutomation(item.eventId, {
-              projectId: nextProjectId,
-              projectName: boundProject?.name ?? (item.projectName || null),
-              projectPath: boundProject?.rootPath ?? null,
-              tagId: hasTagUpdate ? nextTagId : null,
-              tagName: hasTagUpdate ? nextTagName : null,
-              priority: nextPriority ?? 'P1',
-              description: notes.trim() || null,
-              agentTool: nextAgentTool ?? null,
-              agentModel: nextAgentModel ?? null,
-              agentEffort: nextAgentEffort ?? null,
-              autoCreateSession: nextAutoCreateSession ?? false,
-              allowEarlyStart: nextAllowEarlyStart ?? false,
-              dependsOnEventIds: nextDependsOnEventIds ?? [],
-              createWorktree: effectiveCreateWorktree,
-              worktreeMode: nextWorktreeMode,
-              baseBranch: effectiveBaseBranch,
-              launchMode: nextLaunchMode ?? 'scheduled',
-              executionSkill: effectiveSkill
-            })
+          const nextAutoInput: CalendarEventAutomationInput = existingAuto
+            ? snapshotCalendarAutomation(existingAuto)
+            : {
+                projectId: null,
+                projectName: item.projectName || null,
+                projectPath: null,
+                tagId: null,
+                tagName: null,
+                priority: 'P1',
+                description: notes.trim() || null,
+                agentTool: null,
+                agentModel: null,
+                agentEffort: null,
+                autoCreateSession: false,
+                allowEarlyStart: false,
+                dependsOnEventIds: [],
+                createWorktree: false,
+                worktreeMode: undefined,
+                baseBranch: null,
+                launchMode: 'scheduled',
+                executionSkill: resolveEffectiveExecutionSkill({
+                  taskSkill: nextExecutionSkill,
+                  projectSkill: boundProject?.executionSkill
+                })
+              }
+          if (hasProjectUpdate) {
+            nextAutoInput.projectId = nextProjectId
+            nextAutoInput.projectName = boundProject?.name ?? (item.projectName || null)
+            nextAutoInput.projectPath = boundProject?.rootPath ?? null
+          }
+          if (hasTagUpdate) {
+            nextAutoInput.tagId = nextTagId ?? null
+            nextAutoInput.tagName = nextTagName ?? null
+          }
+          if (nextPriority !== undefined) nextAutoInput.priority = nextPriority
+          if (rawArgs.notes !== undefined) nextAutoInput.description = notes.trim() || null
+          if (hasAgentToolUpdate) nextAutoInput.agentTool = nextAgentTool ?? null
+          if (nextAgentModel !== undefined) nextAutoInput.agentModel = nextAgentModel
+          if (nextAgentEffort !== undefined) nextAutoInput.agentEffort = nextAgentEffort
+          if (nextAutoCreateSession !== undefined) nextAutoInput.autoCreateSession = nextAutoCreateSession
+          if (nextAllowEarlyStart !== undefined) nextAutoInput.allowEarlyStart = nextAllowEarlyStart
+          if (nextDependsOnEventIds !== undefined) nextAutoInput.dependsOnEventIds = nextDependsOnEventIds
+          if (nextCreateWorktree !== undefined) nextAutoInput.createWorktree = nextCreateWorktree
+          if (nextWorktreeMode !== undefined) nextAutoInput.worktreeMode = nextWorktreeMode
+          if (hasBaseBranchUpdate) {
+            nextAutoInput.baseBranch = nextBaseBranch ?? null
+          } else if (!existingAuto && nextAutoInput.createWorktree && nextProjectId) {
+            nextAutoInput.baseBranch =
+              ctx.cache.listGithubBindings().find((b) => b.projectId === nextProjectId)?.defaultBranch ?? null
+          }
+          if (nextLaunchMode !== undefined) nextAutoInput.launchMode = nextLaunchMode
+          if (nextExecutionSkill !== undefined) nextAutoInput.executionSkill = nextExecutionSkill
+
+          const shouldPersist =
+            Boolean(existingAuto) ||
+            Boolean(
+              nextAutoInput.tagId ||
+                nextAutoInput.projectId ||
+                nextAutoInput.agentTool ||
+                nextAutoInput.agentModel ||
+                nextAutoInput.agentEffort ||
+                nextAutoInput.autoCreateSession ||
+                nextAutoInput.allowEarlyStart ||
+                nextAutoInput.dependsOnEventIds?.length ||
+                nextAutoInput.createWorktree ||
+                nextAutoInput.worktreeMode ||
+                nextAutoInput.baseBranch ||
+                nextLaunchMode !== undefined ||
+                nextExecutionSkill !== undefined ||
+                (nextAutoInput.priority && nextAutoInput.priority !== 'P1')
+            )
+          if (shouldPersist) {
+            ctx.cache.upsertCalendarAutomation(item.eventId, nextAutoInput)
           }
         }
         return item
@@ -885,15 +836,7 @@ export function executeCalendarTool(
     }
     if (hasAutomationUpdate) notifyAutomationSaved(ctx)
     const updatedAuto = ctx.cache.getCalendarAutomation(updated.eventId)
-    const effectivePriority = updatedAuto?.priority ?? 'P1'
-    let updatedTagSharedDir: string | undefined
-    if (updatedAuto?.tagId) {
-      try {
-        updatedTagSharedDir = resolveTagSharedDir(updatedAuto.tagId, ctx.tagSharedBaseDir)
-      } catch {
-        updatedTagSharedDir = undefined
-      }
-    }
+    const updatedTagSharedDir = tryResolveTagSharedDir(updatedAuto?.tagId, ctx.tagSharedBaseDir)
     ctx.calendarActions.push({
       kind: 'update',
       eventId: updated.eventId,
@@ -912,8 +855,6 @@ export function executeCalendarTool(
         ? {
             hadAutomation: Boolean(existingAuto),
             previousAutomation: existingAuto ? snapshotCalendarAutomation(existingAuto) : null,
-            previousTagId: existingAuto?.tagId ?? null,
-            previousTagName: existingAuto?.tagName ?? null,
             previousPriority: existingAuto?.priority ?? null,
             previousAllowEarlyStart: existingAuto ? Boolean(existingAuto.allowEarlyStart) : undefined,
             previousDependsOnEventIds: existingAuto
@@ -931,20 +872,10 @@ export function executeCalendarTool(
         title: updated.title,
         projectId: updatedAuto?.projectId ?? null,
         projectName: updated.projectName,
-        priority: effectivePriority,
+        priority: updatedAuto?.priority ?? 'P1',
         tagId: updatedAuto?.tagId ?? null,
         tagName: updatedAuto?.tagName ?? null,
-        agentTool: updatedAuto?.agentTool ?? null,
-        agentModel: updatedAuto?.agentModel ?? null,
-        agentEffort: updatedAuto?.agentEffort ?? null,
-        autoCreateSession: Boolean(updatedAuto?.autoCreateSession),
-        launchMode: updatedAuto?.launchMode ?? 'scheduled',
-        allowEarlyStart: Boolean(updatedAuto?.allowEarlyStart),
-        dependsOnEventIds: updatedAuto?.dependsOnEventIds ?? [],
-        createWorktree: Boolean(updatedAuto?.createWorktree),
-        worktreeMode: updatedAuto?.worktreeMode ?? 'isolated',
-        baseBranch: updatedAuto?.baseBranch ?? null,
-        executionSkill: updatedAuto?.executionSkill ?? null,
+        ...formatAutomationFields(updatedAuto),
         ...(updatedTagSharedDir ? { tagSharedDir: updatedTagSharedDir } : {}),
         startAt: formatLocalIso(updated.startAt),
         endAt: formatLocalIso(updated.endAt)

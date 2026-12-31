@@ -11,10 +11,10 @@ import {
 } from '../../../shared/types'
 import type { OpenAiToolDefinition } from '../openai-client'
 import { listGitBranches } from '../project-git-service'
-import { resolveTagSharedDir } from '../tag-shared-dir'
 import { WorkTaskService } from '../work-task-service'
 import {
   CHAT_AGENT_PARAMETER,
+  CHAT_WORKTREE_MODE_PARAMETER,
   clipText,
   formatShortRange,
   normalizeChatAgentEffort,
@@ -26,6 +26,7 @@ import {
   resolveChatAgent,
   resolveChatProject,
   resolveOrCreateChatTag,
+  tryResolveTagSharedDir,
   type ToolExecutionContext
 } from './tool-context'
 
@@ -100,11 +101,7 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             type: 'string',
             description: '可选，各步骤默认执行技能 ID（如 superpowers:brainstorming、tdd）。仅在用户明确要求时传入。'
           },
-          worktreeMode: {
-            type: 'string',
-            enum: ['isolated', 'tag_shared'],
-            description: '可选，各步骤默认 Worktree 模式：isolated 独立分支（默认）或 tag_shared 同标签共享分支'
-          },
+          worktreeMode: CHAT_WORKTREE_MODE_PARAMETER,
           steps: {
             type: 'array',
             minItems: 1,
@@ -129,11 +126,7 @@ export const CHIEF_OF_STAFF_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
                   type: 'string',
                   description: '可选，本步执行技能 ID（覆盖默认技能；传空字符串禁用技能）'
                 },
-                worktreeMode: {
-                  type: 'string',
-                  enum: ['isolated', 'tag_shared'],
-                  description: '可选，本步 Worktree 模式（覆盖默认模式）'
-                },
+                worktreeMode: CHAT_WORKTREE_MODE_PARAMETER,
                 durationMin: { type: 'number', description: '预计时长（分钟），默认 45' },
                 priority: { type: 'string', enum: ['P0', 'P1', 'P2'], description: '优先级，默认 P1' },
                 after: {
@@ -475,12 +468,7 @@ async function executeDelegateTagGoal(args: Record<string, unknown>, ctx: ToolEx
       })
     }
 
-    let tagSharedDir: string | undefined
-    try {
-      tagSharedDir = resolveTagSharedDir(tag.id, ctx.tagSharedBaseDir)
-    } catch {
-      tagSharedDir = undefined
-    }
+    const tagSharedDir = tryResolveTagSharedDir(tag.id, ctx.tagSharedBaseDir)
 
     return {
       tagId: tag.id,

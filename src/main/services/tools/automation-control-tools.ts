@@ -10,19 +10,26 @@ import {
   type TaskPriority
 } from '../../../shared/types'
 import type { OpenAiToolDefinition } from '../openai-client'
-import { resolveTagSharedDir } from '../tag-shared-dir'
 import {
+  CHAT_AGENT_EFFORT_PARAMETER,
+  CHAT_AGENT_MODEL_PARAMETER,
   CHAT_AGENT_PARAMETER,
+  CHAT_ALLOW_EARLY_START_PARAMETER,
+  CHAT_DEPENDS_ON_PARAMETER,
+  CHAT_WORKTREE_MODE_PARAMETER,
   findExistingChatTag,
+  formatAutomationFields,
   normalizeChatAgentEffort,
   normalizeChatAgentModel,
   normalizeChatExecutionSkill,
   normalizeChatWorktreeMode,
   notifyAutomationSaved,
   parseChatTagArgs,
+  parseDependsOnArg,
   resolveChatAgent,
   resolveChatProject,
   resolveOrCreateChatTag,
+  tryResolveTagSharedDir,
   formatLocalIso,
   formatShortRange,
   parseSafeSourceUrl,
@@ -126,24 +133,13 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             description: '优先级，默认 P1'
           },
           agentTool: CHAT_AGENT_PARAMETER,
-          agentModel: {
-            type: 'string',
-            description: '可选，智能体模型名'
-          },
-          agentEffort: {
-            type: 'string',
-            enum: ['default', 'low', 'medium', 'high', 'xhigh', 'max'],
-            description: '可选，推理强度'
-          },
+          agentModel: CHAT_AGENT_MODEL_PARAMETER,
+          agentEffort: CHAT_AGENT_EFFORT_PARAMETER,
           createWorktree: {
             type: 'boolean',
             description: '是否创建独立 Git Worktree，默认 true（当关联本地 Git 项目时）'
           },
-          worktreeMode: {
-            type: 'string',
-            enum: ['isolated', 'tag_shared'],
-            description: '可选，Worktree 模式：isolated 独立分支（默认）或 tag_shared 同标签共享分支（需关联 Tag 且开启 createWorktree）'
-          },
+          worktreeMode: CHAT_WORKTREE_MODE_PARAMETER,
           baseBranch: {
             type: 'string',
             description: '可选，Worktree 源分支（如 main）'
@@ -153,15 +149,8 @@ export const AUTOMATION_CONTROL_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
             enum: ['immediate', 'scheduled'],
             description: '默认 immediate（立即入队受全局并发管控）；scheduled 按 startAt 排期'
           },
-          allowEarlyStart: {
-            type: 'boolean',
-            description: '可选，前置依赖完成且并发空闲时是否允许不等 startAt 提前开始'
-          },
-          dependsOnEventIds: {
-            type: 'array',
-            items: { type: 'string' },
-            description: '可选，前置依赖日程 eventId 列表（所有前置显式完成后才解锁）'
-          },
+          allowEarlyStart: CHAT_ALLOW_EARLY_START_PARAMETER,
+          dependsOnEventIds: CHAT_DEPENDS_ON_PARAMETER,
           durationMin: {
             type: 'number',
             description: '预计时长（分钟），默认 45'
@@ -438,17 +427,7 @@ export async function executeAutomationControlTool(
             projectName: s.projectName,
             sourceKind: s.sourceKind ?? 'manual',
             sourceRef: s.sourceRef ?? null,
-            agentTool: s.agentTool,
-            agentModel: s.agentModel ?? null,
-            agentEffort: s.agentEffort ?? null,
-            autoCreateSession: Boolean(s.autoCreateSession),
-            launchMode: s.launchMode ?? 'scheduled',
-            allowEarlyStart: Boolean(s.allowEarlyStart),
-            dependsOnEventIds: s.dependsOnEventIds ?? [],
-            createWorktree: Boolean(s.createWorktree),
-            worktreeMode: s.worktreeMode ?? 'isolated',
-            baseBranch: s.baseBranch ?? null,
-            executionSkill: s.executionSkill ?? null,
+            ...formatAutomationFields(s),
             sessionId: s.createdSessionId ?? null,
             worktreeBranch: s.worktreeBranch ?? null,
             prNumber: s.prNumber ?? null,
@@ -503,9 +482,7 @@ export async function executeAutomationControlTool(
     const priority: TaskPriority = isTaskPriority(args.priority) ? args.priority : 'P1'
     const launchMode: CalendarLaunchMode = args.launchMode === 'scheduled' ? 'scheduled' : 'immediate'
     const allowEarlyStart = args.allowEarlyStart === true
-    const dependsOnEventIds = Array.isArray(args.dependsOnEventIds)
-      ? args.dependsOnEventIds.filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-      : []
+    const dependsOnEventIds = parseDependsOnArg(args.dependsOnEventIds) ?? []
     const worktreeMode = normalizeChatWorktreeMode(args.worktreeMode)
     const rawBaseBranch =
       typeof args.baseBranch === 'string' && args.baseBranch.trim() ? args.baseBranch.trim() : null
@@ -628,14 +605,7 @@ export async function executeAutomationControlTool(
 
     const effectiveTagId = created.tag?.id ?? created.automation.tagId ?? null
     const effectiveTagName = created.tag?.name ?? created.automation.tagName ?? null
-    let tagSharedDir: string | undefined
-    if (effectiveTagId) {
-      try {
-        tagSharedDir = resolveTagSharedDir(effectiveTagId, ctx.tagSharedBaseDir)
-      } catch {
-        tagSharedDir = undefined
-      }
-    }
+    const tagSharedDir = tryResolveTagSharedDir(effectiveTagId, ctx.tagSharedBaseDir)
 
     return {
       ok: true,
@@ -653,17 +623,7 @@ export async function executeAutomationControlTool(
         sourceKind: created.automation.sourceKind,
         sourceRef: created.automation.sourceRef,
         priority: created.automation.priority,
-        agentTool: created.automation.agentTool,
-        agentModel: created.automation.agentModel ?? null,
-        agentEffort: created.automation.agentEffort ?? null,
-        autoCreateSession: Boolean(created.automation.autoCreateSession),
-        allowEarlyStart: Boolean(created.automation.allowEarlyStart),
-        dependsOnEventIds: created.automation.dependsOnEventIds ?? [],
-        launchMode: created.automation.launchMode,
-        createWorktree: created.automation.createWorktree,
-        worktreeMode: created.automation.worktreeMode ?? 'isolated',
-        baseBranch: created.automation.baseBranch,
-        executionSkill: created.automation.executionSkill ?? null
+        ...formatAutomationFields(created.automation)
       }
     }
   }

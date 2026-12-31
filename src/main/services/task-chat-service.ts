@@ -1609,8 +1609,6 @@ export class TaskChatService {
           createdTagId,
           hadAutomation,
           previousAutomation,
-          previousTagId,
-          previousTagName,
           previousPriority,
           previousAllowEarlyStart,
           previousDependsOnEventIds,
@@ -1634,46 +1632,17 @@ export class TaskChatService {
             if (hadAutomation === true) {
               const currentAuto = cache.getCalendarAutomation(eventId)
               if (currentAuto && previousAutomation) {
-                cache.upsertCalendarAutomation(eventId, {
-                  projectId: previousAutomation.projectId,
-                  projectName: previousAutomation.projectName,
-                  projectPath: previousAutomation.projectPath,
-                  workerId: previousAutomation.workerId,
-                  tagId: previousAutomation.tagId,
-                  tagName: previousAutomation.tagName,
-                  priority: previousAutomation.priority,
-                  sourceKind: previousAutomation.sourceKind,
-                  sourceRef: previousAutomation.sourceRef,
-                  sourceUrl: previousAutomation.sourceUrl,
-                  description: previousAutomation.description,
-                  agentTool: previousAutomation.agentTool,
-                  agentModel: previousAutomation.agentModel,
-                  agentEffort: previousAutomation.agentEffort,
-                  autoCreateSession: previousAutomation.autoCreateSession,
-                  allowEarlyStart: previousAutomation.allowEarlyStart,
-                  dependsOnEventIds: previousAutomation.dependsOnEventIds,
-                  createWorktree: previousAutomation.createWorktree,
-                  worktreeMode: previousAutomation.worktreeMode,
-                  baseBranch: previousAutomation.baseBranch,
-                  launchMode: previousAutomation.launchMode,
-                  bindingId: previousAutomation.bindingId,
-                  preRunPrompt: previousAutomation.preRunPrompt,
-                  executionSkill: previousAutomation.executionSkill,
-                  deliveryMode: previousAutomation.deliveryMode
-                })
+                cache.upsertCalendarAutomation(eventId, previousAutomation)
               } else if (
                 currentAuto &&
-                (previousTagId !== undefined ||
-                  previousTagName !== undefined ||
-                  previousAllowEarlyStart !== undefined ||
-                  previousDependsOnEventIds !== undefined)
+                (previousAllowEarlyStart !== undefined || previousDependsOnEventIds !== undefined)
               ) {
                 cache.upsertCalendarAutomation(eventId, {
                   projectId: currentAuto.projectId,
                   projectName: currentAuto.projectName,
                   projectPath: currentAuto.projectPath,
-                  tagId: previousTagId !== undefined ? previousTagId : currentAuto.tagId,
-                  tagName: previousTagName !== undefined ? previousTagName : currentAuto.tagName,
+                  tagId: currentAuto.tagId,
+                  tagName: currentAuto.tagName,
                   priority: previousPriority ?? currentAuto.priority,
                   agentTool: currentAuto.agentTool,
                   agentModel: currentAuto.agentModel,
