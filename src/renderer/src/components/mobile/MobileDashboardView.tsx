@@ -1,4 +1,4 @@
-import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   BarChart3,
@@ -55,6 +55,8 @@ import { taskStyles } from './mobile-tasks'
 export type MobileDashboardSection = 'overview' | 'briefing'
 
 export interface MobileDashboardViewProps {
+  toolbar?: ReactNode
+  refreshNonce?: number
   briefing?: DeterministicBriefing | null
   briefingPeriod?: BriefingPeriod
   onBriefingPeriodChange?: (period: BriefingPeriod) => void
@@ -63,7 +65,7 @@ export interface MobileDashboardViewProps {
   onOpenMemoryGovernance?: () => void
   memoryPendingCount?: number
   renderHeader?: (heading?: ReactNode) => ReactNode
-  onBack: () => void
+  onBack?: () => void
   onOpenMainChat?: (draftText?: string) => void
   onSelectSubtask?: (subtask: DashboardSubtaskRow) => void
   isReadOnly?: boolean
@@ -176,6 +178,8 @@ function DashboardBriefing({
 
 export function MobileDashboardView(props: MobileDashboardViewProps) {
   const {
+    toolbar,
+    refreshNonce = 0,
     renderHeader = (heading) => heading,
     onBack,
     onOpenMainChat,
@@ -192,6 +196,7 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const requestId = useRef(0)
+  const lastRefreshNonce = useRef(refreshNonce)
 
   const loadSnapshot = useCallback(async () => {
     const id = ++requestId.current
@@ -229,6 +234,12 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
       requestId.current++
     }
   }, [loadSnapshot, locale])
+
+  useEffect(() => {
+    if (refreshNonce === lastRefreshNonce.current) return
+    lastRefreshNonce.current = refreshNonce
+    void loadSnapshot()
+  }, [refreshNonce, loadSnapshot])
 
   const snapshot = useMemo(
     () => (data ? scopeDashboard(data, selectedTaskGroup) : null),
@@ -330,40 +341,73 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
     )
   }
 
+  const periodSummary = snapshot
+    ? `${formatDashboardPeriodLabel(snapshot.startAt, snapshot.endAt)} · ${snapshot.prevLabel}`
+    : t('交付、流效率、Token 与花费')
+
   return (
     <>
-      {renderHeader(
-        <div className="conversation-heading" data-mobile-dashboard-header="">
-          <button type="button" className="square" onClick={onBack} aria-label={t('返回')}>
-            <ArrowLeft size={20} />
-          </button>
-          <div className="conversation-title">
-            <strong className="text-base inline-flex items-center gap-1.5">
-              <BarChart3 size={16} style={{ color: 'var(--m-primary)' }} />
-              {t('效能看板')}
-            </strong>
-            <span className="conversation-meta tabular-nums">
-              {snapshot
-                ? `${formatDashboardPeriodLabel(snapshot.startAt, snapshot.endAt)} · ${snapshot.prevLabel}`
-                : t('交付、流效率、Token 与花费')}
-            </span>
+      {onBack &&
+        renderHeader(
+          <div className="conversation-heading" data-mobile-dashboard-header="">
+            <button type="button" className="square" onClick={onBack} aria-label={t('返回')}>
+              <ArrowLeft size={20} />
+            </button>
+            <div className="conversation-title">
+              <strong className="text-base inline-flex items-center gap-1.5">
+                <BarChart3 size={16} style={{ color: 'var(--m-primary)' }} />
+                {t('效能看板')}
+              </strong>
+              <span className="conversation-meta tabular-nums">{periodSummary}</span>
+            </div>
+            <button
+              type="button"
+              className="square"
+              disabled={loading}
+              onClick={() => void loadSnapshot()}
+              aria-label={t('刷新指标')}
+            >
+              <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
+            </button>
           </div>
-          <button
-            type="button"
-            className="square"
-            disabled={loading}
-            onClick={() => void loadSnapshot()}
-            aria-label={t('刷新指标')}
-          >
-            <RefreshCw size={18} className={loading ? 'animate-spin' : ''} />
-          </button>
-        </div>
-      )}
+        )}
 
       <div
-        className="mw mobile-dashboard flex-1 min-h-0 mobile-scroll-y pb-6"
+        className="mw mobile-dashboard relative flex-1 min-h-0 mobile-scroll-y pb-6"
         data-mobile-dashboard=""
       >
+        {snapshot && loading && (
+          <div
+            className="mobile-loading-bar"
+            role="progressbar"
+            aria-label={t('加载中…')}
+            data-mobile-dashboard-loading-bar=""
+          />
+        )}
+        {!onBack && toolbar}
+        {!onBack && (
+          <div className="sectionwrap md-tab-heading" data-mobile-dashboard-header="">
+            <div className="min-w-0 flex-1">
+              <strong className="text-base font-semibold inline-flex items-center gap-1.5" style={{ color: 'var(--ink)' }}>
+                <BarChart3 size={16} style={{ color: 'var(--m-primary)' }} />
+                {t('效能看板')}
+              </strong>
+              <div className="text-xs tabular-nums truncate mt-0.5" style={{ color: 'var(--sub)' }}>
+                {periodSummary}
+              </div>
+            </div>
+            <button
+              type="button"
+              className="more shrink-0"
+              disabled={loading}
+              onClick={() => void loadSnapshot()}
+              aria-label={t('刷新指标')}
+            >
+              <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+              {t('刷新指标')}
+            </button>
+          </div>
+        )}
         {/* The briefing covers the whole workspace, independent of KPI filters and loading. */}
         <DashboardBriefing {...props} />
         <div className="md-controls">

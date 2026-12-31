@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { ChevronDown, ChevronRight, FileText, FolderOpen, RefreshCw, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, FileText, FolderOpen, Loader2, RefreshCw, X } from 'lucide-react'
 import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
 import type { TagSharedFileEntry } from '../../../shared/types'
 import { MarkdownContent } from './MarkdownRenderer'
@@ -232,7 +232,13 @@ export const TagSharedDirStrip = memo(function TagSharedDirStrip({ tagId, tagNam
                 </button>
               </div>
               {loadingPreview ? (
-                <div className="text-[11px] text-[#8F959E]">{t('正在读取共享文件...')}</div>
+                <div
+                  role="status"
+                  className="inline-flex items-center gap-1.5 text-[11px] text-[#8F959E]"
+                >
+                  <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                  <span>{t('正在读取共享文件...')}</span>
+                </div>
               ) : previewError ? (
                 <div className="text-[11px] text-[#B42318]">{previewError}</div>
               ) : previewContent !== null ? (

@@ -1,6 +1,7 @@
 import { getLanguagePreference, getLocale, subscribeLanguage, t } from '../../../shared/i18n'
 import { AGENT_DEFAULT_MODEL_ID, parseAgentProviderId, supportsCli, toAgentProviderId, type CliAgentTool } from '../../../shared/agents'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Loader2 } from 'lucide-react'
 import { parseChatControl, type CHAT_SKILLS } from '../../../shared/chat-commands'
 import { BriefingCard } from './BriefingCard'
 import { ChatHistory, useDraftRecovery } from './ChatHistory'
@@ -156,6 +157,9 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const messagesRef = useRef<TaskChatMessage[]>([])
   messagesRef.current = messages
   const [hasOlderInDb, setHasOlderInDb] = useState(false)
+  const [loadingHistory, setLoadingHistory] = useState(
+    () => typeof window !== 'undefined' && typeof window.api?.getTaskChatHistory === 'function'
+  )
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [showIgnoredReceipts, setShowIgnoredReceipts] = useState(false)
   const composerRef = useRef<TaskChatComposerHandle | null>(null)
@@ -168,6 +172,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const [selectedProviderId, setSelectedProviderId] = useState<string>('')
   const [apiModel, setApiModel] = useState<string>('')
   const [apiEffort, setApiEffort] = useState<AgentEffortLevel>('default')
+  const [apiConfigLoaded, setApiConfigLoaded] = useState(false)
   const [sending, setSending] = useState(false)
   const { tip, beginTurn } = useChatGuide({
     tour: chatGuide, visible, provider: selectedProviderId, composer: composerRef, sending,
@@ -393,6 +398,9 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       .catch(() => {
         // Ignore settings read failures
       })
+      .finally(() => {
+        setApiConfigLoaded(true)
+      })
   }, [applySettingsSnapshot])
 
   const refreshMemoryStatus = useCallback(() => {
@@ -415,7 +423,12 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   }, [])
 
   const refreshHistory = useCallback(() => {
+    if (typeof window === 'undefined' || typeof window.api?.getTaskChatHistory !== 'function') {
+      setLoadingHistory(false)
+      return
+    }
     const request = ++historyRequest.current
+    if (messagesRef.current.length === 0) setLoadingHistory(true)
     void window.api.getTaskChatHistory({ ...(threadId && {threadId}), limit: INITIAL_HISTORY_LIMIT }).then(history => {
       if (request !== historyRequest.current) return
       const { preservedOlder } = mergeRefreshedChatHistory(messagesRef.current, history)
@@ -423,6 +436,8 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       setHasOlderInDb(prev => (preservedOlder ? prev : history.length >= INITIAL_HISTORY_LIMIT))
     }).catch(() => {
       if (request === historyRequest.current) setError(t('暂时无法读取历史消息'))
+    }).finally(() => {
+      if (request === historyRequest.current) setLoadingHistory(false)
     })
   }, [threadId])
 
@@ -1072,7 +1087,19 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         className="chat-history-body px-3.5 py-4 space-y-4 text-[14px] leading-[1.6]"
       >
         {activeMessagePool.length === 0 ? (
-          <TaskChatEmptyState sending={sending} onSelectStarter={handleSelectStarter} />
+          loadingHistory && !sending && !error ? (
+            <div
+              role="status"
+              aria-busy="true"
+              data-chat-history-loading=""
+              className="flex flex-col items-center justify-center py-16 gap-3 text-xs text-[#646A73]"
+            >
+              <Loader2 className="w-5 h-5 animate-spin text-[#245BDB]" />
+              <span>{t('加载中…')}</span>
+            </div>
+          ) : (
+            <TaskChatEmptyState sending={sending} onSelectStarter={handleSelectStarter} />
+          )
         ) : (
           <>
             <TaskChatHistoryControls
@@ -1155,6 +1182,8 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           selectedProviderId={selectedProviderId}
           apiModel={apiModel}
           apiEffort={apiEffort}
+          modelConfigLoading={!apiConfigLoaded}
+          hideAddProvider={isRemoteRendererMode()}
           memoryStatus={memoryStatus}
           locale={locale}
           onSelectModel={handleSelectModel}

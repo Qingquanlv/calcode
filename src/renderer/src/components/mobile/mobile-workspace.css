@@ -79,7 +79,6 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   flex-shrink: 0;
 }
 .mw :is(.bar, .mast, .sectionwrap, .tools, .week, .dayline, .schedule, .schemes, .filters) button,
-.mw button.event,
 .mw button.pick,
 .mw .when {
   display: flex;
@@ -428,7 +427,6 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   font-weight: 400;
 }
 .mw .item .lines b,
-.mw .event .lines b,
 .mw .task .lines b,
 .mw .task .lines small,
 .mw .slotcard .lines b,
@@ -591,27 +589,6 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   height: 4px;
   margin: 8px 0;
 }
-.mw .sectionwrap .event {
-  gap: 8px;
-  width: 100%;
-  min-height: 55px;
-  padding-block: 6px;
-  position: relative;
-}
-.mw .event time {
-  flex-shrink: 0;
-  display: grid;
-  gap: 2px;
-  font-size: 14px;
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  min-width: 42px;
-}
-.mw .event time small {
-  font-size: 12px;
-  color: var(--sub);
-  font-weight: 400;
-}
 .mw .rail {
   flex-shrink: 0;
   position: relative;
@@ -635,17 +612,6 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   border-radius: 50%;
   background: var(--tone);
   box-shadow: 0 0 0 2px var(--paper);
-}
-.mw .event:first-child .rail:before {
-  top: 50%;
-}
-.mw .event:last-child .rail:before {
-  bottom: 50%;
-}
-.mw .tag {
-  color: var(--tone);
-  font-size: 12px;
-  white-space: nowrap;
 }
 .mw .week {
   display: grid;
@@ -714,9 +680,6 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   align-items: center;
   gap: 8px;
 }
-.mw .subbar-chat {
-  padding-bottom: 4px;
-}
 .mw .scope-pill {
   display: inline-flex;
   align-items: center;
@@ -733,10 +696,6 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.mw .scope-pill[aria-pressed='true'] {
-  color: var(--brand);
-  font-weight: 500;
 }
 .mw .tools {
   padding: 0 16px;
@@ -879,68 +838,6 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
   font-weight: 540;
   padding-top: 2px;
   display: block;
-}
-.mw .find {
-  min-height: 40px;
-  gap: 8px;
-  width: 100%;
-  border-radius: 8px;
-  padding: 0 12px;
-  background: var(--soft);
-  font-size: 14px;
-  color: var(--sub);
-  display: flex;
-  align-items: center;
-}
-.mw .lead {
-  margin: 6px 0;
-  min-height: 68px;
-  border-bottom: 1px solid var(--line);
-  width: 100%;
-  min-width: 0;
-}
-.mw .lead .orb {
-  color: var(--on);
-  background: var(--solid);
-}
-.mw .lead > svg {
-  color: var(--sub);
-}
-/* Keep the pager under the user's finger when recent activity reorders rows. */
-.mw.mobile-thread-list {
-  overflow-anchor: none;
-}
-.mw .thread {
-  width: 100%;
-  min-height: 64px;
-  position: relative;
-}
-.mw .ts {
-  float: right;
-  font-size: 12px;
-  color: var(--sub);
-  padding-left: 9px;
-  line-height: 23px;
-  font-variant-numeric: tabular-nums;
-}
-.mw .thread .unread + .lines b {
-  font-weight: 600;
-}
-.mw .thread-pager {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-top: 1px solid var(--line);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-  color: var(--sub);
-}
-.mw .thread-pager button {
-  min-height: 44px;
-  min-width: 56px;
-}
-.mw .thread-pager button:last-child {
-  justify-content: flex-end;
 }
 .mw .pc {
   padding: 7px 0 15px;
@@ -1179,6 +1076,9 @@ html[data-theme='dark'] .mobile-root[data-mobile-shell] {
 .mw .gtoolbar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
   padding: 2px 0 4px;
 }
 .mw .gtoolbar .mobile-segments {
@@ -1320,11 +1220,6 @@ html[data-theme='dark'] .mw .spanbar:after {
 .mw .pick[aria-checked='true'] {
   color: var(--brand);
 }
-.mw .find input {
-  flex: 1;
-  min-width: 0;
-  min-height: 39px;
-}
 .mw .bar .net {
   max-width: 48%;
   white-space: nowrap;
@@ -1398,7 +1293,6 @@ html[data-theme='dark'] .mw .spanbar:after {
   font-size: 13px;
   color: var(--sub);
 }
-.mw .orb,
 .mw .avatar {
   display: grid;
   place-items: center;
@@ -1407,34 +1301,17 @@ html[data-theme='dark'] .mw .spanbar:after {
   width: 36px;
   height: 36px;
   border-radius: 9px;
-}
-.mw .avatar {
   color: var(--tone);
   background: var(--tint);
 }
-.mw .avatar.unread:after {
-  content: '';
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--brand);
-  border: 2px solid var(--paper);
-  position: absolute;
-  top: -2px;
-  right: -3px;
-}
-.mw .thread + .thread:before,
 .mw .task + .task:before {
   position: absolute;
   top: 0;
-  left: 46px;
+  left: 29px;
   right: 0;
   height: 1px;
   content: '';
   background: var(--line);
-}
-.mw .task + .task:before {
-  left: 29px;
 }
 .mw .pref + .pref {
   border-top: 1px solid var(--line);
@@ -1478,12 +1355,6 @@ html[data-theme='dark'] .mw .spanbar:after {
   .mobile-home .mobile-decision .item {
     min-height: 58px;
     padding-block: 3px;
-  }
-  .mobile-home .divider {
-    margin: 7px 0 3px;
-  }
-  .mobile-home .sectionwrap .event {
-    min-height: 52px;
   }
 }
 .mw .glegend span {
@@ -2273,6 +2144,14 @@ html[data-theme='dark'] .mobile-chat-surface .chat-markdown blockquote {
 }
 
 /* Mobile Efficiency Dashboard */
+.mw.mobile-dashboard .md-tab-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 2px;
+  padding-bottom: 6px;
+}
 .mw.mobile-dashboard .md-controls {
   padding: 8px 16px 4px;
   display: flex;
@@ -2552,4 +2431,639 @@ html[data-theme='dark'] .mobile-chat-surface .chat-markdown blockquote {
   .mw.mobile-dashboard .md-controls {
     padding-inline: 12px;
   }
+}
+
+/* Non-shifting indeterminate top loading bar for remote sync and view switches */
+.mobile-loading-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2.5px;
+  background: rgba(36, 91, 219, 0.14);
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 30;
+}
+.mobile-loading-bar::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 38%;
+  border-radius: 9999px;
+  background: var(--m-primary, #245bdb);
+  animation: mobile-loading-bar-glide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+@keyframes mobile-loading-bar-glide {
+  0% {
+    transform: translateX(-110%);
+  }
+  100% {
+    transform: translateX(310%);
+  }
+}
+
+/* Home streamlined single-row status strip + Focused Triage Decision Card */
+.mw .home-status-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  padding-top: 2px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  color: var(--sub);
+  font-size: 13px;
+}
+.mw .home-status-strip .more {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+.mw .briefing-inline {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  border-radius: 9999px;
+  background: var(--m-lead);
+  padding-left: 10px;
+  padding-right: 2px;
+}
+.mw .briefing-inline .briefing-link {
+  min-height: 36px;
+  padding-left: 0;
+  font-size: 12.5px;
+  gap: 2px;
+  color: var(--brand);
+  font-weight: 500;
+}
+.mw .briefing-inline .briefing-link span {
+  margin-left: 0;
+  color: inherit;
+  font-size: inherit;
+}
+.mw .briefing-inline .briefing-dismiss {
+  min-height: 36px;
+  min-width: 32px;
+  color: var(--sub);
+}
+.mw .mobile-triage-section {
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mw .triage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mw .triage-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.mw .triage-counter {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 9999px;
+  background: var(--solid);
+  color: var(--on);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.mw .triage-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mw .triage-step {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  justify-content: center;
+}
+.mw .triage-pills {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--soft);
+}
+.mw .triage-pills button {
+  min-height: 34px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--sub);
+  font-variant-numeric: tabular-nums;
+}
+.mw .triage-pills button[aria-selected='true'] {
+  background: var(--paper);
+  color: var(--brand);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+.mw .mobile-triage-card {
+  border-radius: 16px;
+  border: 1px solid var(--m-edge, var(--line));
+  background: var(--m-surface-elevated, var(--paper));
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  transition: transform 0.18s ease-out;
+  touch-action: pan-y;
+}
+.mw .mobile-triage-card + .mobile-triage-card:before {
+  display: none;
+}
+.mw .triage-card-head {
+  display: flex;
+  align-items: flex-start;
+}
+.mw .mobile-triage-card .triage-card-title-btn {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  text-align: left;
+  padding: 0;
+}
+.mw .triage-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 9999px;
+  background: var(--tone);
+  margin-top: 7px;
+  flex-shrink: 0;
+}
+.mw .triage-card-title-btn .lines b {
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--ink);
+}
+.mw .triage-card-meta {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.mw .triage-status {
+  color: var(--tone);
+  font-weight: 600;
+}
+.mw .triage-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--m-danger-container);
+  color: var(--m-danger);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.mw .triage-context-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--soft);
+  border: 1px solid var(--line);
+  font-size: 12px;
+  color: var(--sub);
+}
+.mw .triage-branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--ink);
+}
+.mw .triage-pr {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--teal);
+  font-weight: 500;
+}
+.mw .triage-ci {
+  font-weight: 600;
+}
+.mw .triage-ci.is-pass {
+  color: var(--teal);
+}
+.mw .triage-ci.is-fail {
+  color: var(--coral);
+}
+.mw .triage-ci.is-pending {
+  color: var(--sub);
+}
+.mw .triage-question-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.mw .triage-question-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+}
+.mw .triage-question-row .decision-preview {
+  color: var(--ink);
+  font-size: 13.5px;
+  line-height: 1.5;
+  font-weight: 500;
+}
+.mw .triage-submeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: 12px;
+  color: var(--sub);
+}
+.mw .triage-risk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 500;
+  color: var(--tone);
+}
+.mw .triage-analyzing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--brand);
+}
+.mw .triage-error-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--m-danger-container);
+  color: var(--m-danger);
+  font-size: 11.5px;
+}
+.mw .triage-error-box pre {
+  margin: 0;
+  flex: 1;
+  min-width: 0;
+  max-height: 84px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.45;
+}
+.mw .triage-options {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.mw .mobile-triage-card .triage-option {
+  width: 100%;
+  min-height: 46px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  text-align: left;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+.mw .triage-option.is-selected {
+  border-color: var(--brand);
+  background: var(--cloud);
+  box-shadow: inset 0 0 0 1px rgba(40, 94, 219, 0.14);
+}
+.mw .triage-opt-key {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--soft);
+  color: var(--sub);
+  font-size: 11.5px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.mw .triage-opt-key.is-selected {
+  background: var(--solid);
+  border-color: var(--solid);
+  color: var(--on);
+}
+.mw .triage-opt-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.mw .triage-opt-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.mw .triage-option.is-selected .triage-opt-title {
+  color: var(--brand);
+  font-weight: 600;
+}
+.mw .triage-rec {
+  padding: 0 6px;
+  border-radius: 9999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--teal);
+  background: #2275651a;
+}
+.mw .triage-opt-desc {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--sub);
+  overflow-wrap: anywhere;
+}
+.mw .triage-custom-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 10px;
+  border-radius: 11px;
+  border: 1px dashed var(--m-edge, var(--line));
+  background: var(--soft);
+  cursor: text;
+}
+.mw .triage-custom-row.is-selected {
+  border-style: solid;
+  border-color: var(--brand);
+  background: var(--paper);
+}
+.mw .triage-custom-row textarea {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: 0;
+  outline: none;
+  resize: none;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  max-height: 76px;
+}
+.mw .triage-sidechat {
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+}
+.mw .triage-sidechat-head {
+  font-weight: 500;
+  color: var(--brand);
+}
+.mw .triage-sidechat-reply {
+  margin: 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.45;
+}
+.mw .triage-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+.mw .triage-footer-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.mw .triage-sec-btn {
+  min-height: 40px;
+  padding: 0 8px;
+  border-radius: 8px;
+  font-size: 13px;
+  color: var(--sub);
+  gap: 4px;
+}
+.mw .triage-sec-btn.is-brand {
+  color: var(--brand);
+  font-weight: 500;
+}
+.mw .triage-submit {
+  margin-left: auto;
+  min-height: 40px;
+  padding: 0 13px;
+  border-radius: 10px;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  gap: 5px;
+  max-width: 100%;
+  justify-content: center;
+}
+.mw .triage-submit.is-primary {
+  background: var(--solid);
+}
+.mw .triage-submit.is-accept {
+  background: var(--teal);
+}
+.mw .triage-pager-hint {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+.mw .triage-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.mw .triage-dots button {
+  width: 7px;
+  height: 7px;
+  min-height: 7px;
+  padding: 0;
+  border-radius: 9999px;
+  background: var(--m-edge, var(--line));
+  transition: width 0.16s, background-color 0.16s;
+}
+.mw .triage-dots button.is-active {
+  width: 18px;
+  background: var(--brand);
+}
+.mw .triage-dots-more,
+.mw .triage-swipe-label {
+  font-size: 11.5px;
+  color: var(--sub);
+}
+.mw .mobile-triage-empty {
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--m-surface-elevated, var(--paper));
+  padding: 28px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  font-size: 13.5px;
+  color: var(--sub);
+}
+html[data-theme='dark'] .mw .mobile-triage-card {
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.32);
+}
+html[data-theme='dark'] .mw .triage-option.is-selected {
+  box-shadow: inset 0 0 0 1px #456695;
+}
+html[data-theme='dark'] .mw .triage-rec {
+  background: #193739;
+}
+
+/* Hourly simple Gantt axis (frozen task-name column + horizontal 24h timeline) */
+.mw .gantt-hour-scroll {
+  --gantt-name-w: 132px;
+  --gantt-hour-w: 44px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+}
+.mw .gantt-hour-inner {
+  width: calc(var(--gantt-name-w) + 24 * var(--gantt-hour-w));
+  min-width: 100%;
+}
+.mw .gantt-hour-scroll .tableline.is-hour {
+  grid-template-columns: var(--gantt-name-w) calc(24 * var(--gantt-hour-w));
+  width: calc(var(--gantt-name-w) + 24 * var(--gantt-hour-w));
+}
+.mw .gantt-hour-scroll .tableline.is-hour > .gtitle,
+.mw .gantt-hour-scroll .tableline.is-hour > strong.sub {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  background: var(--paper);
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  margin-right: 0;
+  padding-right: 8px;
+  box-shadow: 1px 0 0 var(--line);
+}
+.mw .gantt-hour-scroll .tableline.is-hour.focusrow > .gtitle {
+  background: var(--cloud);
+}
+.mw .gantt-hour-scroll .groupname.is-hour {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  width: calc(100vw - 32px);
+  max-width: 100%;
+  background: var(--paper);
+}
+.mw .gantt-hour-scroll .axis.is-hour {
+  display: grid;
+  grid-template-columns: repeat(24, var(--gantt-hour-w));
+  background: repeating-linear-gradient(
+    90deg,
+    var(--line) 0 1px,
+    transparent 1px var(--gantt-hour-w)
+  );
+}
+.mw .gantt-hour-scroll button.tableline.is-hour > .axis.is-hour {
+  display: block;
+  position: relative;
+}
+.mw .gantt-hour-scroll button.tableline.is-hour > .axis.is-hour:before {
+  display: none;
+}
+.mw .gantt-hour-scroll button.tableline.is-hour > .axis.is-hour.has-now:before {
+  display: block;
+  width: var(--gantt-hour-w);
+  left: calc(var(--hour-col) * var(--gantt-hour-w));
+}
+.mw .gantt-hour-scroll .hourpick {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 40px;
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--sub);
+}
+.mw .gantt-hour-scroll .hourpick.is-now {
+  color: var(--brand);
+  font-weight: 650;
+  background: var(--cloud);
+}
+.mw .gantt-hour-scroll .spanbar.is-hour {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  height: 10px;
+  min-width: 8px;
+  margin: 0;
+}
+.mw .gantt-hour-scroll .nowline {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--brand);
+  opacity: 0.72;
+  pointer-events: none;
+  z-index: 1;
 }

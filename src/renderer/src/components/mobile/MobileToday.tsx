@@ -1,9 +1,9 @@
 import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { ChevronRight, MessageSquare, Square } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
-import type { CalendarEventItem, GanttRow } from '../../../../shared/types'
+import type { GanttRow } from '../../../../shared/types'
 import { MobileMast } from './MobileMast'
-import { taskStyles, clock, localDay, toolLabel, projectLabel } from './mobile-tasks'
+import { localDay } from './mobile-tasks'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import type { MobileHomeViewProps } from './MobileHomeView'
 import { MobileTaskSummary } from './MobileTaskSummary'
@@ -14,7 +14,6 @@ export type ProgressFilter = 'today' | 'completed' | 'running'
 type TodayProps = Pick<
   MobileHomeViewProps,
   | 'rows'
-  | 'events'
   | 'nowMs'
   | 'onOpenDay'
   | 'onRangeChange'
@@ -32,52 +31,27 @@ function dayRange(now: number) {
 }
 
 // Use a half-open local day so midnight boundaries and daylight saving transitions work.
-export function buildToday(
-  rows: GanttRow[],
-  events: CalendarEventItem[],
-  now: number,
-  runningIds: Set<string>
-) {
+export function buildToday(rows: GanttRow[], now: number, runningIds: Set<string>) {
   const { start, end } = dayRange(now)
   const overlaps = (item: { startAt: number; endAt: number }) => item.startAt < end && item.endAt > start
   const inDay = (timestamp?: number | null) => timestamp != null && timestamp >= start && timestamp < end
-  const byEvent = new Map<string, GanttRow>()
-  const today = rows.filter((row) => {
-    for (const block of row.plannedBlocks) byEvent.set(block.eventId, row)
-    return (
+  const today = rows.filter(
+    (row) =>
       row.status !== 'cancelled' &&
       (row.plannedBlocks.some(overlaps) ||
         runningIds.has(row.rowId) ||
         inDay(row.startedAt) ||
         inDay(row.endedAt) ||
         inDay(row.lastMessageTs))
-    )
-  })
+  )
   const completed = today.filter((row) => row.status === 'completed')
   const running = today.filter((row) => runningIds.has(row.rowId))
-  const agenda = events.filter(overlaps).sort((a, b) => a.startAt - b.startAt || a.endAt - b.endAt)
-  const timed = agenda.filter((event) => !event.allDay)
-  const current = timed.filter((event) => event.startAt <= now && now < event.endAt)
-  const upcoming = timed.filter((event) => event.startAt > now)
-  const past = timed.filter((event) => event.endAt <= now)
-  // Put the current and next appointments first. Fall back to all-day and most recent past events.
-  const preview = [
-    ...current.slice(0, 1),
-    ...upcoming.slice(0, 1),
-    ...current.slice(1),
-    ...upcoming.slice(1),
-    ...agenda.filter((event) => event.allDay),
-    ...past.reverse()
-  ]
-    .slice(0, 2)
-    .sort((a, b) => a.startAt - b.startAt)
-  return { today, completed, running, byEvent, agenda, preview, next: upcoming[0] }
+  return { today, completed, running }
 }
 
 export function MobileToday({
   children,
   rows = [],
-  events = [],
   overview,
   nowMs,
   progressFilter,
@@ -101,10 +75,7 @@ export function MobileToday({
     }
     return map
   }, [overview])
-  const day = useMemo(
-    () => buildToday(rows, events, nowMs, new Set(active.keys())),
-    [rows, events, nowMs, active]
-  )
+  const day = useMemo(() => buildToday(rows, nowMs, new Set(active.keys())), [rows, nowMs, active])
   const labels = { today: t('今日任务'), completed: t('已完成'), running: t('运行中') }
   const date = new Date(nowMs)
   const locale = getLocale()
@@ -229,52 +200,6 @@ export function MobileToday({
       </MobileBottomSheet>
 
       {children}
-      <section className="sectionwrap">
-        <div className="heading">
-          <h2>
-            {t('今日日程')}
-            <small>{day.agenda.length}</small>
-          </h2>
-          <button type="button" onClick={showCalendar} className="more">
-            {t('查看全天')}
-            <ChevronRight size={15} />
-          </button>
-        </div>
-        {!day.agenda.length && <p className="empty">{t('今天暂无日程')}</p>}
-        <div>
-          {day.preview.map((event) => {
-            const row = day.byEvent.get(event.eventId)
-            const state = row && taskStyles[row.status]
-            const label =
-              state?.label() ??
-              (event.endAt <= nowMs ? t('已结束') : event.startAt <= nowMs ? t('进行中') : t('接下来'))
-            return (
-              <button
-                type="button"
-                className="event"
-                key={event.eventId}
-                data-tone={state?.tone ?? 'brand'}
-                onClick={() => onOpenTaskDetail({ row: row ?? null, eventId: event.eventId })}
-              >
-                <time>
-                  {event.allDay ? t('全天') : clock(Math.max(start, event.startAt))}
-                  {!event.allDay && <small>{event.endAt >= end ? '24:00' : clock(event.endAt)}</small>}
-                </time>
-                <span className="rail" />
-                <span className="lines">
-                  <b>{row?.taskTitle || event.title}</b>
-                  <small>
-                    {row
-                      ? [projectLabel(row), toolLabel(row)].filter(Boolean).join(' · ')
-                      : event.calendarName}
-                  </small>
-                </span>
-                <span className="tag">{label}</span>
-              </button>
-            )
-          })}
-        </div>
-      </section>
     </>
   )
 }

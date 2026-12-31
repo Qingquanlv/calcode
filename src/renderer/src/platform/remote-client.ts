@@ -16,6 +16,29 @@ export const REMOTE_HOSTS_STORAGE_KEY = 'calcode.mobile.remote-hosts.v1'
 export const REMOTE_ACTIVE_HOST_KEY = 'calcode.mobile.active-host.v1'
 export const REMOTE_LANG_STORAGE_KEY = 'calcode.mobile.language.v1'
 export const REMOTE_THEME_STORAGE_KEY = 'calcode.mobile.theme.v1'
+export const REMOTE_CHAT_PREFS_STORAGE_KEY = 'calcode.mobile.chat-prefs.v1'
+
+const CONNECT_REQUEST_TIMEOUT_MS = 10_000
+
+async function fetchWithLinkedTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  parentSignal: AbortSignal,
+  timeoutMs = CONNECT_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const timeoutController = new AbortController()
+  const onParentAbort = () => timeoutController.abort()
+  if (parentSignal.aborted) timeoutController.abort()
+  else parentSignal.addEventListener('abort', onParentAbort, { once: true })
+  const timer = setTimeout(() => timeoutController.abort(), timeoutMs)
+  try {
+    return await fetchImpl(url, { ...init, signal: timeoutController.signal })
+  } finally {
+    clearTimeout(timer)
+    parentSignal.removeEventListener('abort', onParentAbort)
+  }
+}
 
 export type MobileThemeMode = 'system' | 'light' | 'dark'
 
@@ -57,11 +80,22 @@ export interface RemoteClientSnapshot {
 export interface AndroidNativeShellBridge {
   setDarkTheme?: (dark: boolean) => void
   invoke?: (channel: string, argsJson: string) => Promise<string> | string
+  isSecureStorageEncrypted?: () => boolean
   getSecureItem?: (key: string) => string | null
   setSecureItem?: (key: string, value: string) => boolean
   removeSecureItem?: (key: string) => boolean
   getDeviceName?: () => string
   openExternalUrl?: (url: string) => boolean
+}
+
+export function isNativeSecureStorageEncrypted(): boolean | null {
+  const native = getRuntimeWindow()?.AndroidCalCodeBridge
+  if (!native?.isSecureStorageEncrypted) return null
+  try {
+    return Boolean(native.isSecureStorageEncrypted())
+  } catch {
+    return false
+  }
 }
 
 interface StorageLike {
@@ -71,6 +105,7 @@ interface StorageLike {
 }
 
 interface EventSourceLike {
+  readyState?: number
   addEventListener(type: string, listener: (event: { data?: string; lastEventId?: string }) => void): void
   removeEventListener(type: string, listener: (event: { data?: string; lastEventId?: string }) => void): void
   onerror: ((err: unknown) => void) | null
@@ -623,7 +658,11 @@ export class RemoteClientController {
 
   private handleVisibilityChange = (): void => {
     if (typeof document === 'undefined' || document.visibilityState !== 'visible') return
-    if (this.getActiveHost() && (this.status === 'offline' || this.status === 'reconnecting' || !this.eventSource)) {
+    const streamClosed = (this.eventSource as { readyState?: number } | null)?.readyState === 2
+    if (
+      this.getActiveHost() &&
+      (this.status === 'offline' || this.status === 'reconnecting' || !this.eventSource || streamClosed)
+    ) {
       void this.connectActiveHost({ isReconnect: true })
     }
   }
@@ -737,15 +776,19 @@ export class RemoteClientController {
     this.notifyStateChanged()
 
     try {
-      const res = await this.fetchImpl(`${host.baseUrl}/api/auth/me`, {
-        signal,
-        method: 'GET',
-        headers: {
-          authorization: `Bearer ${host.token}`,
-          'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION)
+      const res = await fetchWithLinkedTimeout(
+        this.fetchImpl,
+        `${host.baseUrl}/api/auth/me`,
+        {
+          method: 'GET',
+          headers: {
+            authorization: `Bearer ${host.token}`,
+            'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION)
+          },
+          redirect: 'error'
         },
-        redirect: 'error'
-      })
+        signal
+      )
       const payload = (await res.json().catch(() => null)) as
         | { ok?: boolean; code?: string; error?: string; identity?: RemoteAuthIdentity }
         | null
@@ -812,15 +855,19 @@ export class RemoteClientController {
     // Request short-lived single-use SSE ticket so long-lived Bearer token never hits URL logs
     let ticket = ''
     try {
-      const ticketRes = await this.fetchImpl(`${host.baseUrl}/api/events/ticket`, {
-        signal,
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${host.token}`,
-          'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION)
+      const ticketRes = await fetchWithLinkedTimeout(
+        this.fetchImpl,
+        `${host.baseUrl}/api/events/ticket`,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${host.token}`,
+            'x-calcode-protocol': String(REMOTE_PROTOCOL_VERSION)
+          },
+          redirect: 'error'
         },
-        redirect: 'error'
-      })
+        signal
+      )
       const ticketJson = (await ticketRes.json().catch(() => null)) as { ok?: boolean; ticket?: string } | null
       if (signal.aborted) return
       if (ticketRes.ok && ticketJson?.ok && ticketJson.ticket) {
@@ -837,6 +884,9 @@ export class RemoteClientController {
     }
 
     if (!ticket) {
+      this.status = this.networkOnline ? 'reconnecting' : 'offline'
+      this.lastError = this.networkOnline ? t('实时连接中断，正在自动重连并补偿消息...') : t('网络已断开')
+      this.notifyStateChanged()
       this.scheduleReconnect()
       return
     }
@@ -1204,30 +1254,81 @@ export class RemoteClientController {
         api[method] = async () => true
         continue
       }
-      if (method === 'getSettings') {
+      if (method === 'getSettings' || method === 'saveSettings') {
         // Desktop settings are intentionally NOT exposed over remote whitelist.
-        // Return a safe read-only stub for shared renderer components (like TaskChatPanel).
-        api[method] = async () => ({
-          baseUrl: '',
-          model: '',
-          hasApiKey: true,
-          customPrompt: '',
-          includedCalendars: [],
-          defaultWriteCalendar: '',
-          notifyOnReplyComplete: false,
-          enabledAgents: {
-            codex: true,
-            antigravity: true,
-            agy: true,
-            opencode: true,
-            'claude-code': true,
-            'deepseek-harness': true
-          },
-          agentCommands: {},
-          llmProviders: [],
-          activeLlmProviderId: '',
-          activeLlmModel: ''
-        })
+        // Persist only non-secret mobile Main Chat model/effort choices locally.
+        const buildStubSettings = (patch?: {
+          activeLlmProviderId?: string
+          activeLlmModel?: string
+          activeLlmEffort?: string
+        }) => {
+          const storage = getSafeStorage(this.storage)
+          let saved: { activeLlmProviderId?: string; activeLlmModel?: string; activeLlmEffort?: string } = {}
+          try {
+            const raw = storage?.getItem(REMOTE_CHAT_PREFS_STORAGE_KEY)
+            if (raw) {
+              const parsed = JSON.parse(raw) as unknown
+              if (parsed && typeof parsed === 'object') saved = parsed as typeof saved
+            }
+          } catch {
+            // Ignore malformed local chat prefs
+          }
+          if (patch) {
+            const nextPrefs = {
+              ...(typeof patch.activeLlmProviderId === 'string'
+                ? { activeLlmProviderId: patch.activeLlmProviderId }
+                : saved.activeLlmProviderId !== undefined
+                  ? { activeLlmProviderId: saved.activeLlmProviderId }
+                  : {}),
+              ...(typeof patch.activeLlmModel === 'string'
+                ? { activeLlmModel: patch.activeLlmModel }
+                : saved.activeLlmModel !== undefined
+                  ? { activeLlmModel: saved.activeLlmModel }
+                  : {}),
+              ...(typeof patch.activeLlmEffort === 'string'
+                ? { activeLlmEffort: patch.activeLlmEffort }
+                : saved.activeLlmEffort !== undefined
+                  ? { activeLlmEffort: saved.activeLlmEffort }
+                  : {})
+            }
+            saved = nextPrefs
+            try {
+              storage?.setItem(REMOTE_CHAT_PREFS_STORAGE_KEY, JSON.stringify(nextPrefs))
+            } catch {
+              // Ignore quota errors
+            }
+          }
+          return {
+            baseUrl: '',
+            model: '',
+            hasApiKey: true,
+            customPrompt: '',
+            includedCalendars: [],
+            defaultWriteCalendar: '',
+            notifyOnReplyComplete: false,
+            enabledAgents: {
+              codex: true,
+              antigravity: true,
+              agy: true,
+              opencode: true,
+              'claude-code': true,
+              'deepseek-harness': true
+            },
+            agentCommands: {},
+            llmProviders: [],
+            activeLlmProviderId: saved.activeLlmProviderId ?? '',
+            activeLlmModel: saved.activeLlmModel ?? '',
+            ...(saved.activeLlmEffort ? { activeLlmEffort: saved.activeLlmEffort } : {})
+          }
+        }
+        api[method] =
+          method === 'getSettings'
+            ? async () => buildStubSettings()
+            : async (patch?: {
+                activeLlmProviderId?: string
+                activeLlmModel?: string
+                activeLlmEffort?: string
+              }) => buildStubSettings(patch)
         continue
       }
 

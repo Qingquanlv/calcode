@@ -33,9 +33,6 @@ const { MobileOnboardingView } = await vi.importActual<{
 const { MobileChatView } = await vi.importActual<{
   MobileChatView: ComponentType<Record<string, unknown>>
 }>('../src/renderer/src/components/mobile/MobileChatView')
-const { MobileGanttView } = await vi.importActual<{
-  MobileGanttView: ComponentType<Record<string, unknown>>
-}>('../src/renderer/src/components/mobile/MobileGanttView')
 const { MobileTaskListView } = await vi.importActual<{
   MobileTaskListView: ComponentType<Record<string, unknown>>
 }>('../src/renderer/src/components/mobile/MobileTaskListView')
@@ -197,7 +194,6 @@ describe('Android workspace', () => {
           <div class="task"><button class="row"><span class="lines"><small>Task</small></span></button></div>
         </section>
         <div class="gtoolbar"><div class="mobile-segments"><button></button></div></div>
-        <nav class="thread-pager"><button></button></nav>
       </div>
       <div class="sheet-footer"><div class="sheet-actions"><button></button></div></div>
       <details class="detail-edit" open>
@@ -216,8 +212,6 @@ describe('Android workspace', () => {
     expect(parseFloat(css('.task .row').gap)).toBeGreaterThanOrEqual(8)
     expect(css('.task .lines small').whiteSpace).toBe('normal')
     expect(css('.sheet-actions').flexWrap).toBe('wrap')
-    expect(parseFloat(css('.thread-pager button').minHeight)).toBeGreaterThanOrEqual(44)
-    expect(parseFloat(css('.thread-pager button').minWidth)).toBeGreaterThanOrEqual(44)
     expect(css('.sheet-actions button').overflowWrap).toBe('anywhere')
     expect(parseFloat(css('.detail-edit .mobile-form').gap)).toBeLessThanOrEqual(8)
     expect(parseFloat(css('.detail-edit .sheet-actions button').minHeight)).toBeGreaterThanOrEqual(44)
@@ -260,7 +254,6 @@ describe('Android workspace', () => {
           <h2>Queue</h2>
           <div class="item"><span class="lines"><b>Decision</b></span><button class="action"></button></div>
           <div class="inlineactions"><button></button></div>
-          <button class="event"><span class="lines"><b>Appointment</b></span></button>
         </section>
       </div>`
     mountStyles()
@@ -269,11 +262,9 @@ describe('Android workspace', () => {
     for (const selector of ['.briefing-link', '.briefing-dismiss', '[data-mobile-quota-strip]', '.action', '.inlineactions button']) {
       expect(parseFloat(css(selector).minHeight), selector).toBeGreaterThanOrEqual(44)
     }
-    for (const title of ['.item b', '.event b']) {
-      expect(css(title).whiteSpace).toBe('normal')
-      expect(css(title).overflowWrap).toBe('anywhere')
-      expect(parseFloat(css(title).fontWeight)).toBeLessThan(parseFloat(css('h2').fontWeight))
-    }
+    expect(css('.item b').whiteSpace).toBe('normal')
+    expect(css('.item b').overflowWrap).toBe('anywhere')
+    expect(parseFloat(css('.item b').fontWeight)).toBeLessThan(parseFloat(css('h2').fontWeight))
   })
 
   it('allows the provider and quota summary to wrap independently on mobile', async () => {
@@ -453,48 +444,6 @@ describe('Android workspace', () => {
     expect(addOrSelectHost).not.toHaveBeenCalled()
   })
 
-  it.each([
-    ['week', 86400000],
-    ['15min', 900000]
-  ] as const)('moves the actual Gantt block by one %s tick while preserving its duration', async (scale, step) => {
-    const startAt = new Date(2026, 11, 28, 9).getTime()
-    const block = { eventId: 'short', startAt, endAt: startAt + 900000 }
-    const row = { ...rows[0], status: 'unlinked', plannedBlocks: [block], startedAt: startAt - 86400000 }
-    const move = vi.fn()
-    const render = (nowMs: number) => act(async () => root.render(createElement(MobileGanttView, {
-      rows: [row, { ...rows[1], plannedBlocks: [] }], nowMs, onRescheduleRow: move
-    })))
-    await render(startAt)
-    expect(host.querySelectorAll('.mobile-gantt-track')).toHaveLength(1)
-    expect(host.textContent).toContain('独立任务')
-    expect(host.textContent).toContain('未开始')
-    if (scale === '15min') {
-      await click('button[aria-controls]')
-      await click('[data-mobile-gantt-scale="15min"]')
-      expect(host.querySelector('[data-mobile-gantt-scale="15min"]')?.getAttribute('aria-pressed')).toBe('true')
-      expect(host.textContent).toContain('09:0009:1509:3009:4510:00')
-      const hour = host.querySelector('[data-mobile-gantt] .sticky.top-0')!
-      expect(hour.children).toHaveLength(3 * 24 * 4)
-      const task = host.querySelector<HTMLDivElement>('.mobile-gantt-track .select-none')!
-      expect(parseFloat(task.style.width)).toBeCloseTo(380 / 7)
-    }
-    const scroller = host.querySelector<HTMLDivElement>('[data-mobile-gantt] .overflow-auto')!
-    scroller.scrollLeft = 135
-    await render(startAt + 30_000)
-    expect(scroller.scrollLeft).toBe(135)
-    const bar = host.querySelector('.mobile-gantt-track .select-none')!
-    const touch = (type: string, clientX: number) => act(async () => {
-      const event = new window.Event(type, { bubbles: true })
-      Object.assign(event, { touches: [{ clientX, clientY: 10 }] })
-      bar.dispatchEvent(event)
-    })
-    await touch('touchstart', 30)
-    await act(async () => { await vi.advanceTimersByTimeAsync(350) })
-    await touch('touchmove', 84)
-    await touch('touchend', 84)
-    expect(move).toHaveBeenCalledWith(row, startAt + step, block.endAt + step)
-  })
-
   it('stops polling after the approval deadline even if the computer goes offline', async () => {
     const fetch = vi.fn()
       .mockResolvedValueOnce(Response.json({
@@ -550,7 +499,7 @@ describe('Android workspace', () => {
 
   const mountWorkbench = () => act(async () => root.render(createElement(Workbench, {})))
 
-  it('opens the entire queue from the count and keeps the day preview below the four default rows', async () => {
+  it('shows one focused triage decision card at a time and switches via prev/next buttons, filter pills, and horizontal swipe', async () => {
     await mountWorkbench()
     const items = [...rows, ...rows.map((row) => ({ ...row, rowId: 'other-' + row.rowId }))]
     await act(async () =>
@@ -560,66 +509,105 @@ describe('Android workspace', () => {
           overview: buildHomeOverview(items, toTriage(items), []),
           rows: items,
           nowMs: 100,
-          events: [{ eventId: 'block0', startAt: 100, endAt: 500 }],
           onRangeChange: vi.fn()
         })
       )
     )
     expect(host.querySelector('.mobile-home')?.firstElementChild?.tagName).toBe('HEADER')
-    expect(host.querySelectorAll('.mobile-decision')).toHaveLength(4)
-    expect(host.querySelector('.event')).toBeTruthy()
-    await click('.heading .queue-count[aria-expanded="false"]')
-    expect(host.querySelectorAll('.mobile-decision')).toHaveLength(6)
-    await click('.heading .queue-count[aria-expanded="true"]')
-    expect(host.querySelectorAll('.mobile-decision')).toHaveLength(4)
-    expect(host.querySelector('.event')).toBeTruthy()
+    expect(host.querySelectorAll('[data-mobile-triage-card]')).toHaveLength(1)
+    expect(host.querySelector('[data-mobile-triage-count]')?.textContent).toBe('1/6')
+    expect(host.querySelector('.event')).toBeNull()
+    expect(host.textContent).not.toContain('今日日程')
+    expect(host.textContent).not.toContain('查看全天')
+    expect(host.textContent).not.toContain('其余待处理')
+
+    const firstId = host.querySelector('[data-mobile-triage-card]')?.getAttribute('data-mobile-triage-card')
+    await click('[data-mobile-triage-next]')
+    expect(host.querySelector('[data-mobile-triage-count]')?.textContent).toBe('2/6')
+    const secondId = host.querySelector('[data-mobile-triage-card]')?.getAttribute('data-mobile-triage-card')
+    expect(secondId).not.toBe(firstId)
+
+    await click('[data-mobile-triage-prev]')
+    expect(host.querySelector('[data-mobile-triage-count]')?.textContent).toBe('1/6')
+    expect(host.querySelector('[data-mobile-triage-card]')?.getAttribute('data-mobile-triage-card')).toBe(firstId)
+
+    // Swipe left advances to next card; swipe right returns; vertical scroll does not switch
+    const swipe = async (dx: number, dy: number) => {
+      const cardEl = host.querySelector('[data-mobile-triage-card]')!
+      await act(async () => {
+        const start = new window.Event('touchstart', { bubbles: true })
+        Object.defineProperty(start, 'touches', { value: [{ clientX: 200, clientY: 200 }] })
+        cardEl.dispatchEvent(start)
+        const move = new window.Event('touchmove', { bubbles: true })
+        Object.defineProperty(move, 'touches', { value: [{ clientX: 200 + dx, clientY: 200 + dy }] })
+        cardEl.dispatchEvent(move)
+        const end = new window.Event('touchend', { bubbles: true })
+        Object.defineProperty(end, 'changedTouches', { value: [{ clientX: 200 + dx, clientY: 200 + dy }] })
+        cardEl.dispatchEvent(end)
+      })
+    }
+    await swipe(-90, 5)
+    expect(host.querySelector('[data-mobile-triage-count]')?.textContent).toBe('2/6')
+    await swipe(90, 4)
+    expect(host.querySelector('[data-mobile-triage-count]')?.textContent).toBe('1/6')
+    await swipe(10, -120)
+    expect(host.querySelector('[data-mobile-triage-count]')?.textContent).toBe('1/6')
+
+    // Filter pills narrow to review items and back to all
+    await click('[data-mobile-triage-filter="review"]')
+    expect(host.querySelector('[data-mobile-triage-count]')?.textContent).toBe('1/2')
+    await click('[data-mobile-triage-filter="all"]')
+    expect(host.querySelector('[data-mobile-triage-count]')?.textContent).toBe('1/6')
   })
 
-  it('previews a suggested answer and keeps the draft through undo and failed sends', async () => {
+  it('selects triage options or custom reply and keeps the custom draft through undo and failed sends', async () => {
     await mountWorkbench()
-    expect(host.querySelectorAll('.inlinebody')).toHaveLength(1)
-    await click('.inlineactions button')
-    expect(host.querySelector('textarea')?.value).toBe('After lunch')
+    expect(host.querySelectorAll('[data-mobile-triage-card]')).toHaveLength(1)
+    expect(host.querySelector('[data-triage-option="A"]')?.getAttribute('aria-checked')).toBe('true')
+    const customInput = host.querySelector('[data-triage-custom-input]')!
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(customInput), 'value')!.set!.call(customInput, 'After lunch')
+      customInput.dispatchEvent(new window.Event('input', { bubbles: true }))
+    })
     expect(send).not.toHaveBeenCalled()
-    await click('.send')
+    await click('[data-mobile-triage-submit]')
     await click('#undo')
     await expire()
     expect(send).not.toHaveBeenCalled()
     send.mockResolvedValueOnce(false)
-    await click('.send')
+    await click('[data-mobile-triage-submit]')
     await expire()
-    expect(send).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'item' }), 'After lunch', 'Later')
-    expect(host.querySelector('textarea')?.value).toBe('After lunch')
-    await click('.send')
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ itemId: 'item' }), 'After lunch', '自定义指令')
+    expect(Reflect.get(host.querySelector('[data-triage-custom-input]')!, 'value')).toBe('After lunch')
+    await click('[data-mobile-triage-submit]')
     await expire()
-    expect(host.querySelector('.inlinebody')).toBeNull()
+    expect(Reflect.get(host.querySelector('[data-triage-custom-input]')!, 'value')).toBe('')
   })
 
   it('cancels a delayed action when the prompt or the paired host changes', async () => {
     await mountWorkbench()
-    await click('.inlineactions button')
-    await click('.send')
+    await click('[data-mobile-triage-submit]')
     await act(async () => root.render(createElement(Workbench, { revision: 2 })))
     await expire()
     expect(send).not.toHaveBeenCalled()
-    await click('.mobile-decision:nth-child(2) .action')
-    await click('.inlineactions button')
+    await click('[data-mobile-triage-next]')
+    await click('[data-mobile-triage-submit]')
     await act(async () => root.render(createElement(Workbench, { revision: 2, hostId: 'second' })))
     await expire()
     expect(retry).not.toHaveBeenCalled()
     expect(notify).toHaveBeenCalledTimes(2)
   })
 
-  it('expands one decision at a time and dispatches the selected block only', async () => {
+  it('focuses one triage card at a time and dispatches the selected block only', async () => {
     await mountWorkbench()
-    await click('.mobile-decision:nth-child(2) .action')
-    expect(host.querySelectorAll('.inlinebody')).toHaveLength(1)
-    await click('.inlineactions button')
+    await click('[data-mobile-triage-next]')
+    expect(host.querySelectorAll('[data-mobile-triage-card]')).toHaveLength(1)
+    await click('[data-mobile-triage-submit]')
     expect(retry).not.toHaveBeenCalled()
     await expire()
     expect(retry).toHaveBeenCalledWith('block1')
-    await click('.mobile-decision:nth-child(3) .action')
-    await click('.inlineactions button')
+    await click('[data-mobile-triage-next]')
+    await click('[data-mobile-triage-submit]')
     await expire()
     expect(accept).toHaveBeenCalledWith(rows[2], 'block2')
     expect(send).not.toHaveBeenCalled()
@@ -737,48 +725,10 @@ describe('Android workspace', () => {
     expect(host.querySelector('select[aria-label="简报类型"]')).toBeNull()
     expect(host.textContent).toMatch(/\d+–\d+m/)
 
-    // Mobile Chat no longer renders legacy TagChat ("标签主会话"); MobileGanttView derives lightweight task rollup.
-    const tag = {
-      id: 'tag-1',
-      name: '上线前准备',
-      projectId: null,
-      projectName: null,
-      createdAt: 1,
-      updatedAt: 1
-    }
+    // Mobile Chat no longer renders legacy TagChat ("标签主会话").
     await renderChat({ nowMs: 100, memoryPendingCount: 2, onOpenMemoryGovernance: onOpenMemory })
     expect(host.querySelector('[data-mobile-tag-list]')).toBeNull()
     expect(host.textContent).not.toContain('标签主会话')
-
-    // MobileGanttView renders lightweight tag rollup badge derived solely from child tasks
-    const startAt = new Date(2026, 11, 28, 9).getTime()
-    await act(async () =>
-      root.render(
-        createElement(MobileGanttView, {
-          rows: [
-            {
-              ...rows[0],
-              status: 'questioning',
-              tagId: 'tag-1',
-              tagName: '上线前准备',
-              tool: 'codex',
-              plannedBlocks: [{ eventId: 'b1', startAt, endAt: startAt + 3_600_000 }]
-            }
-          ],
-          tags: [tag],
-          nowMs: startAt,
-          day: startAt,
-          onDayChange: vi.fn(),
-          onSelectRow: vi.fn()
-        })
-      )
-    )
-    const tagGroupBtn = Array.from(host.querySelectorAll('button')).find((b) => b.textContent === '按标签')
-    expect(tagGroupBtn).toBeTruthy()
-    await act(async () => {
-      tagGroupBtn!.click()
-    })
-    expect(host.querySelector('[data-mobile-tag-rollup="waiting_reply"]')).toBeTruthy()
   })
 
   it('transitions MobileAppShell cleanly from unpaired to paired without a React hook-order error', async () => {
@@ -984,76 +934,92 @@ describe('Android workspace', () => {
     await act(async () => projBtn!.click())
     expect(projBtn?.getAttribute('aria-pressed')).toBe('true')
     expect(groupTitles()).toEqual(['calcode', 'demo-web'])
-    await click('[data-mobile-gantt-shortcut="15min"]')
-    expect(renderAdvanced).toHaveBeenCalledWith(expect.any(Array), 'project', '15min')
-    await click('.filters .clear')
+
+    // Advanced / 15-min Gantt view is removed; only the clean Gantt table remains
+    expect(host.querySelector('[data-mobile-gantt-shortcut="15min"]')).toBeNull()
+    await click('button[aria-label="更多筛选条件"]')
+    expect(host.textContent).not.toContain('高级甘特图')
+    expect(host.textContent).not.toContain('时间网格')
+    expect(renderAdvanced).not.toHaveBeenCalled()
+    await click('[role="dialog"] button[aria-label="关闭"]')
 
     // Switching back to tag grouping restores tag headers
     await click('[data-mobile-gantt-group="tag"]')
     expect(groupTitles()).toEqual(['上线前准备', '独立任务'])
-  })
 
-  describe('mobile conversation pages', () => {
-    const tasks = Array.from({ length: 12 }, (_, i) => ({
-      ...rows[2], rowId: String(i), sessionId: 'fixture' + i, tool: 'codex', taskTitle: 'Task ' + i,
-      status: i === 0 ? 'error' : 'answered', tagId: i === 0 ? '1' : i === 11 ? '0' : null,
-      projectName: i === 0 ? 'Needle' : 'Group', lastMessageTs: i === 11 ? 150 : 100 + i
-    }))
-    const select = vi.fn()
-    const taskList = '.sectionwrap'
-    const titles = (list: string) =>
-      [...host.querySelectorAll(list + ' > .thread b')].map((node) => node.textContent)
-    const next = (list: string) => click(list + ' > nav button:last-child')
-    const render = async (items = tasks) => {
-      vi.stubGlobal('localStorage', { getItem: () => null, setItem: vi.fn() })
-      await renderChat({ rows: items, nowMs: 105, onSelectSessionRowId: select })
-    }
-
-    it('pages task sessions without tag-chat clutter, preserving totals and unread filter', async () => {
-      await render()
-      expect(host.querySelector('[data-mobile-tag-list]')).toBeNull()
-      expect(host.textContent).not.toContain('标签主会话')
-      mountStyles()
-      expect(css('.mobile-thread-list').getPropertyValue('overflow-anchor')).toBe('none')
-      expect(titles(taskList)).toEqual(['Task 11', 'Task 10', 'Task 9', 'Task 8', 'Task 7'])
-      await next(taskList)
-      await next(taskList)
-      expect(titles(taskList)).toEqual(['Task 1', 'Task 0'])
-      expect(host.querySelector('nav[aria-label="任务会话"] button:last-child')?.hasAttribute('disabled')).toBe(true)
-      expect(host.textContent).toContain('任务会话12')
-      expect(host.textContent).toContain('6 未读')
-      expect(select).not.toHaveBeenCalled()
-      await click('nav[aria-label="任务会话"] button:first-child')
-      expect(titles(taskList)[0]).toBe('Task 6')
-      await click('.scope-pill')
-      expect(titles(taskList)[0]).toBe('Task 11')
-      expect(host.textContent).toContain('任务会话6')
-      await next(taskList)
-      expect(titles(taskList)).toEqual(['Task 6'])
-      await render(tasks.slice(0, 11))
-      expect(titles(taskList)).toHaveLength(5)
-      expect(host.querySelector('nav[aria-label="任务会话"]')).toBeNull()
-      await render()
-      expect(titles(taskList)[0]).toBe('Task 11')
+    // Switching simple Gantt time axis to hourly renders 24-hour axis (00..23) and day-by-day stepping
+    const { hourSpan, localDay } = await vi.importActual<{
+      hourSpan: (b: { startAt: number; endAt: number }, start: number, end: number) => { leftPct: number; widthPct: number } | null
+      localDay: (ms: number, offset?: number) => number
+    }>('../src/renderer/src/components/mobile/mobile-tasks')
+    const dayStart = localDay(day)
+    const dayEnd = localDay(day, 1)
+    expect(hourSpan({ startAt: dayStart + 6 * 3600_000, endAt: dayStart + 12 * 3600_000 }, dayStart, dayEnd)).toEqual({
+      leftPct: 25,
+      widthPct: 25
     })
+    expect(hourSpan({ startAt: dayEnd, endAt: dayEnd + 3600_000 }, dayStart, dayEnd)).toBeNull()
 
-    it('searches all task sessions before slicing and resets pagination when query changes', async () => {
-      await render()
-      const search = host.querySelector('input[type="search"]')!
-      const query = (value: string) => act(async () => {
-        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(search), 'value')!.set!.call(search, value)
-        search.dispatchEvent(new window.Event('input', { bubbles: true }))
-      })
-      await next(taskList)
-      await query('group')
-      expect(titles(taskList)).toHaveLength(5)
-      expect(titles(taskList)[0]).toBe('Task 11')
-      await query('needle')
-      expect(titles(taskList)).toEqual(['Task 0'])
-      expect(host.querySelector('.thread-pager')).toBeNull()
-      await query('')
-      expect(titles(taskList)[0]).toBe('Task 11')
-    })
+    const onDayChange = vi.fn()
+    await act(async () =>
+      root.render(
+        createElement(MobileTaskListView, {
+          rows: ganttRows,
+          events: [],
+          nowMs: day,
+          day,
+          onDay: onDayChange,
+          view: 'gantt',
+          onView: vi.fn(),
+          filters: emptyFilters,
+          onFilters: vi.fn(),
+          onSelectRow: vi.fn(),
+          onOpenSession: vi.fn(),
+          renderAdvanced
+        })
+      )
+    )
+    expect(host.querySelector('[data-mobile-gantt-scale]')?.getAttribute('data-mobile-gantt-scale')).toBe('day')
+    await click('[data-mobile-gantt-scale-btn="hour"]')
+    expect(host.querySelector('[data-mobile-gantt-scale]')?.getAttribute('data-mobile-gantt-scale')).toBe('hour')
+    expect(host.querySelectorAll('.gantt-hour-scroll .hourpick')).toHaveLength(24)
+    expect(host.querySelectorAll('.gantt-hour-scroll .spanbar.is-hour').length).toBeGreaterThanOrEqual(2)
+    mountStyles()
+    expect(css('.gantt-hour-scroll div.tableline.is-hour > .axis.is-hour').display).toBe('grid')
+    expect(css('.gantt-hour-scroll button.tableline.is-hour > .axis.is-hour').display).toBe('block')
+    await click('button[aria-label="后一天"]')
+    expect(onDayChange).toHaveBeenCalledWith(localDay(day, 1))
+    await click('button[aria-label="前一天"]')
+    expect(onDayChange).toHaveBeenCalledWith(localDay(day, -1))
+    await click('[data-mobile-gantt-scale-btn="day"]')
+    expect(host.querySelector('[data-mobile-gantt-scale]')?.getAttribute('data-mobile-gantt-scale')).toBe('day')
+
+    // Calendar view still retains the Time Grid toggle in the filter sheet
+    await act(async () =>
+      root.render(
+        createElement(MobileTaskListView, {
+          rows: ganttRows,
+          events: [],
+          nowMs: day,
+          day,
+          onDay: vi.fn(),
+          view: 'calendar',
+          onView: vi.fn(),
+          filters: emptyFilters,
+          onFilters: vi.fn(),
+          onSelectRow: vi.fn(),
+          onOpenSession: vi.fn(),
+          renderAdvanced
+        })
+      )
+    )
+    await click('button[aria-label="更多筛选条件"]')
+    expect(host.textContent).toContain('时间网格')
+    const gridBtn = Array.from(host.querySelectorAll('button.pick')).find((b) =>
+      b.textContent?.includes('时间网格')
+    ) as HTMLButtonElement | undefined
+    await act(async () => gridBtn?.click())
+    expect(renderAdvanced).toHaveBeenCalledTimes(1)
   })
 
   it('shows dictation errors outside mobile chat history and preserves the draft for a retry', async () => {
@@ -1467,23 +1433,29 @@ describe('Android workspace', () => {
 
     await act(async () => root.render(createElement(MobileAppShell, { controller })))
 
-    // Bottom nav has C-position Main Chat CTA instead of Quick Create
+    // Bottom nav has C-position Main Chat CTA and replaces Sessions tab with Dashboard tab
     expect(host.querySelector('[data-mobile-nav] [data-mobile-main-chat-cta]')).toBeTruthy()
     expect(host.querySelector('[data-mobile-nav] [data-mobile-quick-create]')).toBeNull()
+    expect(host.querySelector('[data-mobile-nav-tab="chat"]')).toBeNull()
+    expect(host.querySelector('[data-mobile-nav-tab="dashboard"]')?.textContent).toContain('效能')
     // Home keeps the mast illustration
     expect(host.querySelector('[data-mast-scene="calcode"]')).toBeTruthy()
 
-    // The home prompt opens the full report, independent of dashboard aggregation.
+    // The home prompt switches to the Dashboard tab with briefing expanded and bottom nav kept visible.
     expect(host.textContent).not.toContain('Long briefing task')
     await click('[data-mobile-open-briefing]')
+    expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
+    expect(host.querySelector('[data-mobile-nav-tab="dashboard"]')?.getAttribute('aria-current')).toBe('page')
     expect(host.querySelector('[data-mobile-cos-briefing]')?.textContent).toContain('Long briefing task')
     expect(host.querySelector('.briefing-list li')?.textContent).toContain('Awaiting review')
     await click('[data-mobile-briefing-chat]')
+    expect(host.querySelector('[data-mobile-nav]')).toBeNull()
     expect(host.textContent).toContain('主会话助手')
     const back = () => act(async () => {
       expect((window as unknown as { __calcodeHandleAndroidBack: () => boolean }).__calcodeHandleAndroidBack()).toBe(true)
     })
     await back()
+    expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
     expect(host.querySelector('.briefing-toggle')?.getAttribute('aria-expanded')).toBe('true')
     await back()
     expect(host.querySelector('[data-mobile-briefing-notice]')).toBeTruthy()
@@ -1494,33 +1466,33 @@ describe('Android workspace', () => {
     expect(host.textContent).toContain('主会话助手')
 
     // Android back from Main Chat returns straight to Home with bottom nav restored
-    await act(async () => {
-      const handled = (window as unknown as { __calcodeHandleAndroidBack?: () => boolean }).__calcodeHandleAndroidBack?.()
-      expect(handled).toBe(true)
-    })
+    await back()
     expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
+
+    // Home exposes quota strip sheet cleanly
+    expect(host.querySelector('[data-mobile-quota-strip]')?.textContent).toContain('32%')
+    expect(host.textContent).not.toContain('暂不支持配额')
+    await click('[data-mobile-quota-strip]')
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('暂不支持配额')
+    await back()
+    expect(host.querySelector('[role="dialog"]')).toBeNull()
 
     // Tasks tab exposes relocated quick-create button in its header tools bar and omits masthead
     await click('[data-mobile-nav-tab="tasks"]')
     expect(host.querySelector('[data-mobile-quick-create]')).toBeTruthy()
     expect(host.querySelector('.mast')).toBeNull()
 
-    // Chat list omits masthead and keeps the unread scope pill
-    await click('[data-mobile-nav-tab="chat"]')
-    expect(host.querySelector('.mast')).toBeNull()
-    expect(host.querySelector('.scope-pill')).toBeTruthy()
-
-    // Profile tab omits masthead, opens MobileDashboardView, diagnose jumps to Main Chat, and Back restores Dashboard
+    // Profile tab omits masthead and drops duplicate Dashboard & Usage entries
     await click('[data-mobile-nav-tab="profile"]')
     expect(host.querySelector('.mast')).toBeNull()
-    expect(host.querySelector('[data-mobile-profile-quota]')?.textContent).toContain('32%')
-    expect(host.textContent).not.toContain('暂不支持配额')
-    await click('[data-mobile-profile-quota]')
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('暂不支持配额')
-    await back()
-    expect(host.querySelector('[role="dialog"]')).toBeNull()
-    await click('[data-mobile-profile-dashboard]')
+    expect(host.querySelector('[data-mobile-profile-dashboard]')).toBeNull()
+    expect(host.querySelector('[data-mobile-profile-quota]')).toBeNull()
+
+    // Dashboard bottom tab renders MobileDashboardView directly, diagnose jumps to Main Chat, and Back restores Dashboard tab
+    await click('[data-mobile-nav-tab="dashboard"]')
+    expect(host.querySelector('.mast')).toBeNull()
     expect(host.querySelector('[data-mobile-dashboard]')).toBeTruthy()
+    expect(host.querySelector('[data-mobile-nav-tab="dashboard"]')?.getAttribute('aria-current')).toBe('page')
     await click('.briefing-toggle[aria-expanded="false"]')
     const period = host.querySelector('select[aria-label="简报类型"]')!
     await act(async () => {
@@ -1534,21 +1506,17 @@ describe('Android workspace', () => {
     await back()
     await click('.briefing-toggle[aria-expanded="true"]')
     expect(host.querySelector('.briefing-list')).toBeNull()
-    expect(host.querySelector('[data-mobile-nav]')).toBeNull()
+    expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
     await click('[data-mobile-dashboard-diagnose]')
     expect(host.querySelector('[data-mobile-dashboard]')).toBeNull()
+    expect(host.querySelector('[data-mobile-nav]')).toBeNull()
     expect(host.textContent).toContain('主会话助手')
-    await act(async () => {
-      const handled = (window as unknown as { __calcodeHandleAndroidBack?: () => boolean }).__calcodeHandleAndroidBack?.()
-      expect(handled).toBe(true)
-    })
+    await back()
     expect(host.querySelector('[data-mobile-dashboard]')).toBeTruthy()
-    await act(async () => {
-      const handled = (window as unknown as { __calcodeHandleAndroidBack?: () => boolean }).__calcodeHandleAndroidBack?.()
-      expect(handled).toBe(true)
-    })
-    expect(host.querySelector('[data-mobile-dashboard]')).toBeNull()
     expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
+    await back()
+    expect(host.querySelector('[data-mobile-dashboard]')).toBeNull()
+    expect(host.querySelector('[data-mobile-nav-tab="home"]')?.getAttribute('aria-current')).toBe('page')
   })
 
   it('guards read-only Main Chat from mounting TriageInboxPanel, consumes unscheduledSheetKey once, and buckets waiting_human as error', async () => {
@@ -1602,5 +1570,221 @@ describe('Android workspace', () => {
     )
     expect(host.querySelector('[role="dialog"]')).toBeTruthy()
     expect(onConsumeUnscheduled).toHaveBeenCalledTimes(1)
+  })
+
+  it('distinguishes unlinked tasks from running tasks, hides desktop model-picker controls on mobile, and surfaces Android keystore fallback', async () => {
+    const { taskStyles } = await vi.importActual<{
+      taskStyles: Record<string, { tone: string }>
+    }>('../src/renderer/src/components/mobile/mobile-tasks')
+    expect(taskStyles.unlinked.tone).not.toBe(taskStyles.answering.tone)
+
+    const { LlmModelPickerPopover } = await vi.importActual<{
+      LlmModelPickerPopover: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/LlmModelPickerPopover')
+    const { MobileProfileView } = await vi.importActual<{
+      MobileProfileView: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/mobile/MobileProfileView')
+
+    // 1. Model picker shows loading placeholder while agents are loading, and hides add-provider CTA in mobile mode
+    await act(async () =>
+      root.render(
+        createElement(LlmModelPickerPopover, {
+          providers: [],
+          agentOptions: [],
+          selectedProviderId: '',
+          selectedModel: '',
+          loading: true,
+          hideAddProvider: true,
+          onSelect: vi.fn(),
+          onAddProvider: vi.fn()
+        })
+      )
+    )
+    expect(host.textContent).toContain('加载中…')
+    expect(host.textContent).not.toContain('添加 AI 提供商')
+
+    await act(async () =>
+      root.render(
+        createElement(LlmModelPickerPopover, {
+          providers: [],
+          agentOptions: [{ tool: 'codex', label: 'Codex', enabled: true, detected: true, defaultModel: 'gpt-5', models: ['gpt-5'] }],
+          selectedProviderId: 'agent:codex',
+          selectedModel: 'gpt-5',
+          hideAddProvider: true,
+          onSelect: vi.fn(),
+          onAddProvider: vi.fn()
+        })
+      )
+    )
+    await act(async () => {
+      host.querySelector('button')?.click()
+    })
+    expect(window.document.body.querySelector('[data-model-picker-popover]')?.textContent).not.toContain('添加新提供商')
+    expect(window.document.body.querySelector('[data-model-picker-popover]')?.textContent).not.toContain('↑↓ 导航')
+
+    // 2. Profile security sheet surfaces Android Keystore fallback status
+    vi.stubGlobal('AndroidCalCodeBridge', { isSecureStorageEncrypted: () => false })
+    await act(async () =>
+      root.render(
+        createElement(MobileProfileView, {
+          controller: {
+            connectActiveHost: vi.fn(),
+            updateHostLabelOrUrl: vi.fn(),
+            unbindHost: vi.fn()
+          },
+          snapshot: {
+            status: 'connected',
+            activeHost: {
+              id: 'h1',
+              label: 'MacBook',
+              baseUrl: 'https://calcode.example.com',
+              deviceId: 'd1',
+              token: 't1',
+              scope: 'operate',
+              hostName: 'MacBook',
+              platform: 'macos',
+              createdAt: 1,
+              lastConnectedAt: 1
+            },
+            hosts: [],
+            identity: null,
+            lastSyncAt: 1,
+            lastEventSeq: 1,
+            lastError: null,
+            reconnectAttempt: 0,
+            networkOnline: true,
+            isInsecureHttp: false
+          },
+          onOpenPairFlow: vi.fn(),
+          onToast: vi.fn()
+        })
+      )
+    )
+    const securityBtn = Array.from(host.querySelectorAll('button.pref')).find((b) =>
+      b.textContent?.includes('连接安全')
+    ) as HTMLButtonElement | undefined
+    await act(async () => securityBtn?.click())
+    expect(window.document.body.textContent).toContain('当前设备密钥库不可用，凭证已降级为应用私有存储')
+  })
+
+  it('shows explicit loading states while connecting, loading tasks, fetching main chat history, and loading task sessions', async () => {
+    // 1. MobileAppShell connecting state shows connecting banner + progress bar + skeleton instead of offline error
+    const connectingApi = {
+      onBoardUpdated: vi.fn(() => () => {}),
+      onTriageUpdated: vi.fn(() => () => {}),
+      onCalendarAutomationUpdated: vi.fn(() => () => {}),
+      onSessionUpdated: vi.fn(() => () => {})
+    }
+    vi.stubGlobal('api', connectingApi)
+    const connectingSnapshot = {
+      status: 'connecting',
+      activeHost: {
+        id: 'h1',
+        label: 'MacBook.local',
+        baseUrl: 'http://127.0.0.1:18420',
+        deviceId: 'dev-1',
+        token: 'tok-1',
+        scope: 'operate',
+        hostName: 'MacBook.local',
+        platform: 'macos',
+        createdAt: 1,
+        lastConnectedAt: 1
+      },
+      hosts: [{ id: 'h1', label: 'MacBook.local', baseUrl: 'http://127.0.0.1:18420', deviceId: 'dev-1', token: 'tok-1', scope: 'operate', hostName: 'MacBook.local', platform: 'macos', createdAt: 1, lastConnectedAt: 1 }],
+      identity: null,
+      lastSyncAt: null,
+      lastEventSeq: 0,
+      lastError: null,
+      reconnectAttempt: 0,
+      networkOnline: true,
+      isInsecureHttp: true
+    }
+    await act(async () =>
+      root.render(
+        createElement(MobileAppShell, {
+          controller: {
+            subscribe: vi.fn(() => () => {}),
+            getSnapshot: vi.fn(() => connectingSnapshot),
+            getActiveHost: vi.fn(() => connectingSnapshot.activeHost),
+            setConfirmSensitiveHandler: vi.fn(),
+            onDeepLink: vi.fn(() => () => {}),
+            onResyncRequired: vi.fn(() => () => {}),
+            connectActiveHost: vi.fn(),
+            api: connectingApi
+          }
+        })
+      )
+    )
+    expect(host.textContent).toContain('正在连接电脑…')
+    expect(host.textContent).not.toContain('电脑离线或网络不可达')
+    expect(host.querySelector('[data-mobile-loading-bar]')).toBeTruthy()
+    expect(host.textContent).toContain('加载中…')
+
+    // 2. MobileTaskListView shows loading skeleton instead of empty state while rows are loading
+    await act(async () =>
+      root.render(
+        createElement(MobileTaskListView, {
+          rows: [],
+          events: [],
+          nowMs: 100,
+          day: 100,
+          onDay: vi.fn(),
+          view: 'calendar',
+          onView: vi.fn(),
+          filters: emptyFilters,
+          onFilters: vi.fn(),
+          isLoading: true,
+          onSelectRow: vi.fn(),
+          onOpenSession: vi.fn(),
+          renderAdvanced: () => null
+        })
+      )
+    )
+    expect(host.querySelector('[data-mobile-tasks-loading]')).toBeTruthy()
+    expect(host.textContent).not.toContain('没有符合筛选条件的任务')
+
+    // 3. Main Chat shows loading spinner while chat history request is pending instead of flashing empty state
+    let resolveHistory!: (items: unknown[]) => void
+    const pendingHistory = new Promise<unknown[]>((resolve) => {
+      resolveHistory = resolve
+    })
+    await renderChat(
+      { mainChat: true },
+      { getTaskChatHistory: vi.fn(() => pendingHistory) }
+    )
+    expect(host.querySelector('[data-chat-history-loading]')).toBeTruthy()
+    expect(host.textContent).toContain('加载中…')
+    await act(async () => {
+      resolveHistory([])
+      await pendingHistory
+    })
+    expect(host.querySelector('[data-chat-history-loading]')).toBeNull()
+
+    // 4. Task sub-session shows loading card instead of "no turns found" while getSessionDetail is pending
+    const pendingDetail = new Promise(() => {})
+    await renderChat(
+      {
+        mainChat: false,
+        selectedSessionRowId: 's-loading',
+        rows: [
+          {
+            ...rows[0],
+            rowId: 's-loading',
+            sessionId: 'sess-pending',
+            tool: 'codex',
+            turns: []
+          }
+        ]
+      },
+      {
+        getSessionDetail: vi.fn(() => pendingDetail),
+        getSessionLiveState: vi.fn(async () => null),
+        onSessionUpdated: vi.fn(() => () => {}),
+        onSessionStreamEvent: vi.fn(() => () => {}),
+        listTagSharedFiles: vi.fn(async () => ({ dirPath: '', files: [] }))
+      }
+    )
+    expect(host.querySelector('[data-session-detail-loading]')).toBeTruthy()
+    expect(host.textContent).not.toContain('暂未解析到该会话的问答轮次记录')
   })
 })

@@ -1,33 +1,47 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from 'react'
+import { type ReactNode, type TouchEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertCircle,
+  AlertTriangle,
   Check,
-  ChevronDown,
+  CheckCircle2,
+  ChevronLeft,
   ChevronRight,
   Clock3,
-  TriangleAlert,
-  ClipboardCheck,
-  MessageSquareReply,
+  CornerDownLeft,
+  ExternalLink,
+  GitBranch,
+  GitPullRequest,
+  HelpCircle,
+  Loader2,
   MessageSquare,
-  RotateCw,
-  Send,
+  Pencil,
+  ShieldAlert,
   X
 } from 'lucide-react'
 import { canLaunchTask, clock, dayLabel, localDay } from './mobile-tasks'
 import { t } from '../../../../shared/i18n'
 import { formatCliToolLabel } from '../../../../shared/agents'
 import { estimateHumanReviewRange } from '../../../../shared/workbench'
+import {
+  buildTriageHandoffOptions,
+  resolveTriageDecisionQuestion,
+  shouldAutoAnalyzeTriageItem,
+  type HandoffOptionCardItem
+} from '../../../../shared/triage-handoff-options'
+import { STATUS_META, TOOL_META } from '../../utils/ui-tokens'
+import { formatTriageWaitShort } from '../TriageDockHeader'
 import { mobilePreviewText } from './MobileTaskSummary'
 import type { MobileDashboardSection } from './MobileDashboardView'
-import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileQuotaButton } from './MobileQuotaSection'
 import { MobileToday, type ProgressFilter } from './MobileToday'
 import type {
   CalendarEventAutomation,
-  CalendarEventItem,
   DeterministicBriefing,
   GanttRow,
   QuotaSnapshot,
-  TriageQueueItem
+  TriageQueueItem,
+  TriageRiskLevel,
+  TriageStateTool
 } from '../../../../shared/types'
 
 export interface MobileHomeViewProps {
@@ -38,7 +52,6 @@ export interface MobileHomeViewProps {
   progressFilter: ProgressFilter | null
   setProgressFilter: (filter: ProgressFilter | null) => void
   onRangeChange: (start: number, end: number) => void
-  events: CalendarEventItem[]
   onOpenDay: (day: number) => void
   overview: ReturnType<typeof buildHomeOverview>
   isLoading: boolean
@@ -53,6 +66,7 @@ export interface MobileHomeViewProps {
   onRetryTask: (eventId: string) => Promise<boolean>
   onStopTask: (eventId: string) => Promise<void>
   onAcceptTask: (row: GanttRow, eventId: string | null) => Promise<boolean>
+  onRefreshWorkspace?: () => void
   briefing?: DeterministicBriefing | null
   quotaSnapshot?: QuotaSnapshot | null
   quotaBusy?: boolean
@@ -76,6 +90,56 @@ export interface HomeActionCard {
 }
 
 const STALE_RUNNING_ROW_MS = 24 * 60 * 60_000
+
+const RISK_META: Record<TriageRiskLevel, { label: () => string; tone: 'teal' | 'coral' }> = {
+  low: { label: () => t('低风险 · 常规确认'), tone: 'teal' },
+  medium: { label: () => t('中等风险 · 建议核对'), tone: 'coral' },
+  high: { label: () => t('高风险 · 需人工拍板'), tone: 'coral' }
+}
+
+function getToolShortLabel(tool: TriageStateTool | null | undefined, fallback: string): string {
+  if (!tool) return fallback
+  if (tool === 'event') return t('日程')
+  return TOOL_META[tool]?.shortLabel ?? fallback
+}
+
+function sourceLabel(sourceKind?: TriageQueueItem['sourceKind']): string {
+  switch (sourceKind) {
+    case 'github':
+      return 'GitHub'
+    case 'gitlab':
+      return 'GitLab'
+    default:
+      return t('手动')
+  }
+}
+
+function getCardStatusLabel(card: DecisionCard): string {
+  const item = card.triage
+  if (!item) {
+    return card.bucket === 'questioning' ? t('待回复') : card.bucket === 'error' ? t('待修复') : t('待验收')
+  }
+  const wait = item.waitingSinceAt ? formatTriageWaitShort(item.waitingSinceAt) : ''
+  switch (item.category) {
+    case 'waiting_human':
+      return wait ? `${t('待人工介入')} ${wait}` : t('待人工介入')
+    case 'interrupted':
+      return wait ? `${t('启动中断')} ${wait}` : t('启动中断')
+    case 'missed':
+      return wait ? `${t('错过排期')} ${wait}` : t('错过排期')
+    case 'error':
+      return wait ? `${t('报错')} ${wait}` : t('报错')
+    case 'questioning':
+      return wait ? t('反问 {0}', wait) : t('待回复')
+    case 'ready_review':
+    case 'answered':
+      return wait
+        ? item.category === 'answered'
+          ? `${STATUS_META.answered.label} ${wait}`
+          : t('待验收 {0}', wait)
+        : t('待验收')
+  }
+}
 
 export function buildHomeOverview(
   rows: GanttRow[],
@@ -214,16 +278,41 @@ export function buildHomeOverview(
   return { cards, counts, attentionCount: cards.length - counts.running }
 }
 
-const groups = ['questioning', 'error', 'review'] as const
-type Group = (typeof groups)[number]
-const appearance = {
-  questioning: { icon: MessageSquareReply, tone: 'violet' },
-  error: { icon: TriangleAlert, tone: 'coral' },
-  review: { icon: ClipboardCheck, tone: 'teal' }
-} as const
-
+type Group = 'questioning' | 'error' | 'review'
+type FilterMode = 'all' | 'blocker' | 'review'
 type DecisionCard = HomeActionCard & { bucket: Group }
-type Draft = { text: string; option?: { label: string; reply: string } }
+
+const TONE_BY_BUCKET: Record<Group, 'violet' | 'coral' | 'teal'> = {
+  questioning: 'violet',
+  error: 'coral',
+  review: 'teal'
+}
+
+// Build option cards reusing desktop TriageInboxPanel logic, plus retry fallback when applicable.
+function buildMobileOptions(card: DecisionCard): HandoffOptionCardItem[] {
+  const triage = card.triage
+  if (!triage) return []
+  const base = buildTriageHandoffOptions(triage)
+  if (
+    card.bucket === 'error' &&
+    card.canRetry &&
+    card.eventId &&
+    !base.some((opt) => opt.action === 'trigger_start' || opt.action === 'send_error')
+  ) {
+    const merged: Array<Omit<HandoffOptionCardItem, 'key'>> = [
+      {
+        label: t('重试执行'),
+        description: t('按当前配置重新尝试启动子智能体'),
+        action: 'trigger_start',
+        recommended: true
+      },
+      ...base.map(({ key: _key, ...rest }) => ({ ...rest, recommended: false }))
+    ]
+    const keys = ['A', 'B', 'C', 'D', 'E']
+    return merged.slice(0, keys.length).map((item, idx) => ({ ...item, key: keys[idx] }))
+  }
+  return base
+}
 
 // Only show the toggle if the preview actually runs past the visible lines.
 function DecisionPreview({ text }: { text: string }) {
@@ -241,7 +330,7 @@ function DecisionPreview({ text }: { text: string }) {
   }, [text, full])
   return (
     <p className="decision-preview">
-      <span className={full ? undefined : 'line-clamp-2'} ref={line}>
+      <span className={full ? undefined : 'line-clamp-3'} ref={line}>
         {text}
       </span>
       {(clipped || full) && (
@@ -253,105 +342,460 @@ function DecisionPreview({ text }: { text: string }) {
   )
 }
 
-function Decision({
+function FocusedTriageCard({
   card,
-  label,
   actions,
-  open,
-  onToggle,
-  onFinish,
-  draft,
-  setDraft
+  selectedKey,
+  onSelectKey,
+  customText,
+  onCustomTextChange,
+  onClearCardState,
+  dragOffsetX,
+  onTouchStart,
+  onTouchMove,
+  onTouchEnd,
+  onTouchCancel
 }: {
   card: DecisionCard
-  label: string
   actions: MobileHomeViewProps
-  open: boolean
-  onToggle: () => void
-  onFinish: () => void
-  draft?: Draft
-  setDraft: (draft?: Draft) => void
+  selectedKey: string
+  onSelectKey: (key: string) => void
+  customText: string
+  onCustomTextChange: (text: string) => void
+  onClearCardState: () => void
+  dragOffsetX: number
+  onTouchStart: (e: TouchEvent<HTMLElement>) => void
+  onTouchMove: (e: TouchEvent<HTMLElement>) => void
+  onTouchEnd: (e: TouchEvent<HTMLElement>) => void
+  onTouchCancel: () => void
 }) {
-  const { isReadOnly, onOpenSession, onQuickReplyTriage, onSendSessionReply, onRetryTask, onAcceptTask } =
-    actions
+  const {
+    isReadOnly,
+    onOpenSession,
+    onQuickReplyTriage,
+    onSendSessionReply,
+    onRetryTask,
+    onStopTask,
+    onAcceptTask,
+    onRefreshWorkspace,
+    onToast
+  } = actions
   const { bucket: group, row, eventId, triage } = card
-  const { icon: Icon, tone } = appearance[group]
+  const tone = TONE_BY_BUCKET[group]
+  const auto = triage?.automation ?? null
   const [busy, setBusy] = useState(false)
   const [sideOpen, setSideOpen] = useState(false)
   const [sideInput, setSideInput] = useState('')
   const [sideBusy, setSideBusy] = useState(false)
   const [sideReply, setSideReply] = useState<string | null>(null)
-  const editor = useRef<HTMLTextAreaElement>(null)
+  const customInputRef = useRef<HTMLTextAreaElement>(null)
+  const autoAnalyzedRef = useRef<Set<string>>(new Set())
+
+  // Reset inline side chat when switching focused card
+  useEffect(() => {
+    setSideOpen(false)
+    setSideInput('')
+    setSideReply(null)
+  }, [card.id])
+
+  // Trigger on-demand AI pre-analysis for open blockers (mirrors TriageInboxPanel)
+  useEffect(() => {
+    if (isReadOnly || !triage) return
+    if (!shouldAutoAnalyzeTriageItem(triage)) return
+    if (triage.analysis || triage.analyzing) return
+    const key = `${triage.itemId}:${triage.lastMessageTs}`
+    if (autoAnalyzedRef.current.has(key)) return
+    autoAnalyzedRef.current.add(key)
+    void window.api?.analyzeTriageItem?.({
+      tool: triage.tool as Exclude<TriageStateTool, 'event'>,
+      sessionId: triage.sessionId
+    })
+  }, [
+    isReadOnly,
+    triage?.itemId,
+    triage?.hasSession,
+    triage?.tool,
+    triage?.category,
+    triage?.lastMessageTs,
+    triage?.analysis,
+    triage?.analyzing
+  ])
+
+  const options = useMemo(() => buildMobileOptions(card), [card])
+  const recommendedKey = useMemo(
+    () => options.find((opt) => opt.recommended)?.key ?? options[0]?.key ?? 'CUSTOM',
+    [options]
+  )
+
+  const session = row?.sessionId ? row : null
+  const isSessionItem = Boolean(
+    (triage && triage.hasSession && triage.tool !== 'event') || (session && triage?.tool !== 'event')
+  )
+  const direct = Boolean(triage && triage.canDirectReply && triage.tool !== 'event')
+  const canCustomReply = !isReadOnly && isSessionItem && (direct || Boolean(onSendSessionReply && session))
+
+  const effectiveSelectedKey =
+    selectedKey === 'CUSTOM'
+      ? canCustomReply
+        ? 'CUSTOM'
+        : recommendedKey
+      : options.some((opt) => opt.key === selectedKey)
+        ? selectedKey
+        : recommendedKey
+
+  const isCustomSelected = effectiveSelectedKey === 'CUSTOM'
+  const chosenOption = isCustomSelected
+    ? null
+    : (options.find((opt) => opt.key === effectiveSelectedKey) ?? options[0] ?? null)
+
+  const blocked = busy || actions.pendingAction
+  const canSubmit =
+    !isReadOnly &&
+    !blocked &&
+    (isCustomSelected ? customText.trim().length > 0 : Boolean(chosenOption))
+
+  const toolShort = getToolShortLabel(triage?.tool, card.toolLabel)
   const rangeEstimate = estimateHumanReviewRange({
     kind: group === 'questioning' ? 'question' : group === 'review' ? 'code_review' : 'permit'
   })
-  const session = row?.sessionId ? row : null
-  const direct = group === 'questioning' && triage?.canDirectReply && triage.tool !== 'event'
-  const canWrite = !isReadOnly && (direct || (onSendSessionReply && session))
-  const options = direct ? (triage?.analysis?.quickOptions ?? []) : []
-  const answer = group === 'questioning'
-  const editing = draft !== undefined
-  const blocked = busy || actions.pendingAction
-  const text = mobilePreviewText(card.snippet)
-  const when = card.triage?.lastMessageTs ?? row?.lastMessageTs ?? card.startedAt
+
+  const rawQuestion = triage
+    ? resolveTriageDecisionQuestion({
+        ...triage,
+        latestPromptSnippet: triage.latestPromptSnippet || card.snippet
+      })
+    : card.snippet
+  const questionText = mobilePreviewText(rawQuestion) || mobilePreviewText(card.snippet)
+  const riskMeta = triage?.analysis?.riskLevel ? RISK_META[triage.analysis.riskLevel] : null
+  const when = triage?.lastMessageTs ?? row?.lastMessageTs ?? card.startedAt
   const stamp = when ? (localDay(when) === localDay(actions.nowMs) ? clock(when) : dayLabel(when)) : ''
-  const subtitle = open
-    ? [card.projectName, card.toolLabel, stamp]
-    : [card.projectName, text || card.toolLabel]
-  const action = isReadOnly ? label : answer ? t('回复') : group === 'error' ? t('排查') : t('验收')
-  const toggle = open ? t('收起') : action
-  const title = (
-    <>
-      <span className="symbol">
-        <Icon size={18} />
-      </span>
-      <span className="lines">
-        <b>{card.title}</b>
-        <small>{subtitle.filter(Boolean).join(' · ')}</small>
-      </span>
-    </>
-  )
+  const scopeMeta = [
+    triage?.priority,
+    triage?.sourceKind ? sourceLabel(triage.sourceKind) : '',
+    card.projectName,
+    card.toolLabel,
+    !triage?.waitingSinceAt ? stamp : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  const primaryCta = (() => {
+    if (isCustomSelected) {
+      return {
+        label: t('发送自定义指令回 {0} 执行', toolShort),
+        tone: 'brand' as const
+      }
+    }
+    if (!chosenOption) return { label: t('确认执行'), tone: 'brand' as const }
+    if (chosenOption.action === 'complete' || chosenOption.action === 'complete_keep_worktree') {
+      return {
+        label: t('确认 {0}（验收收口）', chosenOption.key),
+        tone: 'green' as const
+      }
+    }
+    if (
+      chosenOption.action === 'reply' ||
+      chosenOption.action === 'send_error' ||
+      chosenOption.action === 'replay_comments'
+    ) {
+      return {
+        label: t('确认 {0} 并带回 {1} 执行', chosenOption.key, toolShort),
+        tone: 'brand' as const
+      }
+    }
+    return {
+      label: t('确认执行 {0}', chosenOption.key),
+      tone: 'brand' as const
+    }
+  })()
+
   const act = async (message: string, run: () => Promise<boolean>) => {
     if (blocked) return
     setBusy(true)
     try {
       if (await actions.deferAction(card, message, run)) {
-        setDraft()
-        onFinish()
+        onClearCardState()
       }
     } finally {
       setBusy(false)
     }
   }
-  const startEditing = (value: Draft) => {
-    setDraft(value)
-    requestAnimationFrame(() => {
-      editor.current?.focus()
-      editor.current?.scrollIntoView({ block: 'nearest' })
-    })
-  }
-  const send = () => {
-    const clean = draft?.text.trim()
-    if (!clean) return
-    const option = draft?.option
-    const selected = option?.reply.trim() === clean ? option.label : undefined
-    if (direct && triage) {
-      void act(t('即将发送回复'), () => onQuickReplyTriage(triage, clean, selected))
-    } else if (row && onSendSessionReply) {
-      void act(t('即将发送回复'), () => onSendSessionReply(row, clean))
+
+  const recordReceipt = async (
+    item: TriageQueueItem,
+    meta: {
+      optionKey: string | null
+      optionLabel: string
+      action: HandoffOptionCardItem['action']
+      dispatchedReply?: string | null
+      resumed?: boolean
+    }
+  ) => {
+    try {
+      await window.api?.recordHandoffReceipt?.({
+        itemId: item.itemId,
+        rowId: item.hasSession ? item.rowId : null,
+        tool: item.tool,
+        sessionId: item.sessionId,
+        taskTitle: item.taskTitle,
+        projectName: item.projectName || null,
+        optionKey: meta.optionKey,
+        optionLabel: meta.optionLabel,
+        action: meta.action,
+        dispatchedReply: meta.dispatchedReply ?? null,
+        resumed: meta.resumed ?? false,
+        decidedBy: 'human',
+        status: 'ok'
+      })
+    } catch {
+      // Never block user action if receipt recording fails
     }
   }
-  const chat = session && (
-    <button
-      type="button"
-      aria-label={t('查看会话') + ' · ' + card.title}
-      className="muted"
-      onClick={() => onOpenSession(session.rowId)}
-    >
-      <MessageSquare size={16} />
-      {t('会话')}
-    </button>
-  )
+
+  const sendReplyText = async (text: string, optionLabel?: string): Promise<boolean> => {
+    const clean = text.trim()
+    if (!clean) return false
+    if (direct && triage) {
+      return onQuickReplyTriage(triage, clean, optionLabel)
+    }
+    if (row && onSendSessionReply) {
+      return onSendSessionReply(row, clean)
+    }
+    return false
+  }
+
+  const dismissCurrent = async (optionMeta?: { optionKey: string; optionLabel: string }): Promise<boolean> => {
+    if (!triage || !window.api?.dismissTriageItem) return false
+    try {
+      await window.api.dismissTriageItem({
+        tool: triage.tool,
+        sessionId: triage.sessionId,
+        lastMessageTs: triage.lastMessageTs,
+        eventId: triage.eventId ?? undefined,
+        rowId: triage.hasSession ? triage.rowId : undefined,
+        projectName: triage.projectName,
+        taskKey: triage.taskKey,
+        taskTitle: triage.taskTitle,
+        priority: triage.priority,
+        markCompleted: false,
+        optionKey: optionMeta?.optionKey,
+        optionLabel: optionMeta?.optionLabel,
+        action: 'dismiss',
+        decidedBy: 'human'
+      })
+      onToast?.(t('已忽略本轮：{0}', triage.taskTitle), 'info')
+      onRefreshWorkspace?.()
+      return true
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : t('操作失败'), 'error')
+      return false
+    }
+  }
+
+  const handleSubmitSelection = () => {
+    if (!canSubmit) return
+    if (isCustomSelected) {
+      const clean = customText.trim()
+      if (!clean) {
+        customInputRef.current?.focus()
+        onToast?.(t('请先输入自定义指令'), 'info')
+        return
+      }
+      void act(t('即将发送回复'), () => sendReplyText(clean, t('自定义指令')))
+      return
+    }
+    if (!chosenOption) return
+    const meta = { optionKey: chosenOption.key, optionLabel: chosenOption.label }
+
+    switch (chosenOption.action) {
+      case 'reply': {
+        const replyText =
+          chosenOption.replyText || triage?.analysis?.recommendedReply || t('请继续按方案推进并完成验证。')
+        void act(t('即将发送回复'), () => sendReplyText(replyText, chosenOption.label))
+        return
+      }
+      case 'complete':
+      case 'complete_keep_worktree': {
+        const keepWorktree = chosenOption.action === 'complete_keep_worktree'
+        void act(t('即将确认验收'), async () => {
+          const targetEventId = auto?.eventId ?? eventId
+          if (keepWorktree && targetEventId && window.api?.completeSubtask) {
+            const res = await window.api.completeSubtask({
+              eventId: targetEventId,
+              closedReason: 'manual_accept',
+              autoCleanIfClean: false
+            })
+            if (!res.ok) {
+              onToast?.(res.error || t('验收失败'), 'error')
+              onRefreshWorkspace?.()
+              return false
+            }
+            if (triage) {
+              await recordReceipt(triage, {
+                optionKey: meta.optionKey,
+                optionLabel: meta.optionLabel,
+                action: 'complete_keep_worktree',
+                resumed: false
+              })
+            }
+            onToast?.(t('已人工验收完成'), 'success')
+            onRefreshWorkspace?.()
+            return true
+          }
+          if (row) return onAcceptTask(row, eventId)
+          if (targetEventId && window.api?.completeSubtask) {
+            const res = await window.api.completeSubtask({
+              eventId: targetEventId,
+              closedReason: 'manual_accept',
+              autoCleanIfClean: !keepWorktree
+            })
+            if (!res.ok) {
+              onToast?.(res.error || t('验收失败'), 'error')
+              onRefreshWorkspace?.()
+              return false
+            }
+            onToast?.(t('已人工验收完成'), 'success')
+            onRefreshWorkspace?.()
+            return true
+          }
+          return false
+        })
+        return
+      }
+      case 'send_error': {
+        void act(t('即将发送报错修复'), async () => {
+          if (auto?.eventId && auto.lastError && window.api?.attachSubtaskFollowup) {
+            const prompt = t(
+              '上一轮检查/交付失败，请排查并修复以下报错后重新验证：\n\n{0}',
+              auto.lastError
+            )
+            const res = await window.api.attachSubtaskFollowup({
+              eventId: auto.eventId,
+              prompt,
+              expectedTool: triage && triage.tool !== 'event' ? triage.tool : undefined,
+              expectedSessionId: triage?.hasSession ? triage.sessionId : undefined
+            })
+            if (!res.ok) {
+              onToast?.(res.error || t('回复发送失败'), 'error')
+              onRefreshWorkspace?.()
+              return false
+            }
+            if (triage) {
+              await recordReceipt(triage, {
+                optionKey: meta.optionKey,
+                optionLabel: meta.optionLabel,
+                action: 'send_error',
+                dispatchedReply: prompt,
+                resumed: true
+              })
+            }
+            onToast?.(t('已将报错发送给子智能体继续修复'), 'success')
+            onRefreshWorkspace?.()
+            return true
+          }
+          if (eventId && card.canRetry) return onRetryTask(eventId)
+          return false
+        })
+        return
+      }
+      case 'replay_comments': {
+        const ids = auto?.pendingCommentEventIds ?? []
+        if (!ids.length) return
+        void act(t('即将补发评论'), async () => {
+          if (!window.api?.dispatchGithubEventToChat) return false
+          let dispatched = 0
+          const handled = new Set<string>()
+          for (const triggerEventId of ids) {
+            if (handled.has(triggerEventId)) continue
+            const res = await window.api.dispatchGithubEventToChat(triggerEventId)
+            if (!res.ok) {
+              onToast?.(res.error || t('补发评论失败'), 'error')
+              onRefreshWorkspace?.()
+              return false
+            }
+            const batch = res.dispatchedEventIds?.length ? res.dispatchedEventIds : [triggerEventId]
+            for (const id of batch) handled.add(id)
+            dispatched += batch.length
+          }
+          if (triage) {
+            await recordReceipt(triage, {
+              optionKey: meta.optionKey,
+              optionLabel: meta.optionLabel,
+              action: 'replay_comments',
+              resumed: true
+            })
+          }
+          onToast?.(t('已补发 {0} 条新评论继续执行', dispatched), 'success')
+          onRefreshWorkspace?.()
+          return true
+        })
+        return
+      }
+      case 'create_pr': {
+        const targetEventId = auto?.eventId ?? eventId
+        if (!targetEventId) return
+        void act(t('即将创建 PR'), async () => {
+          if (!window.api?.publishSubtaskAction) return false
+          const res = await window.api.publishSubtaskAction({
+            eventId: targetEventId,
+            action: 'create_pr'
+          })
+          if (!res.ok) {
+            onToast?.(res.error || t('创建 PR 失败'), 'error')
+            onRefreshWorkspace?.()
+            return false
+          }
+          if (triage) {
+            await recordReceipt(triage, {
+              optionKey: meta.optionKey,
+              optionLabel: meta.optionLabel,
+              action: 'create_pr',
+              resumed: false
+            })
+          }
+          onToast?.(res.prNumber ? t('已创建 PR：{0}', `#${res.prNumber}`) : t('已创建 PR'), 'success')
+          onRefreshWorkspace?.()
+          return true
+        })
+        return
+      }
+      case 'trigger_start': {
+        const targetEventId = auto?.eventId ?? eventId
+        if (!targetEventId) return
+        void act(t('即将重试'), () => onRetryTask(targetEventId))
+        return
+      }
+      case 'stop_subtask': {
+        const targetEventId = auto?.eventId ?? eventId
+        if (!targetEventId) return
+        void act(t('即将取消任务'), async () => {
+          await onStopTask(targetEventId)
+          return true
+        })
+        return
+      }
+      case 'snooze': {
+        if (!triage) return
+        void act(t('即将延后'), async () => {
+          if (!window.api?.snoozeTriageItem) return false
+          await window.api.snoozeTriageItem({
+            tool: triage.tool,
+            sessionId: triage.sessionId,
+            minutes: 30
+          })
+          onToast?.(t('已延后 {0} 分钟：{1}', 30, triage.taskTitle), 'info')
+          onRefreshWorkspace?.()
+          return true
+        })
+        return
+      }
+      case 'dismiss': {
+        void act(t('即将忽略'), () => dismissCurrent(meta))
+        return
+      }
+    }
+  }
+
   const submitSideChat = async () => {
     const clean = sideInput.trim()
     if (!clean || sideBusy || isReadOnly) return
@@ -368,364 +812,635 @@ function Decision({
         setSideReply(res.content)
         setSideInput('')
       } else {
-        actions.onToast?.(res?.error || t('尚未配置大模型 API Key，无法发起只读侧聊'), 'error')
+        onToast?.(res?.error || t('尚未配置大模型 API Key，无法发起只读侧聊'), 'error')
       }
     } catch (err) {
-      actions.onToast?.(err instanceof Error ? err.message : String(err), 'error')
+      onToast?.(err instanceof Error ? err.message : String(err), 'error')
     } finally {
       setSideBusy(false)
     }
   }
+
+  const showContextStrip = Boolean(
+    auto && (auto.worktreeBranch || auto.prNumber || auto.prCiStatus)
+  )
+
   return (
-    <article className="mobile-decision" data-tone={tone}>
-      <div className="item">
+    <article
+      className="mobile-decision mobile-triage-card"
+      data-tone={tone}
+      data-mobile-triage-card={card.id}
+      style={
+        dragOffsetX !== 0
+          ? { transform: `translateX(${dragOffsetX}px)`, transition: 'none' }
+          : undefined
+      }
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onTouchEnd={onTouchEnd}
+      onTouchCancel={onTouchCancel}
+    >
+      {/* Card Header */}
+      <div className="triage-card-head">
         <button
           type="button"
-          className="row"
-          aria-label={(row || eventId ? t('任务详情') : toggle) + ' · ' + card.title}
-          onClick={row || eventId ? () => actions.onOpenTaskDetail({ row, eventId }) : onToggle}
+          className="triage-card-title-btn"
+          aria-label={t('任务详情') + ' · ' + card.title}
+          onClick={() => {
+            if (row || eventId) actions.onOpenTaskDetail({ row, eventId })
+          }}
         >
-          {title}
-        </button>
-        <button
-          type="button"
-          className="action"
-          aria-expanded={open}
-          aria-label={toggle + ' · ' + card.title}
-          onClick={onToggle}
-        >
-          {toggle}
-          <ChevronDown size={14} />
+          <span className="triage-dot" aria-hidden="true" />
+          <span className="lines">
+            <b>{card.title}</b>
+            <small className="triage-card-meta">
+              <span className="triage-status">{getCardStatusLabel(card)}</span>
+              {scopeMeta && (
+                <>
+                  <span> · </span>
+                  <span>{scopeMeta}</span>
+                </>
+              )}
+            </small>
+          </span>
         </button>
       </div>
-      {open && (
-        <div className="inlinebody" role="group" aria-label={card.title}>
-          <div className="decision-meta">
-            <span className="inline-flex items-center gap-1 tabular-nums" title={rangeEstimate.basis}>
-              <Clock3 size={12} />
-              {rangeEstimate.minMinutes}–{rangeEstimate.maxMinutes}m · {rangeEstimate.basis}
-            </span>
-            {!isReadOnly && (
-              <button
-                type="button"
-                aria-expanded={sideOpen}
-                onClick={() => setSideOpen((prev) => !prev)}
-              >
-                {t('发起侧聊')}
-              </button>
-            )}
-          </div>
-          {text && <DecisionPreview key={text} text={text} />}
-          {card.prBadge && <p className="sub">PR {card.prBadge}</p>}
-          {sideOpen && (
-            <div className="my-2 space-y-2 text-mobile-meta">
-              <div className="font-medium" style={{ color: 'var(--m-primary)' }}>
-                {t('只读侧聊（仅追问上下文，不会自动提交审批）')}
-              </div>
-              {sideReply && (
-                <p
-                  className="whitespace-pre-wrap break-words rounded-lg p-2"
-                  style={{ backgroundColor: 'var(--m-surface)', color: 'var(--m-text-primary)' }}
-                >
-                  {sideReply}
-                </p>
-              )}
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  value={sideInput}
-                  disabled={sideBusy}
-                  onChange={(e) => setSideInput(e.target.value)}
-                  placeholder={t('输入追问内容（只读讨论，不触发审批）')}
-                  className="flex-1 min-w-0 min-h-10 px-2.5 py-1.5 rounded-lg text-sm"
-                  style={{
-                    backgroundColor: 'var(--m-surface)',
-                    border: '1px solid var(--m-border)',
-                    color: 'var(--m-text-primary)'
-                  }}
-                />
-                <button
-                  type="button"
-                  disabled={sideBusy || !sideInput.trim()}
-                  onClick={() => void submitSideChat()}
-                  className="px-3 py-1.5 rounded-lg text-mobile-meta font-medium text-white cursor-pointer disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--m-solid)' }}
-                >
-                  {sideBusy ? t('思考中…') : t('追问')}
-                </button>
-              </div>
-            </div>
-          )}
-          {canWrite && editing && (
-            <textarea
-              ref={editor}
-              rows={2}
-              value={draft?.text ?? ''}
-              disabled={blocked}
-              aria-label={answer ? t('输入快捷回复给智能体...') : t('补充意见')}
-              placeholder={answer ? t('快捷回复…') : t('补充意见')}
-              onChange={(e) => setDraft({ ...draft, text: e.target.value })}
-            />
-          )}
-          <div className="inlineactions">
-            {canWrite && editing ? (
-              <>
-                {chat}
-                <button type="button" disabled={blocked} className="muted" onClick={() => setDraft()}>
-                  {t('取消')}
-                </button>
-                <button
-                  type="button"
-                  disabled={blocked || !draft?.text.trim()}
-                  className="send"
-                  aria-label={answer ? t('发送回复') : t('发送意见')}
-                  onClick={send}
-                >
-                  <Send size={15} />
-                  {answer ? t('发送回复') : t('发送意见')}
-                </button>
-              </>
-            ) : (
-              <>
-                {answer &&
-                  canWrite &&
-                  options.map((option, i) => (
-                    <button
-                      key={option.id ?? i}
-                      type="button"
-                      disabled={blocked}
-                      onClick={() => startEditing({ text: option.reply, option })}
-                    >
-                      {option.label}
-                    </button>
-                  ))}
-                {group === 'error' && !isReadOnly && eventId && card.canRetry && (
-                  <button
-                    type="button"
-                    disabled={blocked}
-                    onClick={() => void act(t('即将重试'), () => onRetryTask(eventId))}
-                  >
-                    <RotateCw size={15} />
-                    {t('重试执行')}
-                  </button>
-                )}
-                {group === 'review' && !isReadOnly && row && (
-                  <button
-                    type="button"
-                    disabled={blocked}
-                    onClick={() => void act(t('即将确认验收'), () => onAcceptTask(row, eventId))}
-                  >
-                    <Check size={16} />
-                    {t('确认验收')}
-                  </button>
-                )}
-                {canWrite && group !== 'error' && (
-                  <button
-                    type="button"
-                    aria-label={answer && !options.length ? t('编辑回复') : undefined}
-                    className={!answer || options.length ? 'muted' : undefined}
-                    disabled={blocked}
-                    onClick={() => startEditing({ text: '' })}
-                  >
-                    {answer ? (options.length ? t('自定义') : t('回复')) : t('补充意见')}
-                  </button>
-                )}
-                {(!answer || !canWrite || !options.length) && chat}
-              </>
-            )}
+
+      {/* Bounce-back Error Alert */}
+      {triage?.lastReplyError && (
+        <div className="triage-alert" role="alert">
+          <AlertCircle size={15} className="shrink-0 mt-0.5" />
+          <div className="min-w-0 break-words">
+            <strong>{t('上次回复发送失败，已自动回弹')}：</strong>
+            <span>{triage.lastReplyError}</span>
           </div>
         </div>
       )}
+
+      {/* Compact Delivery Strip: Branch / PR / CI */}
+      {showContextStrip && auto && (
+        <div className="triage-context-strip">
+          {auto.worktreeBranch && (
+            <span className="triage-branch">
+              <GitBranch size={13} className="shrink-0" />
+              <span className="truncate">{auto.worktreeBranch}</span>
+            </span>
+          )}
+          {auto.prNumber &&
+            (auto.prUrl ? (
+              <a
+                href={auto.prUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="triage-pr"
+              >
+                <GitPullRequest size={13} className="shrink-0" />
+                <span>
+                  #{auto.prNumber} {auto.prState || 'open'}
+                </span>
+                <ExternalLink size={11} className="shrink-0" />
+              </a>
+            ) : (
+              <span className="triage-pr">
+                <GitPullRequest size={13} className="shrink-0" />
+                <span>
+                  #{auto.prNumber} {auto.prState || 'open'}
+                </span>
+              </span>
+            ))}
+          {auto.prCiStatus && (
+            <span
+              className={`triage-ci ${
+                auto.prCiStatus === 'passing'
+                  ? 'is-pass'
+                  : auto.prCiStatus === 'failing'
+                    ? 'is-fail'
+                    : 'is-pending'
+              }`}
+            >
+              CI: {auto.prCiStatus}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Decision Question / Summary + Estimate + Risk */}
+      <div className="triage-question-block">
+        {questionText && (
+          <div className="triage-question-row">
+            {group === 'review' && !(auto && auto.pendingCommentCount > 0) ? (
+              <CheckCircle2 size={15} className="shrink-0 mt-[3px] text-[var(--teal)]" />
+            ) : (
+              <HelpCircle size={15} className="shrink-0 mt-[3px] text-[var(--brand)]" />
+            )}
+            <div className="min-w-0 flex-1">
+              <DecisionPreview key={questionText} text={questionText} />
+            </div>
+          </div>
+        )}
+
+        <div className="triage-submeta">
+          <span className="inline-flex items-center gap-1 tabular-nums" title={rangeEstimate.basis}>
+            <Clock3 size={12} />
+            {rangeEstimate.minMinutes}–{rangeEstimate.maxMinutes}m · {rangeEstimate.basis}
+          </span>
+          {riskMeta && (
+            <span className="triage-risk" data-tone={riskMeta.tone}>
+              <ShieldAlert size={12} className="shrink-0" />
+              <span>{riskMeta.label()}</span>
+            </span>
+          )}
+        </div>
+
+        {isSessionItem && triage?.analyzing && !triage.analysis && (
+          <div className="triage-analyzing" role="status">
+            <Loader2 size={13} className="animate-spin shrink-0" />
+            <span>{t('主 Agent 正在分析卡点并生成 A/B/C 选项…')}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Error Detail Pre Block */}
+      {group === 'error' && auto?.lastError && (
+        <div className="triage-error-box">
+          <AlertTriangle size={14} className="shrink-0 mt-0.5" />
+          <pre>{auto.lastError}</pre>
+        </div>
+      )}
+
+      {/* A / B / C Decision Option Radio Group + Inline Custom Input */}
+      {!isReadOnly && (options.length > 0 || canCustomReply) && (
+        <div className="triage-options" role="radiogroup" aria-label={t('决策选项')}>
+          {options.map((opt) => {
+            const selected = !isCustomSelected && chosenOption?.key === opt.key
+            return (
+              <button
+                key={opt.key}
+                type="button"
+                role="radio"
+                aria-checked={selected}
+                data-triage-option={opt.key}
+                disabled={blocked}
+                onClick={() => onSelectKey(opt.key)}
+                className={`triage-option ${selected ? 'is-selected' : ''}`}
+              >
+                <span className={`triage-opt-key ${selected ? 'is-selected' : ''}`}>{opt.key}</span>
+                <span className="triage-opt-body">
+                  <span className="triage-opt-title">
+                    <span>{opt.label}</span>
+                    {opt.recommended && <span className="triage-rec">{t('推荐')}</span>}
+                  </span>
+                  {opt.description && <span className="triage-opt-desc">{opt.description}</span>}
+                </span>
+              </button>
+            )
+          })}
+
+          {canCustomReply && (
+            <div
+              className={`triage-custom-row ${isCustomSelected ? 'is-selected' : ''}`}
+              onClick={() => {
+                onSelectKey('CUSTOM')
+                customInputRef.current?.focus()
+              }}
+            >
+              <span className={`triage-opt-key ${isCustomSelected ? 'is-selected' : ''}`}>
+                <Pencil size={12} />
+              </span>
+              <textarea
+                ref={customInputRef}
+                rows={1}
+                data-triage-custom-input=""
+                value={customText}
+                disabled={blocked}
+                aria-label={t('输入快捷回复给智能体...')}
+                placeholder={t('其他方案：输入指令带回 {0} 执行…', toolShort)}
+                onFocus={() => onSelectKey('CUSTOM')}
+                onChange={(e) => {
+                  onSelectKey('CUSTOM')
+                  onCustomTextChange(e.target.value)
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Inline Read-Only Side Chat */}
+      {!isReadOnly && sideOpen && (
+        <div className="triage-sidechat">
+          <div className="triage-sidechat-head">{t('只读侧聊（仅追问上下文，不会自动提交审批）')}</div>
+          {sideReply && <p className="triage-sidechat-reply">{sideReply}</p>}
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={sideInput}
+              disabled={sideBusy}
+              onChange={(e) => setSideInput(e.target.value)}
+              placeholder={t('输入追问内容（只读讨论，不触发审批）')}
+              className="flex-1 min-w-0 min-h-10 px-2.5 py-1.5 rounded-lg text-sm"
+              style={{
+                backgroundColor: 'var(--m-surface)',
+                border: '1px solid var(--m-border)',
+                color: 'var(--m-text-primary)'
+              }}
+            />
+            <button
+              type="button"
+              disabled={sideBusy || !sideInput.trim()}
+              onClick={() => void submitSideChat()}
+              className="px-3 py-1.5 rounded-lg text-mobile-meta font-medium text-white cursor-pointer disabled:opacity-50"
+              style={{ backgroundColor: 'var(--m-solid)' }}
+            >
+              {sideBusy ? t('思考中…') : t('追问')}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Card Footer */}
+      <div className="triage-footer">
+        <div className="triage-footer-left">
+          {!isReadOnly && triage && (
+            <button
+              type="button"
+              disabled={blocked}
+              className="triage-sec-btn"
+              onClick={() => void act(t('即将忽略'), () => dismissCurrent())}
+            >
+              {t('忽略')}
+            </button>
+          )}
+          {!isReadOnly && (
+            <button
+              type="button"
+              aria-expanded={sideOpen}
+              className="triage-sec-btn is-brand"
+              onClick={() => setSideOpen((prev) => !prev)}
+            >
+              {t('侧聊')}
+            </button>
+          )}
+          {session && (
+            <button
+              type="button"
+              aria-label={t('查看会话') + ' · ' + card.title}
+              className="triage-sec-btn"
+              onClick={() => onOpenSession(session.rowId)}
+            >
+              <MessageSquare size={15} />
+              {t('会话')}
+            </button>
+          )}
+        </div>
+
+        {!isReadOnly && (options.length > 0 || canCustomReply) && (
+          <button
+            type="button"
+            disabled={!canSubmit}
+            data-mobile-triage-submit=""
+            onClick={handleSubmitSelection}
+            className={`triage-submit ${primaryCta.tone === 'green' ? 'is-accept' : 'is-primary'}`}
+          >
+            {primaryCta.tone === 'green' ? <Check size={15} /> : <CornerDownLeft size={15} />}
+            <span>{primaryCta.label}</span>
+          </button>
+        )}
+      </div>
     </article>
   )
 }
 
-function BriefingNotice({
+function HomeStatusStrip({
   hostId,
   briefing,
-  onOpen
+  onOpenDashboard,
+  quotaSnapshot,
+  quotaBusy,
+  nowMs,
+  onRefreshQuota
 }: {
   hostId?: string
-  briefing: DeterministicBriefing
-  onOpen: () => void
+  briefing?: DeterministicBriefing | null
+  onOpenDashboard?: (section: MobileDashboardSection) => void
+  quotaSnapshot?: QuotaSnapshot | null
+  quotaBusy?: boolean
+  nowMs: number
+  onRefreshQuota?: () => void
 }) {
   // A refresh or switching the report period must not bring back today's notice.
   const storageKey = hostId && `calcode:mobile:briefing:dismissed:${hostId}`
   const [dismissed, setDismissed] = useState(() => {
     try {
-      return !!storageKey && localStorage.getItem(storageKey) === briefing.dayBucket
+      return !!storageKey && !!briefing && localStorage.getItem(storageKey) === briefing.dayBucket
     } catch {
       return false
     }
   })
-  if (dismissed) return null
+
+  const showBriefing = Boolean(briefing && onOpenDashboard && !dismissed)
+  const showQuota = Boolean(quotaSnapshot && onRefreshQuota)
+  const showDashboardFallback = Boolean(onOpenDashboard && !showBriefing)
+
+  if (!showQuota && !showBriefing && !showDashboardFallback) return null
+
   const dismiss = () => {
     setDismissed(true)
     try {
-      if (storageKey) localStorage.setItem(storageKey, briefing.dayBucket)
+      if (storageKey && briefing) localStorage.setItem(storageKey, briefing.dayBucket)
     } catch {
       // Still allow dismissal in WebViews with storage disabled.
     }
   }
 
   return (
-    <aside className="sectionwrap briefing-notice" data-mobile-briefing-notice="">
-      <button type="button" className="briefing-link" data-mobile-open-briefing="" onClick={onOpen}>
-        {briefing.kind === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}
-        <span>{t('查看')}</span>
-        <ChevronRight size={14} />
-      </button>
-      <button
-        type="button"
-        className="briefing-dismiss"
-        data-mobile-briefing-dismiss=""
-        aria-label={t('关闭今日简报提醒')}
-        onClick={dismiss}
-      >
-        <X size={16} />
-      </button>
-    </aside>
+    <div className="sectionwrap home-status-strip">
+      {showQuota && quotaSnapshot && onRefreshQuota && (
+        <MobileQuotaButton
+          location="home"
+          snapshot={quotaSnapshot}
+          nowMs={nowMs}
+          busy={Boolean(quotaBusy)}
+          onRefresh={onRefreshQuota}
+        />
+      )}
+
+      {showBriefing && briefing && onOpenDashboard ? (
+        <aside className="briefing-inline" data-mobile-briefing-notice="">
+          <button
+            type="button"
+            className="briefing-link"
+            data-mobile-open-briefing=""
+            onClick={() => onOpenDashboard('briefing')}
+          >
+            <span>{briefing.kind === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}</span>
+            <ChevronRight size={14} />
+          </button>
+          <button
+            type="button"
+            className="briefing-dismiss"
+            data-mobile-briefing-dismiss=""
+            aria-label={t('关闭今日简报提醒')}
+            onClick={dismiss}
+          >
+            <X size={14} />
+          </button>
+        </aside>
+      ) : (
+        showDashboardFallback &&
+        onOpenDashboard && (
+          <button
+            type="button"
+            className="more"
+            data-mobile-open-dashboard=""
+            onClick={() => onOpenDashboard('overview')}
+          >
+            {t('效能看板')}
+            <ChevronRight size={14} />
+          </button>
+        )
+      )}
+    </div>
   )
 }
 
 export function MobileHomeView(props: MobileHomeViewProps) {
   const { cards, counts, attentionCount } = props.overview
-  const [drafts, setDrafts] = useState<Record<string, Draft | undefined>>({})
-  // Undefined selects the first result after async load. Null means the user closed it.
-  const [openId, setOpenId] = useState<string | null>()
-  const [filter, setFilter] = useState<Group | null>(null)
-  const [expanded, setExpanded] = useState(false)
-  const labels = { questioning: t('待回复'), error: t('待修复'), review: t('待验收') }
-  const selected = filter && counts[filter] ? filter : null
-  const queue = cards.filter(
-    (card): card is HomeActionCard & { bucket: Group } =>
-      card.bucket !== 'running' && (!selected || card.bucket === selected)
-  )
-  // Include one from each queue before filling the remaining slots in triage order.
-  const first = new Set(groups.map((group) => queue.find((card) => card.bucket === group)).filter(Boolean))
-  const ordered = selected
-    ? queue
-    : [...queue.filter((card) => first.has(card)), ...queue.filter((card) => !first.has(card))]
-  const limit = 4
-  const current = openId === undefined ? ordered[0]?.id : openId
-  const [choosing, setChoosing] = useState(false)
-  if (props.isLoading && !cards.length && !props.rows?.length && !props.events?.length) {
+  const [filter, setFilter] = useState<FilterMode>('all')
+  const [activeId, setActiveId] = useState<string | null>(null)
+  const [selectedOptionByCard, setSelectedOptionByCard] = useState<Record<string, string>>({})
+  const [customTextByCard, setCustomTextByCard] = useState<Record<string, string>>({})
+  const [dragOffsetX, setDragOffsetX] = useState(0)
+  const touchStartRef = useRef<{ x: number; y: number; ignored: boolean } | null>(null)
+
+  const blockerCount = counts.questioning + counts.error
+  const effectiveFilter: FilterMode =
+    filter === 'blocker' && !blockerCount
+      ? 'all'
+      : filter === 'review' && !counts.review
+        ? 'all'
+        : filter
+
+  const ordered = useMemo(() => {
+    const queue = cards.filter(
+      (card): card is DecisionCard =>
+        card.bucket !== 'running' &&
+        (effectiveFilter === 'all' ||
+          (effectiveFilter === 'blocker' ? card.bucket !== 'review' : card.bucket === 'review'))
+    )
+    return queue
+  }, [cards, effectiveFilter])
+
+  const activeIndex = useMemo(() => {
+    if (ordered.length === 0) return -1
+    if (activeId) {
+      const idx = ordered.findIndex((card) => card.id === activeId)
+      if (idx >= 0) return idx
+    }
+    return 0
+  }, [ordered, activeId])
+
+  const activeCard = activeIndex >= 0 ? ordered[activeIndex] : null
+
+  const stepSelection = (delta: -1 | 1) => {
+    if (ordered.length <= 1) return
+    const nextIdx = (activeIndex + delta + ordered.length) % ordered.length
+    setActiveId(ordered[nextIdx].id)
+  }
+
+  const handleTouchStart = (e: TouchEvent<HTMLElement>) => {
+    if (ordered.length <= 1) return
+    const target = e.target as HTMLElement | null
+    const ignored = Boolean(target?.closest('input, textarea, select, pre'))
+    const touch = e.touches[0]
+    if (!touch) return
+    touchStartRef.current = { x: touch.clientX, y: touch.clientY, ignored }
+  }
+
+  const handleTouchMove = (e: TouchEvent<HTMLElement>) => {
+    const start = touchStartRef.current
+    if (!start || start.ignored) return
+    const touch = e.touches[0]
+    if (!touch) return
+    const dx = touch.clientX - start.x
+    const dy = touch.clientY - start.y
+    if (Math.abs(dy) > 18 && Math.abs(dy) > Math.abs(dx)) {
+      start.ignored = true
+      setDragOffsetX(0)
+      return
+    }
+    if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      setDragOffsetX(Math.max(-56, Math.min(56, dx * 0.45)))
+    }
+  }
+
+  const handleTouchEnd = (e: TouchEvent<HTMLElement>) => {
+    const start = touchStartRef.current
+    touchStartRef.current = null
+    setDragOffsetX(0)
+    if (!start || start.ignored || ordered.length <= 1) return
+    const touch = e.changedTouches[0]
+    if (!touch) return
+    const dx = touch.clientX - start.x
+    const dy = touch.clientY - start.y
+    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+      stepSelection(dx < 0 ? 1 : -1)
+    }
+  }
+
+  const handleTouchCancel = () => {
+    touchStartRef.current = null
+    setDragOffsetX(0)
+  }
+
+  if (props.isLoading && !cards.length && !props.rows?.length) {
     return (
-      <div aria-busy="true">
+      <div className="mw mobile-home flex-1 min-h-0 overflow-hidden" role="status" aria-busy="true">
         {props.toolbar}
         <div className="p-3 space-y-3 animate-pulse">
           <div className="bg-[var(--m-soft)] rounded-[18px] h-28" />
           <div className="mobile-panel h-32" />
           <div className="mobile-panel h-60" />
+          <p className="flex items-center justify-center gap-1.5 pt-1 text-xs text-[var(--sub)]">
+            <Loader2 size={14} className="animate-spin" />
+            <span>{t('加载中…')}</span>
+          </p>
         </div>
       </div>
     )
   }
+
   return (
-    <div className="mw mobile-home flex-1 min-h-0 mobile-scroll-y">
+    <div className="mw mobile-home flex-1 min-h-0 mobile-scroll-y pb-5">
       {props.toolbar}
       <MobileToday {...props}>
-        <div className="sectionwrap home-tools">
-          {props.quotaSnapshot && props.onRefreshQuota && (
-            <MobileQuotaButton
-              location="home"
-              snapshot={props.quotaSnapshot}
-              nowMs={props.nowMs}
-              busy={Boolean(props.quotaBusy)}
-              onRefresh={props.onRefreshQuota}
-            />
-          )}
-          {props.onOpenDashboard && (
-            <button
-              type="button"
-              className="more"
-              data-mobile-open-dashboard=""
-              onClick={() => props.onOpenDashboard?.('overview')}
-            >
-              {t('效能看板')}
-              <ChevronRight size={14} />
-            </button>
-          )}
-        </div>
-        {props.briefing && props.onOpenDashboard && (
-          <BriefingNotice
-            key={`${props.hostId}:${props.briefing.dayBucket}`}
-            hostId={props.hostId}
-            briefing={props.briefing}
-            onOpen={() => props.onOpenDashboard?.('briefing')}
-          />
-        )}
-        <section className="sectionwrap">
-          <div className="heading">
-            <h2>
-              {t('需要我处理')}
-              {ordered.length > limit ? (
+        <HomeStatusStrip
+          key={`${props.hostId}:${props.briefing?.dayBucket ?? 'none'}`}
+          hostId={props.hostId}
+          briefing={props.briefing}
+          onOpenDashboard={props.onOpenDashboard}
+          quotaSnapshot={props.quotaSnapshot}
+          quotaBusy={props.quotaBusy}
+          nowMs={props.nowMs}
+          onRefreshQuota={props.onRefreshQuota}
+        />
+
+        <section className="sectionwrap mobile-triage-section">
+          <div className="triage-head">
+            <div className="triage-head-left">
+              <h2>{t('待决策')}</h2>
+              <span className="triage-counter" data-mobile-triage-count="">
+                {activeCard ? `${activeIndex + 1}/${ordered.length}` : '0'}
+              </span>
+            </div>
+            {ordered.length > 1 && (
+              <div className="triage-stepper">
                 <button
                   type="button"
-                  className="queue-count"
-                  aria-label={expanded ? t('收起') : t('查看全部 {0} 条', ordered.length)}
-                  aria-expanded={expanded}
-                  onClick={() => setExpanded(!expanded)}
+                  className="triage-step"
+                  data-mobile-triage-prev=""
+                  aria-label={t('上一项')}
+                  onClick={() => stepSelection(-1)}
                 >
-                  <small>{queue.length}</small>
-                  <ChevronDown size={14} />
+                  <ChevronLeft size={16} />
                 </button>
-              ) : (
-                <small>{queue.length}</small>
-              )}
-            </h2>
-            <button type="button" className="more" onClick={() => setChoosing(true)}>
-              {selected ? labels[selected] : t('全部类型')}
-              <ChevronDown size={15} />
-            </button>
+                <button
+                  type="button"
+                  className="triage-step"
+                  data-mobile-triage-next=""
+                  aria-label={t('下一项')}
+                  onClick={() => stepSelection(1)}
+                >
+                  <ChevronRight size={16} />
+                </button>
+              </div>
+            )}
           </div>
-          <MobileBottomSheet isOpen={choosing} title={t('需要我处理')} onClose={() => setChoosing(false)}>
-            {([null, ...groups] as const).map((group) => (
-              <button
-                key={group ?? 'all'}
-                className="pick"
-                aria-pressed={group === selected}
-                disabled={group !== null && !counts[group]}
-                onClick={() => {
-                  setFilter(group)
-                  setOpenId(undefined)
-                  setExpanded(false)
-                  setChoosing(false)
-                }}
-              >
-                {group ? labels[group] : t('全部类型')}
-                <small>{group ? counts[group] : attentionCount}</small>
-              </button>
-            ))}
-          </MobileBottomSheet>
-          <div className="decision-list">
-            {(expanded ? ordered : ordered.slice(0, limit)).map((card) => (
-              <Decision
-                key={card.id}
-                card={card}
-                open={current === card.id}
-                onToggle={() =>
-                  setOpenId((prev) => {
-                    const active = prev === undefined ? ordered[0]?.id : prev
-                    return active === card.id ? null : card.id
-                  })
-                }
-                onFinish={() => setOpenId((prev) => (prev === undefined || prev === card.id ? null : prev))}
-                label={labels[card.bucket]}
+
+          {attentionCount > 0 && (
+            <div className="triage-pills" role="tablist" aria-label={t('待决策')}>
+              {(
+                [
+                  ['all', `${t('全部')} ${attentionCount}`, attentionCount],
+                  ['blocker', `${t('阻塞')} ${blockerCount}`, blockerCount],
+                  ['review', `${t('待验收')} ${counts.review}`, counts.review]
+                ] as const
+              ).map(([id, label, count]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={effectiveFilter === id}
+                  data-mobile-triage-filter={id}
+                  disabled={id !== 'all' && count === 0}
+                  onClick={() => {
+                    setFilter(id)
+                    setActiveId(null)
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {activeCard ? (
+            <>
+              <FocusedTriageCard
+                card={activeCard}
                 actions={props}
-                draft={drafts[card.id]}
-                setDraft={(text) => setDrafts((prev) => ({ ...prev, [card.id]: text }))}
+                selectedKey={selectedOptionByCard[activeCard.id] ?? ''}
+                onSelectKey={(key) =>
+                  setSelectedOptionByCard((prev) => ({ ...prev, [activeCard.id]: key }))
+                }
+                customText={customTextByCard[activeCard.id] ?? ''}
+                onCustomTextChange={(text) =>
+                  setCustomTextByCard((prev) => ({ ...prev, [activeCard.id]: text }))
+                }
+                onClearCardState={() => {
+                  setSelectedOptionByCard((prev) => {
+                    const next = { ...prev }
+                    delete next[activeCard.id]
+                    return next
+                  })
+                  setCustomTextByCard((prev) => {
+                    const next = { ...prev }
+                    delete next[activeCard.id]
+                    return next
+                  })
+                }}
+                dragOffsetX={dragOffsetX}
+                onTouchStart={handleTouchStart}
+                onTouchMove={handleTouchMove}
+                onTouchEnd={handleTouchEnd}
+                onTouchCancel={handleTouchCancel}
               />
-            ))}
-          </div>
-          {!attentionCount && <p className="empty">{t('当前没有待处理的阻塞任务')}</p>}
-          {expanded && ordered.length > limit && (
-            <button type="button" className="link w-full" onClick={() => setExpanded(false)}>
-              {t('收起')}
-            </button>
+
+              {ordered.length > 1 && (
+                <div className="triage-pager-hint">
+                  <div className="triage-dots" aria-hidden="true">
+                    {ordered.slice(0, 7).map((item, idx) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        tabIndex={-1}
+                        className={idx === activeIndex ? 'is-active' : ''}
+                        onClick={() => setActiveId(item.id)}
+                      />
+                    ))}
+                    {ordered.length > 7 && <span className="triage-dots-more">+{ordered.length - 7}</span>}
+                  </div>
+                  <span className="triage-swipe-label">{t('左右滑动切换')}</span>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="mobile-triage-empty">
+              <CheckCircle2 size={22} className="text-[var(--teal)]" />
+              <p>{t('当前没有待处理的阻塞任务')}</p>
+            </div>
           )}
         </section>
-        <div className="divider" />
       </MobileToday>
     </div>
   )

@@ -28,6 +28,8 @@ export interface LlmModelPickerPopoverProps {
   agentOptions?: AgentLaunchOption[]
   selectedProviderId: string
   selectedModel: string
+  loading?: boolean
+  hideAddProvider?: boolean
   onSelect: (providerId: string, model: string) => void
   onAddProvider: () => void
 }
@@ -148,6 +150,8 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
   agentOptions = [],
   selectedProviderId,
   selectedModel,
+  loading = false,
+  hideAddProvider = false,
   onSelect,
   onAddProvider
 }: LlmModelPickerPopoverProps) {
@@ -491,6 +495,13 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
   }
 
   if (configuredProviders.length === 0 && detectedAgents.length === 0) {
+    if (loading) {
+      return (
+        <span className="h-7 px-2.5 rounded-lg text-[11.5px] font-medium inline-flex items-center bg-[#F2F4F7] text-[#646A73] min-w-0">
+          <span className="truncate">{t('加载中…')}</span>
+        </span>
+      )
+    }
     return (
       <button
         type="button"
@@ -579,17 +590,19 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
               placeholder={t('搜索模型或本地智能体')}
               className="flex-1 min-w-0 bg-transparent text-[12px] text-[#1F2329] placeholder:text-[#8F959E] outline-none"
             />
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false)
-                onAddProvider()
-              }}
-              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[#4E5969] hover:text-[#245BDB] hover:bg-[#EBF2FF] transition-colors cursor-pointer"
-            >
-              <Plus className="w-3 h-3" />
-              <span>{t('添加新提供商')}</span>
-            </button>
+            {!hideAddProvider && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  onAddProvider()
+                }}
+                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-[#4E5969] hover:text-[#245BDB] hover:bg-[#EBF2FF] transition-colors cursor-pointer"
+              >
+                <Plus className="w-3 h-3" />
+                <span>{t('添加新提供商')}</span>
+              </button>
+            )}
           </div>
 
           {hasMissingKeyProviders && (
@@ -786,11 +799,13 @@ export const LlmModelPickerPopover = memo(function LlmModelPickerPopover({
           </div>
 
           {/* Bottom Shortcut Hint Bar (OpenChamber style) */}
-          <div className="h-[30px] px-3 border-t border-[#EBEDF0] bg-[#FAFBFD] flex items-center gap-4 text-[10.5px] text-[#8F959E] select-none shrink-0">
-            <span>{t('↑↓ 导航')}</span>
-            <span>{t('Enter 选择')}</span>
-            <span>{t('Esc 关闭')}</span>
-          </div>
+          {!hideAddProvider && (
+            <div className="h-[30px] px-3 border-t border-[#EBEDF0] bg-[#FAFBFD] flex items-center gap-4 text-[10.5px] text-[#8F959E] select-none shrink-0">
+              <span>{t('↑↓ 导航')}</span>
+              <span>{t('Enter 选择')}</span>
+              <span>{t('Esc 关闭')}</span>
+            </div>
+          )}
           </div>,
           document.body
         )}

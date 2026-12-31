@@ -1,6 +1,5 @@
 import { type ReactNode, useState } from 'react'
 import {
-  BarChart3,
   CheckCircle2,
   Edit3,
   Globe,
@@ -26,11 +25,11 @@ import {
   t,
   type LanguagePreference
 } from '../../../../shared/i18n'
-import type { QuotaSnapshot } from '../../../../shared/types'
 import type { RemoteTestConnectionResult } from '../../../../shared/types/remote'
 import {
   applyThemeMode,
   getSavedThemeMode,
+  isNativeSecureStorageEncrypted,
   probeRemoteHost,
   type MobileThemeMode,
   type RemoteClientController,
@@ -38,17 +37,11 @@ import {
 } from '../../platform/remote-client'
 import { useRemoteWorkers } from '../../hooks/useRemoteWorkers'
 import { MobileBottomSheet } from './MobileBottomSheet'
-import { MobileQuotaButton } from './MobileQuotaSection'
 
 export interface MobileProfileViewProps {
   toolbar?: ReactNode
   controller: RemoteClientController
   snapshot: RemoteClientSnapshot
-  quotaSnapshot?: QuotaSnapshot | null
-  quotaBusy?: boolean
-  nowMs?: number
-  onRefreshQuota?: () => void
-  onOpenDashboard?: () => void
   onOpenPairFlow: (prefill?: { url?: string; label?: string }) => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
 }
@@ -57,11 +50,6 @@ export function MobileProfileView({
   toolbar,
   controller,
   snapshot,
-  quotaSnapshot,
-  quotaBusy,
-  nowMs,
-  onRefreshQuota,
-  onOpenDashboard,
   onOpenPairFlow,
   onToast
 }: MobileProfileViewProps) {
@@ -80,6 +68,7 @@ export function MobileProfileView({
   })
 
   const [panel, setPanel] = useState<'devices' | 'security' | 'about' | 'language' | null>(null)
+  const nativeStorageEncrypted = isNativeSecureStorageEncrypted()
   const activeHost = snapshot.activeHost
   const status =
     snapshot.status === 'connected'
@@ -271,36 +260,6 @@ export function MobileProfileView({
           </div>
         )}
       </section>
-      {(onOpenDashboard || (quotaSnapshot && onRefreshQuota)) && (
-        <>
-          <div className="divider" />
-          <section className="sectionwrap prefs">
-            {onOpenDashboard && (
-              <button
-                type="button"
-                className="pref"
-                data-tone="brand"
-                data-mobile-profile-dashboard=""
-                onClick={onOpenDashboard}
-              >
-                <BarChart3 size={18} />
-                {t('效能看板')}
-                <span>{t('交付、流效率、Token 与花费')}</span>
-                <ChevronRight size={15} />
-              </button>
-            )}
-            {quotaSnapshot && onRefreshQuota && (
-              <MobileQuotaButton
-                location="profile"
-                snapshot={quotaSnapshot}
-                nowMs={nowMs ?? Date.now()}
-                busy={Boolean(quotaBusy)}
-                onRefresh={onRefreshQuota}
-              />
-            )}
-          </section>
-        </>
-      )}
       <div className="divider" />
       <section className="sectionwrap">
         <div className="heading">
@@ -448,6 +407,16 @@ export function MobileProfileView({
             <p className="break-all">{activeHost.baseUrl}</p>
             {snapshot.isInsecureHttp && (
               <p className="text-[var(--m-warn)]">{t('未启用 HTTPS，仅限可信私有网络')}</p>
+            )}
+            {nativeStorageEncrypted === false && (
+              <p className="text-[var(--m-warn)]">
+                {t('当前设备密钥库不可用，凭证已降级为应用私有存储')}
+              </p>
+            )}
+            {nativeStorageEncrypted === true && (
+              <p className="text-[var(--m-text-secondary)]">
+                {t('设备凭证已通过 Android Keystore 加密存储')}
+              </p>
             )}
             <button
               className="pick"
