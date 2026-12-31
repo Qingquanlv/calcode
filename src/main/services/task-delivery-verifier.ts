@@ -40,9 +40,18 @@ export interface TaskDeliveryVerifierDeps {
   workTaskService: WorkTaskService
   outboxService?: AutomationOutboxService
   inspectRemotePr?: typeof inspectRemotePrByBranch
-  resolveRemoteSource?: typeof resolveProjectRemoteSource
-  getWorktreeSummary?: (worktreePath: string, baseBranch?: string | null) => Promise<WorktreeSummary>
-  commitAndPush?: typeof commitAndPushWorktree
+  resolveRemoteSource?: (dirPath: string, workerId?: string | null) => Promise<ProjectRemoteInfo | null>
+  getWorktreeSummary?: (
+    worktreePath: string,
+    baseBranch?: string | null,
+    workerId?: string | null
+  ) => Promise<WorktreeSummary>
+  commitAndPush?: (input: {
+    worktreePath: string
+    branchName?: string | null
+    message: string
+    workerId?: string | null
+  }) => Promise<{ ok: boolean; committed: boolean; pushed: boolean; branch: string | null; error?: string }>
   createPr?: typeof createRemotePr
   ghExecFn?: GhExecFn
   glabExecFn?: GhExecFn
@@ -170,8 +179,10 @@ export class TaskDeliveryVerifier {
     }
     const workDir = automation.worktreePath || automation.projectPath || ''
     if (!workDir) return null
+    const project = automation.projectId ? this.deps.cache.getProjectById(automation.projectId) : null
+    const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
     const resolveRemote = this.deps.resolveRemoteSource ?? resolveProjectRemoteSource
-    const parsed: ProjectRemoteInfo | null = await resolveRemote(workDir)
+    const parsed: ProjectRemoteInfo | null = await resolveRemote(workDir, effectiveWorkerId)
     if (!parsed) return null
     return {
       provider: parsed.provider,
@@ -214,8 +225,14 @@ export class TaskDeliveryVerifier {
           ? t('智能体超过 10 分钟无输出已超时中断')
           : t('智能体已达 45 分钟最大执行时长上限并中断')
       if (automation.worktreePath) {
+        const project = automation.projectId ? this.deps.cache.getProjectById(automation.projectId) : null
+        const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
         const inspectWt = this.deps.getWorktreeSummary ?? getWorktreeSummary
-        const wt = await inspectWt(automation.worktreePath, automation.baseBranch ?? binding?.defaultBranch)
+        const wt = await inspectWt(
+          automation.worktreePath,
+          automation.baseBranch ?? binding?.defaultBranch,
+          effectiveWorkerId
+        )
         if (wt.exists && wt.aheadCount > 0) {
           return t('{0}；当前 Worktree 已有 {1} 个本地提交，可在交付栏一键推送并创建 PR', baseMsg, wt.aheadCount)
         }
@@ -331,12 +348,17 @@ export class TaskDeliveryVerifier {
 
     if (!outcome) return automation
 
-    // Inspect local Worktree facts before running Hook 3 / Hook 4
+    // Inspect local or remote Worktree facts before running Hook 3 / Hook 4
     const project = automation.projectId ? cache.getProjectById(automation.projectId) : null
+    const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
     const workDir = automation.worktreePath || project?.rootPath || automation.projectPath || ''
     if (workDir) {
       const inspectWt = this.deps.getWorktreeSummary ?? getWorktreeSummary
-      const wt = await inspectWt(workDir, automation.baseBranch ?? binding?.defaultBranch).catch(() => null)
+      const wt = await inspectWt(
+        workDir,
+        automation.baseBranch ?? binding?.defaultBranch,
+        effectiveWorkerId
+      ).catch(() => null)
       // A completed probe belongs to the run that started it. Never publish or
       // approve an earlier result over a failure, cancellation, or a newer run.
       if (this.stopped || cache.isClosed) return null
@@ -482,12 +504,13 @@ export class TaskDeliveryVerifier {
     const automation = this.deps.cache.getCalendarAutomation(eventId)
     if (!automation) return null
     const project = automation.projectId ? this.deps.cache.getProjectById(automation.projectId) : null
+    const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
     const binding = findSubtaskBinding(this.deps.cache, automation)
     const workDir = automation.worktreePath || project?.rootPath || automation.projectPath || ''
     const inspectWt = this.deps.getWorktreeSummary ?? getWorktreeSummary
-    const worktree = workDir ? await inspectWt(workDir, automation.baseBranch) : null
+    const worktree = workDir ? await inspectWt(workDir, automation.baseBranch, effectiveWorkerId) : null
     const resolveRemote = this.deps.resolveRemoteSource ?? resolveProjectRemoteSource
-    const remoteSource = !binding && workDir ? await resolveRemote(workDir) : null
+    const remoteSource = !binding && workDir ? await resolveRemote(workDir, effectiveWorkerId) : null
     const pr = await this.readRemotePr(automation, binding)
     const isRunning = await this.deps.workTaskService.isSubtaskRunning(automation)
 
@@ -539,6 +562,7 @@ export class TaskDeliveryVerifier {
       return { ok: false, error: t('未找到对应的任务记录') }
     }
     const project = automation.projectId ? cache.getProjectById(automation.projectId) : null
+    const effectiveWorkerId = automation.workerId ?? project?.workerId ?? null
     const workDir = automation.worktreePath || project?.rootPath || automation.projectPath || ''
     const binding = findSubtaskBinding(cache, automation)
 
@@ -561,7 +585,8 @@ export class TaskDeliveryVerifier {
       const res = await pushFn({
         worktreePath: automation.worktreePath,
         branchName: automation.worktreeBranch,
-        message: msg
+        message: msg,
+        workerId: effectiveWorkerId
       })
       return { ok: res.ok, branch: res.branch, committed: res.committed, pushed: res.pushed, error: res.error }
     }
@@ -578,7 +603,11 @@ export class TaskDeliveryVerifier {
         return { ok: false, error: t('未识别到 GitHub/GitLab 远端仓库，无法创建 PR/MR') }
       }
       const inspectWt = this.deps.getWorktreeSummary ?? getWorktreeSummary
-      const wt = await inspectWt(automation.worktreePath, automation.baseBranch ?? remoteTarget.defaultBranch)
+      const wt = await inspectWt(
+        automation.worktreePath,
+        automation.baseBranch ?? remoteTarget.defaultBranch,
+        effectiveWorkerId
+      )
       const branchName = automation.worktreeBranch || wt.branch
       if (!branchName) {
         return { ok: false, error: t('无法确定当前 Git 分支') }
@@ -589,7 +618,8 @@ export class TaskDeliveryVerifier {
         const pushRes = await pushFn({
           worktreePath: automation.worktreePath,
           branchName,
-          message: input.commitMessage?.trim() || `${ev?.title || automation.tagName || branchName}`
+          message: input.commitMessage?.trim() || `${ev?.title || automation.tagName || branchName}`,
+          workerId: effectiveWorkerId
         })
         if (!pushRes.ok) {
           return { ok: false, error: pushRes.error }

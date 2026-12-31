@@ -45,6 +45,7 @@ export interface SaveProjectWorkflowInput {
   projectId: string
   name?: string
   rootPath?: string
+  workerId?: string | null
   preRunPrompt?: string | null
   executionSkill?: string | null
   deliveryMode?: ProjectDeliveryMode
@@ -53,19 +54,23 @@ export interface SaveProjectWorkflowInput {
 export interface CreateProjectInput {
   name?: string
   rootPath: string
+  workerId?: string | null
 }
 
 export interface ProjectRecord {
   id: string
   name: string
   rootPath: string
+  /** Optional remote SSH worker ID (`null`/undefined means local Primary Host). */
+  workerId?: string | null
+  workerName?: string | null
   isGitRepo?: boolean
   remoteSource?: ProjectRemoteInfo | null
-  /** Manual-task pre-run prompt override for this local project. */
+  /** Manual-task pre-run prompt override for this project. */
   preRunPrompt?: string | null
   /** Optional default canonical execution skill ID (e.g. 'superpowers:brainstorming', 'tdd'). */
   executionSkill?: string | null
-  /** Manual-task post-run action for this local project. */
+  /** Manual-task post-run action for this project. */
   deliveryMode?: ProjectDeliveryMode
   createdAt: number
   updatedAt: number
@@ -236,6 +241,9 @@ export interface CalendarEventAutomation {
   closedReason?: string | null
   closedAt?: number | null
   worktreeCleanedAt?: number | null
+  /** Optional remote SSH worker ID owning this task execution (`null` = local host). */
+  workerId?: string | null
+  workerName?: string | null
   status: CalendarAutomationStatus
   createdSessionId?: string | null
   activeRunId?: string | null
@@ -248,6 +256,7 @@ export interface CalendarEventAutomationInput {
   projectId: string | null
   projectName?: string | null
   projectPath?: string | null
+  workerId?: string | null
   tagId?: string | null
   tagName?: string | null
   priority?: TaskPriority | null
@@ -303,6 +312,8 @@ export interface CreateScheduledTaskInput {
   notes?: string
   projectId?: string | null
   projectName?: string | null
+  projectPath?: string | null
+  workerId?: string | null
   sourceKind?: TaskSourceKind
   sourceRef?: string | null
   sourceUrl?: string | null

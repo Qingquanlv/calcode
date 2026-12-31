@@ -7,8 +7,16 @@ import type {
   RemotePermissionScope,
   RemoteTestConnectionResult
 } from './types/remote'
+import type {
+  RemoteDirectoryListResult,
+  RemoteWorkerInput,
+  RemoteWorkerSummary,
+  RemoteWorkerTestResult,
+  SshConfigHostCandidate
+} from './types/worker'
 
 export * from './types/remote'
+export * from './types/worker'
 import type { ConnectionResult, LocalAgent, ModelProbe, OnboardingAction } from './onboarding'
 import type { ToolType } from './agents'
 import type {
@@ -458,6 +466,14 @@ export interface ElectronAPI {
   }): Promise<{ ok: boolean; device?: RemoteDeviceRecord; error?: string }>
   revokeRemoteDevice(deviceId: string): Promise<{ ok: boolean }>
   revokeAllRemoteDevices(): Promise<{ ok: boolean; revokedCount: number }>
+  listRemoteWorkers(): Promise<RemoteWorkerSummary[]>
+  saveRemoteWorker(input: RemoteWorkerInput): Promise<RemoteWorkerSummary>
+  deleteRemoteWorker(workerId: string): Promise<{ ok: boolean }>
+  testRemoteWorkerConnection(input: RemoteWorkerInput | { workerId: string }): Promise<RemoteWorkerTestResult>
+  connectRemoteWorker(workerId: string): Promise<RemoteWorkerSummary | null>
+  disconnectRemoteWorker(workerId: string): Promise<RemoteWorkerSummary | null>
+  listSshConfigHosts(): Promise<SshConfigHostCandidate[]>
+  listRemoteWorkerDirectory(input: { workerId: string; dirPath?: string | null }): Promise<RemoteDirectoryListResult>
   onVoiceInputEvent?(cb: (event: VoiceInputEvent) => void): () => void
   onTriageUpdated?(cb: () => void): () => void
   onAutomationUpdated?(cb: () => void): () => void
@@ -467,4 +483,5 @@ export interface ElectronAPI {
   onBoardUpdated?(cb: (snapshot: BoardUpdate) => void): () => void
   onOpenSettings?(cb: () => void): () => void
   onRemoteAccessUpdated?(cb: (status: RemoteAccessStatus) => void): () => void
+  onRemoteWorkersUpdated?(cb: (workers: RemoteWorkerSummary[]) => void): () => void
 }

@@ -56,6 +56,8 @@ export interface SessionIndexItem {
   rolloutPath?: string
   /** Detected native session origin when distinguishable on disk ('cli' vs desktop 'chat'). */
   sessionMode?: AgentInteractionMode
+  /** Optional remote SSH worker ID (`null`/undefined = local Primary Host). */
+  workerId?: string | null
   archived?: boolean
   archivedAt?: number
   createdAt: number
@@ -94,6 +96,8 @@ export interface SessionRuntimeState {
   lastMessageTs: number
   turns: SessionTurn[]
   cwd?: string
+  /** Optional remote SSH worker ID (`null`/undefined = local Primary Host). */
+  workerId?: string | null
   tokenUsage?: SessionTokenUsage
   /** Timestamped incremental token deltas (5-min buckets) for accurate windowed analytics. */
   tokenSamples?: SessionTokenSample[]
@@ -123,9 +127,12 @@ export interface GanttRow {
   /** Optional lightweight Tag grouping tasks in Calendar, Gantt, and Dashboard */
   tagId?: string | null
   tagName?: string | null
-  /** Optional linked local repository Project ID & Name */
+  /** Optional linked local or remote repository Project ID & Name */
   projectId?: string | null
   linkedProjectName?: string | null
+  /** Optional remote SSH worker ID & display name owning this task/session */
+  workerId?: string | null
+  workerName?: string | null
   priority?: TaskPriority
   sourceKind?: TaskSourceKind
   plannedBlocks: PlannedBlock[]

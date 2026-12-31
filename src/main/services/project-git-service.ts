@@ -204,6 +204,7 @@ export interface CreateWorktreeInput {
   projectName?: string
   taskTitle: string
   baseBranch: string
+  workerId?: string | null
   worktreesRoot?: string
   now?: number
   previous?: CreateWorktreeResult

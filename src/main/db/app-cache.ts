@@ -22,6 +22,8 @@ import type {
   LocalCalendarCache,
   MemoryEntryMeta,
   ProjectRecord,
+  RemoteWorkerInput,
+  RemoteWorkerRecord,
   RepositoryProvider,
   RestoreCalendarAutomationResult,
   ReviewRange,
@@ -54,6 +56,7 @@ import {
   type TaskSessionLinks
 } from './session-link-repository'
 import { ProjectTagRepository } from './project-tag-repository'
+import { RemoteWorkerRepository } from './remote-worker-repository'
 import {
   CalendarCacheRepository,
   type CalendarAutomationRuntimePatch
@@ -79,6 +82,7 @@ export class AppCacheDb {
   private readonly triageOutboxRepo: TriageOutboxRepository
   private readonly memoryMetaRepo: MemoryMetaRepository
   private readonly reviewReportRepo: ReviewReportRepository
+  private readonly remoteWorkerRepo: RemoteWorkerRepository
 
   constructor(dbPath: string) {
     if (dbPath !== ':memory:') {
@@ -128,6 +132,7 @@ export class AppCacheDb {
     this.triageOutboxRepo = new TriageOutboxRepository(this.db, runInTransaction)
     this.memoryMetaRepo = new MemoryMetaRepository(this.db, runInTransaction)
     this.reviewReportRepo = new ReviewReportRepository(this.db, runInTransaction)
+    this.remoteWorkerRepo = new RemoteWorkerRepository(this.db, runInTransaction)
   }
 
   /** Keep observers outside the outermost transaction, including nested task creations. */
@@ -339,8 +344,8 @@ export class AppCacheDb {
   getProjectById(id: string): ProjectRecord | null {
     return this.projectTagRepo.getProjectById(id)
   }
-  upsertProjectByPath(rawPath: string, customName?: string): ProjectRecord {
-    return this.projectTagRepo.upsertProjectByPath(rawPath, customName)
+  upsertProjectByPath(rawPath: string, customName?: string, workerId?: string | null): ProjectRecord {
+    return this.projectTagRepo.upsertProjectByPath(rawPath, customName, workerId)
   }
   updateProjectWorkflow(
     ...args: Parameters<ProjectTagRepository['updateProjectWorkflow']>
@@ -349,6 +354,26 @@ export class AppCacheDb {
   }
   deleteProject(projectId: string): boolean {
     return this.projectTagRepo.deleteProject(projectId)
+  }
+
+  // ==================== Remote SSH Workers ====================
+
+  listRemoteWorkers(): RemoteWorkerRecord[] {
+    return this.remoteWorkerRepo.listWorkers()
+  }
+  getRemoteWorkerById(workerId: string): RemoteWorkerRecord | null {
+    return this.remoteWorkerRepo.getWorkerById(workerId)
+  }
+  upsertRemoteWorker(input: RemoteWorkerInput): RemoteWorkerRecord {
+    return this.remoteWorkerRepo.upsertWorker(input)
+  }
+  updateRemoteWorkerMetadata(
+    ...args: Parameters<RemoteWorkerRepository['updateWorkerMetadata']>
+  ): RemoteWorkerRecord | null {
+    return this.remoteWorkerRepo.updateWorkerMetadata(...args)
+  }
+  deleteRemoteWorker(workerId: string): boolean {
+    return this.remoteWorkerRepo.deleteWorker(workerId)
   }
   listTags(): TagRecord[] {
     return this.projectTagRepo.listTags()

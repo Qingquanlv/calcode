@@ -157,10 +157,19 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   const pending = new Map<string, ReturnType<typeof inspectGit>>()
   const waiting: Array<() => void> = []
   let available = 4
-  async function inspectGit(path: string, includeRemote: boolean, key: string) {
+  async function inspectGit(
+    path: string,
+    includeRemote: boolean,
+    key: string,
+    workerId?: string | null
+  ) {
     if (available) available--
     else await new Promise<void>(resolve => waiting.push(resolve))
     try {
+      if (workerId) {
+        if (!deps.sshWorkerManager) return { isGitRepo: false, remoteSource: null }
+        return await deps.sshWorkerManager.inspectGit(workerId, path, includeRemote)
+      }
       const isGitRepo = await isGitRepository(path)
       const remoteSource = isGitRepo && includeRemote ? await resolveProjectRemoteSource(path) : null
       return { isGitRepo, remoteSource }
@@ -174,11 +183,13 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
 
   const enrichProject = async (item: ReturnType<AppCacheDb['listProjects']>[number], includeRemote = true) => {
     const path = item.rootPath
+    const scopePrefix = item.workerId ? `worker:${item.workerId}\0` : ''
     // A full check can satisfy the calendar's local-only request, never vice versa.
-    const key = includeRemote ? path : 'local\0' + path
-    let probe = pending.get(path) ?? pending.get(key)
+    const fullKey = `${scopePrefix}${path}`
+    const key = includeRemote ? fullKey : `${scopePrefix}local\0${path}`
+    let probe = pending.get(fullKey) ?? pending.get(key)
     if (!probe) {
-      probe = inspectGit(path, includeRemote, key)
+      probe = inspectGit(path, includeRemote, key, item.workerId)
       pending.set(key, probe)
     }
     return { ...item, ...(await probe) }
@@ -190,7 +201,8 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     return Promise.all(items.map(item => enrichProject(item, options?.includeRemote !== false)))
   })
 
-  const maybeProvisionAgySidecar = (proj: { name: string; rootPath: string }) => {
+  const maybeProvisionAgySidecar = (proj: { name: string; rootPath: string; workerId?: string | null }) => {
+    if (proj.workerId) return
     if (process.env.VITEST) return
     if (!isDesktopAppInstalled('antigravity')) return
     try {
@@ -215,7 +227,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   handle('createProject', async (input) => {
     const rawPath = (input.rootPath ?? '').trim()
     if (!rawPath) throw new Error(t('请绑定本地项目文件夹'))
-    const record = cache.upsertProjectByPath(rawPath, input.name)
+    const record = cache.upsertProjectByPath(rawPath, input.name, input.workerId)
     maybeProvisionAgySidecar(record)
     deps.onBoardChanged?.()
     return enrichProject(record)
@@ -225,6 +237,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     const updated = cache.updateProjectWorkflow(input.projectId, {
       name: input.name,
       rootPath: input.rootPath,
+      workerId: input.workerId,
       preRunPrompt: input.preRunPrompt,
       executionSkill: input.executionSkill,
       deliveryMode: input.deliveryMode
@@ -246,15 +259,21 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     if (!project) {
       return { isGitRepo: false, defaultBranch: null, branches: [] }
     }
+    if (project.workerId) {
+      if (!deps.sshWorkerManager) {
+        return { isGitRepo: false, defaultBranch: null, branches: [] }
+      }
+      return deps.sshWorkerManager.listGitBranches(project.workerId, project.rootPath)
+    }
     return listGitBranches(project.rootPath)
   })
 
   handle('listExecutionSkills', (projectId) => {
     const cleanId = typeof projectId === 'string' ? projectId.trim() : ''
     const project = cleanId ? cache.getProjectById(cleanId) : null
-    return discoverExecutionSkills({ projectRootPath: project?.rootPath ?? null }).map(
-      stripExecutionSkillPaths
-    )
+    return discoverExecutionSkills({
+      projectRootPath: project?.workerId ? null : (project?.rootPath ?? null)
+    }).map(stripExecutionSkillPaths)
   })
 
   handle('getAgentLaunchOptions', () => getAgentLaunchOptions(settingsStore))

@@ -2,7 +2,7 @@ import { createBoundStore, resolveWindowApi } from './create-store'
 import type { AppSettings, ElectronAPI, SettingsPatch } from '../../../shared/types'
 import { useBoardStore } from './board-store'
 
-export type SettingsSection = 'agents' | 'providers' | 'budget' | 'notification' | 'calendar' | 'remote'
+export type SettingsSection = 'agents' | 'providers' | 'budget' | 'notification' | 'calendar' | 'workers' | 'remote'
 
 type SettingsApiLike = Partial<Pick<ElectronAPI, 'getSettings' | 'saveSettings'>>
 

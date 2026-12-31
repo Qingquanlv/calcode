@@ -140,10 +140,35 @@ export function initSchema(
 
       DROP INDEX IF EXISTS idx_calendar_events_cache_range;
 
+      CREATE TABLE IF NOT EXISTS remote_workers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        note TEXT,
+        ssh_host TEXT NOT NULL,
+        ssh_port INTEGER,
+        ssh_user TEXT,
+        identity_file TEXT,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_platform TEXT,
+        last_hostname TEXT,
+        last_node_version TEXT,
+        last_worker_version TEXT,
+        last_connected_at INTEGER,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_remote_workers_name
+        ON remote_workers(name);
+
       CREATE TABLE IF NOT EXISTS projects (
         id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
-        root_path TEXT NOT NULL UNIQUE,
+        root_path TEXT NOT NULL,
+        worker_id TEXT,
+        pre_run_prompt TEXT,
+        execution_skill TEXT,
+        delivery_mode TEXT NOT NULL DEFAULT 'local_only',
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -514,6 +539,7 @@ export function initSchema(
   addAutoCol('closed_reason', 'TEXT')
   addAutoCol('closed_at', 'INTEGER')
   addAutoCol('worktree_cleaned_at', 'INTEGER')
+  addAutoCol('worker_id', 'TEXT')
   addAutoCol('allow_early_start', 'INTEGER NOT NULL DEFAULT 0')
   if (!autoColNames.has('handoff_gate')) {
     addAutoCol('handoff_gate', "TEXT CHECK (handoff_gate IN ('auto', 'human'))")
@@ -644,6 +670,44 @@ export function initSchema(
   if (!projectColNames.has('delivery_mode')) {
     db.exec(`ALTER TABLE projects ADD COLUMN delivery_mode TEXT NOT NULL DEFAULT 'local_only';`)
   }
+  if (!projectColNames.has('worker_id')) {
+    db.exec(`ALTER TABLE projects ADD COLUMN worker_id TEXT;`)
+  }
+  // Drop legacy single-column UNIQUE(root_path) so local & different remote SSH workers
+  // can bind identical paths without colliding while preserving every existing local project.
+  const projectTableSql = (
+    db
+      .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'projects'`)
+      .get() as { sql?: string } | undefined
+  )?.sql
+  if (projectTableSql && /root_path\s+TEXT\s+NOT\s+NULL\s+UNIQUE/i.test(projectTableSql)) {
+    db.exec(`
+      CREATE TABLE projects_v2 (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        root_path TEXT NOT NULL,
+        worker_id TEXT,
+        pre_run_prompt TEXT,
+        execution_skill TEXT,
+        delivery_mode TEXT NOT NULL DEFAULT 'local_only',
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+      INSERT INTO projects_v2 (
+        id, name, root_path, worker_id, pre_run_prompt, execution_skill, delivery_mode, created_at, updated_at
+      )
+      SELECT
+        id, name, root_path, worker_id, pre_run_prompt, execution_skill, COALESCE(delivery_mode, 'local_only'), created_at, updated_at
+      FROM projects;
+      DROP TABLE projects;
+      ALTER TABLE projects_v2 RENAME TO projects;
+      CREATE INDEX IF NOT EXISTS idx_projects_name ON projects(name);
+    `)
+  }
+  db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_projects_worker_root
+      ON projects(COALESCE(worker_id, ''), root_path);
+  `)
 
   const bindingCols = db
     .prepare(`PRAGMA table_info(github_trigger_bindings)`)

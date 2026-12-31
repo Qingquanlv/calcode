@@ -16,6 +16,7 @@ import {
   Link2,
   Loader2,
   MessageSquareText,
+  Server,
   Tag
 } from 'lucide-react'
 import { isTaskPriority, resolveTaskSourceKind, type GanttRow } from '../../../shared/types'
@@ -799,6 +800,16 @@ export function ProjectGroupTable({
                                 <ProviderBrandIcon presetId={brandPreset} className="size-3 shrink-0 text-[#1F2329]" />
                               )}
                               <span className="truncate">{toolMeta.shortLabel}</span>
+                            </span>
+                          )}
+                          {row.workerName && (
+                            <span
+                              data-row-worker-chip=""
+                              title={t('远端工作机：{0}', row.workerName)}
+                              className="inline-flex min-w-0 items-center gap-1 px-1 py-0 rounded bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] max-w-[96px]"
+                            >
+                              <Server aria-hidden="true" className="size-2.5 shrink-0" />
+                              <span className="truncate">{row.workerName}</span>
                             </span>
                           )}
                           {showProjectSubtitle && (

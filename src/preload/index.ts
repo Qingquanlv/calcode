@@ -149,6 +149,14 @@ const api: Required<ElectronAPI> = {
   updateRemoteDeviceScope: request('updateRemoteDeviceScope'),
   revokeRemoteDevice: request('revokeRemoteDevice'),
   revokeAllRemoteDevices: request('revokeAllRemoteDevices'),
+  listRemoteWorkers: request('listRemoteWorkers'),
+  saveRemoteWorker: request('saveRemoteWorker'),
+  deleteRemoteWorker: request('deleteRemoteWorker'),
+  testRemoteWorkerConnection: request('testRemoteWorkerConnection'),
+  connectRemoteWorker: request('connectRemoteWorker'),
+  disconnectRemoteWorker: request('disconnectRemoteWorker'),
+  listSshConfigHosts: request('listSshConfigHosts'),
+  listRemoteWorkerDirectory: request('listRemoteWorkerDirectory'),
 
   onVoiceInputEvent: subscribe('onVoiceInputEvent'),
   onTriageUpdated: subscribe('onTriageUpdated'),
@@ -161,7 +169,8 @@ const api: Required<ElectronAPI> = {
   onSessionUpdated: subscribe('onSessionUpdated'),
   onBoardUpdated: subscribe('onBoardUpdated'),
   onOpenSettings: subscribe('onOpenSettings'),
-  onRemoteAccessUpdated: subscribe('onRemoteAccessUpdated')
+  onRemoteAccessUpdated: subscribe('onRemoteAccessUpdated'),
+  onRemoteWorkersUpdated: subscribe('onRemoteWorkersUpdated')
 }
 
 contextBridge.exposeInMainWorld('api', api)

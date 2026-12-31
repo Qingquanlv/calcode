@@ -115,6 +115,8 @@ interface AutomationRow {
   closed_reason?: string | null
   closed_at?: number | null
   worktree_cleaned_at?: number | null
+  worker_id?: string | null
+  joined_worker_name?: string | null
   status: string
   created_session_id: string | null
   active_run_id?: string | null
@@ -487,6 +489,8 @@ export class CalendarCacheRepository {
       closedReason: row.closed_reason ?? null,
       closedAt: row.closed_at ?? null,
       worktreeCleanedAt: row.worktree_cleaned_at ?? null,
+      workerId: row.worker_id ?? null,
+      workerName: row.joined_worker_name ?? null,
       status: (row.status as CalendarAutomationStatus) || 'pending',
       createdSessionId: row.created_session_id,
       activeRunId: row.active_run_id ?? null,
@@ -525,9 +529,10 @@ export class CalendarCacheRepository {
     const rows = this.db
       .prepare(
         `
-        SELECT a.*, tg.name AS joined_tag_name
+        SELECT a.*, tg.name AS joined_tag_name, rw.name AS joined_worker_name
         FROM calendar_event_automation a
         LEFT JOIN tags tg ON tg.id = a.tag_id
+        LEFT JOIN remote_workers rw ON rw.id = a.worker_id
         ${filter}
         ORDER BY a.updated_at DESC, a.rowid ASC
         `
@@ -544,9 +549,10 @@ export class CalendarCacheRepository {
     const rows = this.db
       .prepare(
         `
-        SELECT a.*, tg.name AS joined_tag_name
+        SELECT a.*, tg.name AS joined_tag_name, rw.name AS joined_worker_name
         FROM calendar_event_automation a
         LEFT JOIN tags tg ON tg.id = a.tag_id
+        LEFT JOIN remote_workers rw ON rw.id = a.worker_id
         WHERE a.tag_id = ?
         ORDER BY a.updated_at DESC, a.rowid DESC
         `
@@ -595,9 +601,10 @@ export class CalendarCacheRepository {
     const row = this.db
       .prepare(
         `
-        SELECT a.*, tg.name AS joined_tag_name
+        SELECT a.*, tg.name AS joined_tag_name, rw.name AS joined_worker_name
         FROM calendar_event_automation a
         LEFT JOIN tags tg ON tg.id = a.tag_id
+        LEFT JOIN remote_workers rw ON rw.id = a.worker_id
         WHERE a.event_id = ?
         `
       )
@@ -626,6 +633,12 @@ export class CalendarCacheRepository {
     const project = input.projectId ? this.deps.getProjectById(input.projectId) : null
     const projectName = project?.name ?? input.projectName ?? null
     const projectPath = project?.rootPath ?? input.projectPath ?? null
+    const nextWorkerId =
+      project !== null
+        ? (project.workerId ?? null)
+        : input.workerId !== undefined
+          ? (input.workerId?.trim() || null)
+          : (existing?.workerId ?? null)
     const linkedTag = input.tagId ? this.deps.getTag(input.tagId) : null
     const tagId =
       input.tagId === undefined ? (existing?.tagId ?? null) : (linkedTag?.id ?? input.tagId ?? null)
@@ -660,7 +673,7 @@ export class CalendarCacheRepository {
       existing &&
       !nextSessionId &&
       !['running', 'created', 'interrupted'].includes(existing.status) &&
-      !canReuseCalendarWorktree(existing, { ...input, projectPath })
+      !canReuseCalendarWorktree(existing, { ...input, projectPath, workerId: nextWorkerId })
     const nextWorktreePath = discardPlan ? null : existing?.worktreePath ?? null
     const nextWorktreeBranch = discardPlan ? null : existing?.worktreeBranch ?? null
     const nextLastError = rearm ? null : existing?.lastError ?? null
@@ -721,7 +734,7 @@ export class CalendarCacheRepository {
       .prepare(
         `
         INSERT INTO calendar_event_automation (
-          event_id, project_id, project_name, project_path,
+          event_id, project_id, project_name, project_path, worker_id,
           tag_id, tag_name, priority, source_kind, source_ref, source_url, description,
           agent_tool, agent_model, agent_effort,
           auto_create_session, allow_early_start, depends_on_event_ids_json, create_worktree, base_branch,
@@ -729,11 +742,12 @@ export class CalendarCacheRepository {
           binding_id, pre_run_prompt, execution_skill, delivery_mode, status,
           created_session_id, last_error, triggered_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(event_id) DO UPDATE SET
           project_id = excluded.project_id,
           project_name = excluded.project_name,
           project_path = excluded.project_path,
+          worker_id = excluded.worker_id,
           tag_id = excluded.tag_id,
           tag_name = excluded.tag_name,
           priority = excluded.priority,
@@ -768,6 +782,7 @@ export class CalendarCacheRepository {
         project?.id ?? input.projectId ?? null,
         projectName,
         projectPath,
+        nextWorkerId,
         tagId,
         tagName,
         priority,

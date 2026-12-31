@@ -9,6 +9,7 @@ CalCode 采用**纯私有自托管远程访问架构**：
 - CalCode **不建设**官方云服务器、账号体系、中继服务或域名分配服务。你通过自己拥有的域名、反向代理（Nginx / Caddy）或私有隧道（Cloudflare Tunnel / Tailscale / FRP）为本机提供 **HTTPS** 加密入口。桌面端 `RemoteAccessService` **仅提供 `/api/*` 纯接口服务**（`/api/health`、`/api/pair/*`、`/api/rpc/*`、`/api/events`、`/api/auth/*`），不托管任何网页静态资源。
 - **传输协议策略**：所有公网域名与公网 IP **强制要求 HTTPS**（桌面端校验、移动端 `validateRemoteUrl` 及 Android 原生 `MainActivity.kt` 均会硬性拦截公网 HTTP）；仅回环地址（`localhost`、`127.0.0.1`、`::1`、`10.0.2.2`）、RFC1918 局域网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）以及 Tailscale CGNAT 网段（`100.64.0.0/10`）允许使用 HTTP 直连，且手机端连接页与顶部状态栏会持续展示明显的 **「未启用 HTTPS」** 安全提示。
 - Android 手机客户端通过**手动输入一次性 6 位短期配对码**（主流程）或**粘贴 `calcode://pair` 链接**发起配对，不依赖相机扫码 SDK；经桌面端人工确认后获取**每设备独立凭证**，所有远程接口均受严格业务白名单、权限范围、限流、审计日志与敏感操作二次确认保护。
+- **主控 + 多 SSH 工作机（Workers）拓扑**：当你有多台开发/编译机器（Linux / macOS / OpenSSH Windows）时，只需在主控电脑的「设置 → 远程工作机」中通过 SSH 挂载这些工作机（主控会自动部署单文件轻量 Worker，无需在远端安装 CalCode 桌面端）。Android 手机端只需连接这 **1 台主控电脑**，即可统一查看、调度、续聊并验收分布在所有工作机上的任务。
 
 ---
 

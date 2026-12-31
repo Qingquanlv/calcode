@@ -133,7 +133,15 @@ export const IPC_REQUESTS = {
   rejectRemotePairing: 'remote:pair-reject',
   updateRemoteDeviceScope: 'remote:device-scope',
   revokeRemoteDevice: 'remote:device-revoke',
-  revokeAllRemoteDevices: 'remote:device-revoke-all'
+  revokeAllRemoteDevices: 'remote:device-revoke-all',
+  listRemoteWorkers: 'workers:list',
+  saveRemoteWorker: 'workers:save',
+  deleteRemoteWorker: 'workers:delete',
+  testRemoteWorkerConnection: 'workers:test-connection',
+  connectRemoteWorker: 'workers:connect',
+  disconnectRemoteWorker: 'workers:disconnect',
+  listSshConfigHosts: 'workers:ssh-config-hosts',
+  listRemoteWorkerDirectory: 'workers:list-directory'
 } as const satisfies Record<IpcRequest, string>
 
 export const IPC_EVENTS = {
@@ -148,5 +156,6 @@ export const IPC_EVENTS = {
   onSessionUpdated: 'session:updated',
   onBoardUpdated: 'board:updated',
   onOpenSettings: 'app:open-settings',
-  onRemoteAccessUpdated: 'remote:status-updated'
+  onRemoteAccessUpdated: 'remote:status-updated',
+  onRemoteWorkersUpdated: 'workers:updated'
 } as const satisfies Record<Subscription, string>

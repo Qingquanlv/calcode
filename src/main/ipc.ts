@@ -7,6 +7,7 @@ import { registerBoardAndSettingsIpc } from './ipc/board-and-settings'
 import { registerCalendarAndProjectsIpc } from './ipc/calendar-and-projects'
 import { registerChatIpc } from './ipc/chat'
 import { registerRemoteAccessIpc } from './ipc/remote-access'
+import { registerRemoteWorkersIpc } from './ipc/remote-workers'
 import type { IpcHandleFn, RegisterIpcDeps } from './ipc/context'
 
 export type { IpcHandleFn, IpcRegistrar, IpcRegistrarContext, RegisterIpcDeps } from './ipc/context'
@@ -38,6 +39,7 @@ export function registerIpcHandlers(deps: RegisterIpcDeps): () => void {
   registerAutomationAndTriageIpc(ctx)
   registerChatIpc(ctx)
   registerRemoteAccessIpc(ctx)
+  registerRemoteWorkersIpc(ctx)
 
   return () => {
     for (const channel of registeredChannels) ipcMain.removeHandler(channel)

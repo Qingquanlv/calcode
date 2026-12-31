@@ -61,8 +61,20 @@ export interface WorkTaskServiceDeps {
     outcome: FirstTurnOutcome,
     origin?: 'automation' | 'manual_chat'
   ) => void
-  getWorktreeSummary?: (worktreePath: string, baseBranch?: string | null) => Promise<WorktreeSummary>
-  removeGitWorktree?: typeof removeGitWorktree
+  getWorktreeSummary?: (
+    worktreePath: string,
+    baseBranch?: string | null,
+    workerId?: string | null
+  ) => Promise<WorktreeSummary>
+  removeGitWorktree?: (input: {
+    repoPath: string
+    worktreePath: string
+    branchName?: string | null
+    force?: boolean
+    deleteBranch?: boolean
+    forceDeleteBranch?: boolean
+    workerId?: string | null
+  }) => Promise<{ ok: boolean; branchDeleted: boolean; error?: string }>
   removeWorktree?: (repoRoot: string, worktreePath: string) => Promise<{ ok: boolean; branchDeleted: boolean; error?: string }>
   getDefaultWriteCalendar?: () => string | undefined
   onAutomationMutated?: () => void
@@ -243,10 +255,14 @@ export class WorkTaskService {
         calendarName
       }, standaloneKey)
 
+      const resolvedWorkerId = project ? (project.workerId ?? null) : (input.workerId?.trim() || null)
+      const resolvedProjectPath = project?.rootPath ?? (input.projectPath?.trim() || null)
+
       let automation = cache.upsertCalendarAutomation(event.eventId, {
         projectId,
         projectName,
-        projectPath: project?.rootPath ?? null,
+        projectPath: resolvedProjectPath,
+        workerId: resolvedWorkerId,
         tagId: tag?.id ?? null,
         tagName: tag?.name ?? null,
         priority,
@@ -420,9 +436,13 @@ export class WorkTaskService {
       }
     }
 
-    // Fallback: if the original Worktree still exists on disk, spawn a fresh continuation session in the same Worktree
+    // Fallback: if the original Worktree still exists on disk (or lives on a remote worker),
+    // spawn a fresh continuation session in the same Worktree
+    const boundProject = automation.projectId ? cache.getProjectById(automation.projectId) : null
+    const effectiveWorkerId = automation.workerId ?? boundProject?.workerId ?? null
     const continuationTool = opts?.fallbackTool ?? automation.agentTool
-    if (workingDir && existsSync(workingDir) && continuationTool && this.deps.launchSession) {
+    const canReuseDir = Boolean(workingDir && (effectiveWorkerId || existsSync(workingDir)))
+    if (workingDir && canReuseDir && continuationTool && this.deps.launchSession) {
       const ev = cache.getEffectiveCalendarEvent(eventId)
       const contextLines = [
         t('【续作上下文 · 复用已有 Worktree】'),
@@ -439,6 +459,7 @@ export class WorkTaskService {
         title: ev ? `${ev.title} (续作)` : t('续作子会话'),
         prompt: contextLines.join('\n'),
         cwd: workingDir,
+        workerId: effectiveWorkerId,
         model: automation.agentModel,
         effort: automation.agentEffort
       })
@@ -650,12 +671,13 @@ export class WorkTaskService {
       if (sessionIsAnswering && !sessionIsBusy) {
         worktreePreservedReason = t('会话仍在运行，已保留工作目录')
       } else {
+        const project = existing.projectId ? cache.getProjectById(existing.projectId) : null
+        const effectiveWorkerId = existing.workerId ?? project?.workerId ?? null
         const inspect = this.deps.getWorktreeSummary ?? getWorktreeSummary
-        const summary = await inspect(existing.worktreePath, existing.baseBranch)
+        const summary = await inspect(existing.worktreePath, existing.baseBranch, effectiveWorkerId)
         if (!summary.exists) {
           worktreeCleanedAt = nowMs
         } else if (summary.dirtyFiles === 0 || input.forceCleanWorktree) {
-          const project = existing.projectId ? cache.getProjectById(existing.projectId) : null
           const repoPath = project?.rootPath ?? existing.projectPath
           if (repoPath) {
             const removeFn = this.deps.removeGitWorktree ?? removeGitWorktree
@@ -665,7 +687,8 @@ export class WorkTaskService {
               branchName: existing.worktreeBranch,
               force: Boolean(input.forceCleanWorktree),
               deleteBranch: true,
-              forceDeleteBranch: input.closedReason === 'pr_merged'
+              forceDeleteBranch: input.closedReason === 'pr_merged',
+              workerId: effectiveWorkerId
             })
             if (rmRes.ok) {
               worktreeCleaned = true

@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react'
+import { type ReactNode, useEffect, useState } from 'react'
 import {
   BarChart3,
   CheckCircle2,
@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Info,
   MonitorSmartphone,
+  Server,
   Smartphone,
   Laptop,
   Activity,
@@ -25,7 +26,7 @@ import {
   t,
   type LanguagePreference
 } from '../../../../shared/i18n'
-import type { QuotaSnapshot } from '../../../../shared/types'
+import type { QuotaSnapshot, RemoteWorkerSummary } from '../../../../shared/types'
 import type { RemoteTestConnectionResult } from '../../../../shared/types/remote'
 import {
   applyThemeMode,
@@ -71,6 +72,27 @@ export function MobileProfileView({
   const [editLabel, setEditLabel] = useState('')
   const [editUrl, setEditUrl] = useState('')
   const [pendingUnbind, setPendingUnbind] = useState<{ hostId: string; label: string } | null>(null)
+  const [remoteWorkers, setRemoteWorkers] = useState<RemoteWorkerSummary[]>([])
+
+  useEffect(() => {
+    if (snapshot.status !== 'connected') {
+      setRemoteWorkers([])
+      return
+    }
+    let cancelled = false
+    void window.api?.listRemoteWorkers?.()
+      .then((list) => {
+        if (!cancelled) setRemoteWorkers(list)
+      })
+      .catch(() => undefined)
+    const unsub = window.api?.onRemoteWorkersUpdated?.((list) => {
+      if (!cancelled) setRemoteWorkers(list)
+    })
+    return () => {
+      cancelled = true
+      unsub?.()
+    }
+  }, [snapshot.status, snapshot.activeHost?.id])
 
   const [panel, setPanel] = useState<'devices' | 'security' | 'about' | 'language' | null>(null)
   const activeHost = snapshot.activeHost
@@ -226,6 +248,41 @@ export function MobileProfileView({
                   )
                 : testResult.error}
             </span>
+          </div>
+        )}
+        {remoteWorkers.length > 0 && (
+          <div className="mt-2.5 rounded-xl border border-[var(--line)] bg-[var(--surface)] px-3 py-2.5 space-y-1.5">
+            <div className="flex items-center justify-between text-[12px] font-medium text-[var(--ink-2)]">
+              <span className="inline-flex items-center gap-1.5">
+                <Server size={13} />
+                <span>{t('主控挂载的远程工作机')}</span>
+              </span>
+              <span className="tabular-nums text-[11px] text-[var(--ink-3)]">
+                {remoteWorkers.filter((w) => w.runtime.status === 'connected').length}/{remoteWorkers.length}
+              </span>
+            </div>
+            <div className="space-y-1">
+              {remoteWorkers.map((worker) => {
+                const online = worker.runtime.status === 'connected'
+                return (
+                  <div key={worker.id} className="flex items-center justify-between gap-2 text-[12px]">
+                    <span className="truncate text-[var(--ink)]">{worker.name}</span>
+                    <span
+                      className="shrink-0 text-[11px] tabular-nums"
+                      style={{ color: online ? 'var(--teal)' : 'var(--ink-3)' }}
+                    >
+                      {online
+                        ? worker.runtime.activeRuns > 0
+                          ? t('在线 · {0} 项运行中', worker.runtime.activeRuns)
+                          : t('在线')
+                        : worker.runtime.status === 'auth_failed'
+                          ? t('认证失败')
+                          : t('离线')}
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
           </div>
         )}
       </section>

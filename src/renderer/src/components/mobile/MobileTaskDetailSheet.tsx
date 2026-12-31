@@ -210,8 +210,10 @@ export function MobileTaskDetailSheet({
   }
 
   const agent = row?.tool || automation?.agentTool
+  const workerName = row?.workerName || automation?.workerName
   const meta = [
     projectName,
+    workerName,
     agent && formatCliToolLabel(agent),
     statusLabel,
     originalPriority,

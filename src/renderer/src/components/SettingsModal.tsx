@@ -8,6 +8,7 @@ import {
   CircleHelp,
   Bot,
   Calendar,
+  Server,
   Settings,
   Smartphone,
   UserCog,
@@ -32,6 +33,7 @@ import {
 } from './settings/ProvidersSettingsSection'
 import { GeneralAndCalendarSettingsSection } from './settings/GeneralAndCalendarSettingsSection'
 import { RemoteAccessSettingsSection } from './settings/RemoteAccessSettingsSection'
+import { RemoteWorkersSettingsSection } from './settings/RemoteWorkersSettingsSection'
 
 export type { SettingsSection }
 
@@ -78,6 +80,12 @@ const SETTINGS_NAV_ITEMS: ReadonlyArray<{
     get label() { return t('日历同步') },
     get description() { return t('读写目标与同步筛选') },
     icon: Calendar
+  },
+  {
+    id: 'workers',
+    get label() { return t('远程工作机') },
+    get description() { return t('SSH 自动部署轻量 Worker 节点') },
+    icon: Server
   },
   {
     id: 'remote',
@@ -732,6 +740,8 @@ export function SettingsModal({
                 onToggleProviderEnabled={(prov) => void handleToggleProviderEnabled(prov)}
                 onDeleteProvider={(prov) => void handleDeleteProvider(prov)}
               />
+            ) : activeSection === 'workers' ? (
+              <RemoteWorkersSettingsSection />
             ) : activeSection === 'remote' ? (
               <RemoteAccessSettingsSection />
             ) : (

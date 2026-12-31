@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   ChevronRight,
   CirclePause,
+  CornerLeftUp,
+  Folder,
   FolderGit2,
   FolderOpen,
   FolderPlus,
@@ -9,6 +11,7 @@ import {
   Pencil,
   Plus,
   Save,
+  Server,
   Trash2
 } from 'lucide-react'
 import { providerName, repositoryKey, repositoryLabel, sameRepository } from '../../../shared/github'
@@ -21,6 +24,8 @@ import type {
   GithubTriggerBindingInput,
   GithubTriggerEvent,
   ProjectRecord,
+  RemoteDirectoryListResult,
+  RemoteWorkerSummary,
   SaveProjectWorkflowInput
 } from '../../../shared/types'
 import {
@@ -91,6 +96,7 @@ export interface ProjectWorkflowSettingsProps {
   onToast?: AutomationToast
   initialExpandedLogIds?: readonly string[]
   initialExpandedManualProjectIds?: readonly string[]
+  initialRemoteWorkers?: RemoteWorkerSummary[]
   initialView?: AutomationPanelView | null
   openNewProjectRequest?: number
   onNewProjectRequestHandled?: () => void
@@ -377,16 +383,39 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
   const [view, setView] = useState<AutomationPanelView | null>(() => resolveInitialView(props))
   const [projNameDraft, setProjNameDraft] = useState('')
   const [projPathDraft, setProjPathDraft] = useState('')
+  const [projWorkerIdDraft, setProjWorkerIdDraft] = useState<string>('')
   const [savingNewProject, setSavingNewProject] = useState(false)
+  const [remoteWorkers, setRemoteWorkers] = useState<RemoteWorkerSummary[]>(props.initialRemoteWorkers ?? [])
+  const [remoteDirListing, setRemoteDirListing] = useState<RemoteDirectoryListResult | null>(null)
+  const [loadingRemoteDir, setLoadingRemoteDir] = useState(false)
 
   const [manualPromptDraft, setManualPromptDraft] = useState('')
   const [manualSkillDraft, setManualSkillDraft] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (props.initialRemoteWorkers !== undefined) return
+    let cancelled = false
+    void window.api?.listRemoteWorkers?.()
+      .then((list) => {
+        if (!cancelled) setRemoteWorkers(list)
+      })
+      .catch(() => undefined)
+    const unsub = window.api?.onRemoteWorkersUpdated?.((list) => {
+      if (!cancelled) setRemoteWorkers(list)
+    })
+    return () => {
+      cancelled = true
+      unsub?.()
+    }
+  }, [props.initialRemoteWorkers])
 
   useEffect(() => {
     if (!openNewProjectRequest) return
     onCloseBindingEditor?.()
     setProjNameDraft('')
     setProjPathDraft('')
+    setProjWorkerIdDraft('')
+    setRemoteDirListing(null)
     setView({ kind: 'new_project' })
     onNewProjectRequestHandled?.()
   }, [openNewProjectRequest])
@@ -546,12 +575,16 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
     }
     setProjNameDraft('')
     setProjPathDraft('')
+    setProjWorkerIdDraft('')
+    setRemoteDirListing(null)
     setView({ kind: 'new_project' })
   }
 
   const startEditProject = (project: ProjectRecord) => {
     setProjNameDraft(project.name)
     setProjPathDraft(project.rootPath)
+    setProjWorkerIdDraft(project.workerId ?? '')
+    setRemoteDirListing(null)
     setView({ kind: 'project', projectId: project.id, editing: true })
   }
 
@@ -565,18 +598,46 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
     }
   }
 
+  const handleBrowseRemoteDirectory = async (dirPath?: string | null) => {
+    if (!projWorkerIdDraft || !window.api?.listRemoteWorkerDirectory) return
+    setLoadingRemoteDir(true)
+    try {
+      const res = await window.api.listRemoteWorkerDirectory({
+        workerId: projWorkerIdDraft,
+        dirPath: dirPath ?? (projPathDraft.trim() || null)
+      })
+      setRemoteDirListing(res)
+      if (!res.ok && res.error) {
+        onToast?.(res.error, 'error')
+      }
+    } catch (err) {
+      onToast?.(err instanceof Error ? err.message : t('无法浏览远程目录'), 'error')
+    } finally {
+      setLoadingRemoteDir(false)
+    }
+  }
+
+  const handlePickRemoteDir = (selectedPath: string) => {
+    setProjPathDraft(selectedPath)
+    if (!projNameDraft.trim()) {
+      setProjNameDraft(folderBasename(selectedPath))
+    }
+    setRemoteDirListing(null)
+  }
+
   const handleSaveNewProject = async () => {
     if (!onCreateProject) return
     const trimmedPath = projPathDraft.trim()
     if (!trimmedPath) {
-      onToast?.(t('请绑定本地项目文件夹'), 'error')
+      onToast?.(projWorkerIdDraft ? t('请输入或选择远端代码目录') : t('请绑定本地项目文件夹'), 'error')
       return
     }
     setSavingNewProject(true)
     try {
       const created = await onCreateProject({
         name: projNameDraft.trim() || undefined,
-        rootPath: trimmedPath
+        rootPath: trimmedPath,
+        workerId: projWorkerIdDraft || null
       })
       if (created) {
         revealProject(created.id)
@@ -590,17 +651,97 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
   const handleSaveEditedProject = async (project: ProjectRecord) => {
     const trimmedPath = projPathDraft.trim()
     if (!trimmedPath) {
-      onToast?.(t('请绑定本地项目文件夹'), 'error')
+      onToast?.(projWorkerIdDraft ? t('请输入或选择远端代码目录') : t('请绑定本地项目文件夹'), 'error')
       return
     }
     const ok = await onSaveProjectWorkflow({
       projectId: project.id,
       name: projNameDraft.trim() || project.name,
-      rootPath: trimmedPath
+      rootPath: trimmedPath,
+      workerId: projWorkerIdDraft || null
     })
     if (ok) {
       setView({ kind: 'project', projectId: project.id, editing: false })
     }
+  }
+
+  const renderRemoteDirBrowser = () => {
+    if (!projWorkerIdDraft || !remoteDirListing) return null
+    return (
+      <div className="rounded-xl border border-[#DEE0E3] bg-[#FAFBFC] p-3 space-y-2 text-xs">
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-mono text-[11.5px] text-[#1F2329] truncate" title={remoteDirListing.currentPath}>
+            {remoteDirListing.currentPath || '~'}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {remoteDirListing.parentPath && (
+              <button
+                type="button"
+                disabled={loadingRemoteDir}
+                onClick={() => void handleBrowseRemoteDirectory(remoteDirListing.parentPath)}
+                className="h-6 px-2 rounded border border-[#DEE0E3] bg-white hover:bg-[#F5F6F7] text-[#4E5969] inline-flex items-center gap-1 cursor-pointer"
+              >
+                <CornerLeftUp className="w-3 h-3" />
+                <span>{t('上一级')}</span>
+              </button>
+            )}
+            {remoteDirListing.ok && remoteDirListing.currentPath && (
+              <button
+                type="button"
+                onClick={() => handlePickRemoteDir(remoteDirListing.currentPath)}
+                className="h-6 px-2.5 rounded bg-[#245BDB] hover:bg-[#1E4EC2] text-white font-medium cursor-pointer"
+              >
+                {t('选择当前目录')}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setRemoteDirListing(null)}
+              className="h-6 px-2 rounded text-[#646A73] hover:text-[#1F2329] cursor-pointer"
+            >
+              {t('关闭')}
+            </button>
+          </div>
+        </div>
+        {remoteDirListing.error ? (
+          <div className="text-[#B42318]">{remoteDirListing.error}</div>
+        ) : remoteDirListing.entries.length === 0 ? (
+          <div className="text-[#8F959E] py-2">{t('当前目录下没有子文件夹')}</div>
+        ) : (
+          <div className="max-h-48 overflow-y-auto divide-y divide-[#EBEDF0] rounded-lg border border-[#EBEDF0] bg-white">
+            {remoteDirListing.entries.map((entry) => (
+              <div key={entry.path} className="flex items-center justify-between gap-2 px-2.5 py-1.5 hover:bg-[#F5F8FF]">
+                <button
+                  type="button"
+                  disabled={loadingRemoteDir}
+                  onClick={() => void handleBrowseRemoteDirectory(entry.path)}
+                  className="min-w-0 flex-1 flex items-center gap-1.5 text-left text-[#1F2329] cursor-pointer"
+                >
+                  {entry.isGitRepo ? (
+                    <FolderGit2 className="w-3.5 h-3.5 text-[#245BDB] shrink-0" />
+                  ) : (
+                    <Folder className="w-3.5 h-3.5 text-[#8F959E] shrink-0" />
+                  )}
+                  <span className="truncate font-mono text-[12px]">{entry.name}</span>
+                  {entry.isGitRepo && (
+                    <span className="px-1 py-0 text-[10px] rounded bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] shrink-0">
+                      Git
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePickRemoteDir(entry.path)}
+                  className="text-[11px] text-[#245BDB] hover:underline shrink-0 cursor-pointer"
+                >
+                  {t('选择')}
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    )
   }
 
   const handleSaveManualFlow = async (project: ProjectRecord) => {
@@ -672,12 +813,44 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
               </div>
 
               <div className="space-y-1.5">
+                <label htmlFor="project-worker-host" className="block font-medium text-[#4E5969]">
+                  {t('执行主机')}
+                </label>
+                <select
+                  id="project-worker-host"
+                  value={projWorkerIdDraft}
+                  onChange={(e) => {
+                    setProjWorkerIdDraft(e.target.value)
+                    setRemoteDirListing(null)
+                  }}
+                  className="w-full h-[38px] px-3 bg-white border border-[#DEE0E3] rounded-xl text-[13px] text-[#1F2329] outline-none focus:border-[#245BDB]"
+                >
+                  <option value="">{t('本机（主控）')}</option>
+                  {remoteWorkers.map((worker) => (
+                    <option key={worker.id} value={worker.id}>
+                      {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <label htmlFor="project-root-path" className="font-medium text-[#4E5969]">
-                    {t('本地代码目录')}
+                    {projWorkerIdDraft ? t('远端代码目录') : t('本地代码目录')}
                     <span className="text-[#DC2626] ml-0.5">*</span>
                   </label>
-                  {onSelectProjectDirectory && (
+                  {projWorkerIdDraft ? (
+                    <button
+                      type="button"
+                      disabled={loadingRemoteDir}
+                      onClick={() => void handleBrowseRemoteDirectory()}
+                      className="inline-flex items-center gap-1 text-xs text-[#245BDB] hover:underline font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      {loadingRemoteDir ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderOpen className="w-3.5 h-3.5" />}
+                      <span>{t('浏览远端目录')}</span>
+                    </button>
+                  ) : onSelectProjectDirectory ? (
                     <button
                       type="button"
                       onClick={() => void handleBrowseDirectory()}
@@ -686,16 +859,21 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
                       <FolderOpen className="w-3.5 h-3.5" />
                       <span>{t('选择文件夹')}</span>
                     </button>
-                  )}
+                  ) : null}
                 </div>
                 <input
                   id="project-root-path"
                   type="text"
                   value={projPathDraft}
                   onChange={(e) => setProjPathDraft(e.target.value)}
-                  placeholder={t('点击「选择文件夹」或输入本地代码绝对路径')}
+                  placeholder={
+                    projWorkerIdDraft
+                      ? t('点击「浏览远端目录」或输入远端主机绝对路径（如 /workspace/repo）')
+                      : t('点击「选择文件夹」或输入本地代码绝对路径')
+                  }
                   className="w-full h-[38px] px-3.5 bg-white border border-[#DEE0E3] rounded-xl text-[13px] font-mono text-[#1F2329] outline-none focus:border-[#245BDB]"
                 />
+                {renderRemoteDirBrowser()}
               </div>
 
               <p className="text-xs text-[#8F959E] leading-relaxed">
@@ -803,12 +981,44 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
                 </div>
 
                 <div className="space-y-1.5">
+                  <label htmlFor="edit-project-worker-host" className="block font-medium text-[#4E5969]">
+                    {t('执行主机')}
+                  </label>
+                  <select
+                    id="edit-project-worker-host"
+                    value={projWorkerIdDraft}
+                    onChange={(e) => {
+                      setProjWorkerIdDraft(e.target.value)
+                      setRemoteDirListing(null)
+                    }}
+                    className="w-full h-[38px] px-3 bg-white border border-[#DEE0E3] rounded-xl text-[13px] text-[#1F2329] outline-none focus:border-[#245BDB]"
+                  >
+                    <option value="">{t('本机（主控）')}</option>
+                    {remoteWorkers.map((worker) => (
+                      <option key={worker.id} value={worker.id}>
+                        {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
                     <label htmlFor="edit-project-root-path" className="font-medium text-[#4E5969]">
-                      {t('本地代码目录')}
+                      {projWorkerIdDraft ? t('远端代码目录') : t('本地代码目录')}
                       <span className="text-[#DC2626] ml-0.5">*</span>
                     </label>
-                    {onSelectProjectDirectory && (
+                    {projWorkerIdDraft ? (
+                      <button
+                        type="button"
+                        disabled={loadingRemoteDir}
+                        onClick={() => void handleBrowseRemoteDirectory()}
+                        className="inline-flex items-center gap-1 text-xs text-[#245BDB] hover:underline font-medium cursor-pointer disabled:opacity-50"
+                      >
+                        {loadingRemoteDir ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FolderOpen className="w-3.5 h-3.5" />}
+                        <span>{t('浏览远端目录')}</span>
+                      </button>
+                    ) : onSelectProjectDirectory ? (
                       <button
                         type="button"
                         onClick={() => void handleBrowseDirectory()}
@@ -817,7 +1027,7 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
                         <FolderOpen className="w-3.5 h-3.5" />
                         <span>{t('选择文件夹')}</span>
                       </button>
-                    )}
+                    ) : null}
                   </div>
                   <input
                     id="edit-project-root-path"
@@ -826,6 +1036,7 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
                     onChange={(e) => setProjPathDraft(e.target.value)}
                     className="w-full h-[38px] px-3.5 bg-white border border-[#DEE0E3] rounded-xl text-[13px] font-mono text-[#1F2329] outline-none focus:border-[#245BDB]"
                   />
+                  {renderRemoteDirBrowser()}
                 </div>
               </div>
             </div>
@@ -874,7 +1085,18 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
 
           <div className="flex-1 min-h-0 overflow-y-auto px-6 @max-[620px]:px-4">
             <dl className="py-3 grid grid-cols-[max-content_minmax(0,1fr)] gap-y-2 gap-x-5 text-xs leading-5 [overflow-wrap:anywhere]">
-              <dt className="text-text-secondary">{t('本地代码目录')}</dt>
+              <dt className="text-text-secondary">{t('执行主机')}</dt>
+              <dd className="flex items-center gap-1.5">
+                {project.workerId ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-[1px] rounded bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] font-medium">
+                    <Server className="w-3 h-3" />
+                    <span>{project.workerName || project.workerId}</span>
+                  </span>
+                ) : (
+                  <span>{t('本机（主控）')}</span>
+                )}
+              </dd>
+              <dt className="text-text-secondary">{project.workerId ? t('远端代码目录') : t('本地代码目录')}</dt>
               <dd className="font-mono break-all">{project.rootPath}</dd>
               <dt className="text-text-secondary">{t('代码平台')}</dt>
               <dd>{remoteBadge || (project.isGitRepo === false ? t('非 Git 目录') : t('本地 Git 仓库'))}</dd>
@@ -1170,6 +1392,14 @@ export function ProjectWorkflowSettings(props: ProjectWorkflowSettingsProps) {
                     className="flex-1 min-w-0 h-8 pr-2 flex items-center gap-2 text-left cursor-pointer"
                   >
                     <span className="truncate text-[13px] font-medium">{project.name}</span>
+                    {project.workerId && (
+                      <span
+                        title={t('远端工作机：{0}', project.workerName || project.workerId)}
+                        className="ml-auto shrink-0 px-1 py-0 text-[10px] rounded bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] max-w-[72px] truncate"
+                      >
+                        {project.workerName || 'SSH'}
+                      </span>
+                    )}
                   </button>
                 </div>
                 {expanded && (

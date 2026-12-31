@@ -20,6 +20,7 @@ export function MobileTaskSummary({ row }: { row: GanttRow }) {
   const { tone, icon: Icon, label } = taskStyles[row.status]
   const metadata = [
     row.projectName,
+    row.workerName,
     row.priority ?? 'P1',
     row.tool && formatCliToolLabel(row.tool),
     row.tagName && !row.taskTitle.includes(row.tagName) && '#' + row.tagName

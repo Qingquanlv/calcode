@@ -59,6 +59,7 @@ export function calendarAutomationForSave(
 ): CalendarEventAutomationInput | null {
   if (
     input.projectId ||
+    input.workerId ||
     input.tagId ||
     input.agentTool ||
     input.priority !== undefined ||
@@ -108,7 +109,9 @@ export function resolveReopenedRunState(
 export function canReuseCalendarWorktree(
   previous: CalendarEventAutomation, next: CalendarEventAutomationInput
 ): boolean {
-  return next.createWorktree && previous.projectPath === (next.projectPath ?? null) &&
+  return next.createWorktree &&
+    (previous.workerId ?? null) === (next.workerId ?? null) &&
+    previous.projectPath === (next.projectPath ?? null) &&
     previous.baseBranch === (next.baseBranch ?? null)
 }
 

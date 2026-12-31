@@ -42,20 +42,23 @@ const DEFAULT_TICK_INTERVAL_MS = 15_000
 const pausedReason = () => t('自动派发已暂停，等待恢复')
 
 function workDirKeyOf(automation: CalendarEventAutomation): string {
+  const hostScope = automation.workerId ? `worker:${automation.workerId}:` : 'local:'
   // Isolated per-subtask Worktrees run in parallel without blocking each other;
-  // only executions sharing the same working directory serialize.
+  // only executions sharing the same working directory on the same host serialize.
   if (automation.createWorktree) {
-    return automation.worktreePath
-      ? automation.worktreePath.toLowerCase()
-      : `worktree:${automation.eventId}`
+    return `${hostScope}${
+      automation.worktreePath
+        ? automation.worktreePath.toLowerCase()
+        : `worktree:${automation.eventId}`
+    }`
   }
-  return (
+  return `${hostScope}${(
     automation.worktreePath ||
     automation.projectPath ||
     automation.projectId ||
     automation.projectName ||
     '__global__'
-  ).toLowerCase()
+  ).toLowerCase()}`
 }
 
 export interface CalendarSessionSchedulerDeps {
@@ -865,6 +868,7 @@ export class CalendarSessionScheduler {
       const project = automation.projectId
         ? this.deps.cache.getProjectById(automation.projectId)
         : null
+      const effectiveWorkerId = project?.workerId ?? automation.workerId ?? null
       let workingDir = project?.rootPath ?? automation.projectPath ?? null
       const agentTool = automation.agentTool
       let worktreeBranch: string | null = null
@@ -887,6 +891,7 @@ export class CalendarSessionScheduler {
           projectName: project?.name ?? ev.projectName ?? automation.projectName ?? undefined,
           taskTitle: ev.title,
           baseBranch: automation.baseBranch.trim(),
+          workerId: effectiveWorkerId,
           now,
           previous: automation.worktreePath && automation.worktreeBranch
             ? { worktreePath: automation.worktreePath, branchName: automation.worktreeBranch }
@@ -1023,19 +1028,19 @@ export class CalendarSessionScheduler {
       })
       const resolvedExecutionSkill = effectiveExecutionSkillId
         ? (resolveExecutionSkillById(effectiveExecutionSkillId, {
-            projectRootPath: project?.rootPath ?? workingDir
+            projectRootPath: effectiveWorkerId ? null : (project?.rootPath ?? workingDir)
           }) ?? { id: effectiveExecutionSkillId })
         : null
       const effectiveDeliveryMode =
         automation.deliveryMode ?? boundListener?.deliveryMode ?? project?.deliveryMode ?? 'local_only'
 
-      const preallocatedRunId = this.deps.detachedRunner ? randomUUID() : undefined
+      const preallocatedRunId = !effectiveWorkerId && this.deps.detachedRunner ? randomUUID() : undefined
       if (preallocatedRunId) {
         cache.updateCalendarAutomationRuntime(currentId() ?? ev.eventId, { activeRunId: preallocatedRunId })
       }
       let sharedTagDir: { tagName: string; dirPath: string; existingFiles?: string[] } | null = null
       const extraWritableDirs: string[] = []
-      if (automation.tagId) {
+      if (automation.tagId && !effectiveWorkerId) {
         try {
           const dirPath = ensureTagSharedDir(automation.tagId, this.deps.tagSharedBaseDir)
           const existingFiles = listTagSharedFiles(automation.tagId, this.deps.tagSharedBaseDir)
@@ -1076,6 +1081,7 @@ export class CalendarSessionScheduler {
           completedPrerequisites
         }),
         cwd: workingDir,
+        workerId: effectiveWorkerId,
         model: automation.agentModel,
         effort: automation.agentEffort,
         launchKey,

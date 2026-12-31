@@ -10,7 +10,9 @@ import {
   CheckCircle2,
   ChevronDown,
   Clock,
+  CornerLeftUp,
   Folder,
+  FolderGit2,
   FolderOpen,
   FolderPlus,
   GitBranch,
@@ -20,6 +22,7 @@ import {
   Plus,
   Repeat,
   Search,
+  Server,
   SlidersHorizontal,
   Sparkles,
   Tag,
@@ -39,6 +42,8 @@ import type {
   GitBranchListResult,
   ProjectDeliveryMode,
   ProjectRecord,
+  RemoteDirectoryListResult,
+  RemoteWorkerSummary,
   TagRecord,
   TaskPriority,
   UpdateCalendarEventInput
@@ -84,6 +89,7 @@ export interface CalendarEventModalProps {
   automationsByEventId?: Record<string, CalendarEventAutomation>
   completedManualEventIds?: readonly string[]
   agentLaunchOptions: AgentLaunchOption[]
+  initialRemoteWorkers?: RemoteWorkerSummary[]
   onPickProjectFolder: () => Promise<ProjectRecord | null>
   onGoToAddProject?: () => void
   onCreateTag?: (input: {
@@ -174,6 +180,7 @@ export function CalendarEventModal({
   automationsByEventId = {},
   completedManualEventIds = [],
   agentLaunchOptions,
+  initialRemoteWorkers,
   onPickProjectFolder,
   onGoToAddProject,
   onCreateTag,
@@ -193,6 +200,9 @@ export function CalendarEventModal({
   } : null
   const savedAutomation = savedEvent ? initialAutomation : null
   const savedProjectId = savedAutomation?.projectId ?? null
+  const savedInitialProj = savedProjectId ? projects.find((p) => p.id === savedProjectId) ?? null : null
+  const savedWorkerId = savedInitialProj ? (savedInitialProj.workerId ?? null) : (savedAutomation?.workerId ?? null)
+  const savedRemoteCwd = !savedProjectId && savedWorkerId ? (savedAutomation?.projectPath ?? '') : ''
   const savedPriority: TaskPriority = savedAutomation?.priority ?? 'P1'
   // Preserves plain-text projectName for existing synced events whose project folder hasn't been linked yet
   const savedUnlinkedName = savedProjectId ? null : savedEvent?.projectName || savedAutomation?.projectName || null
@@ -201,6 +211,11 @@ export function CalendarEventModal({
     agentModel: savedAutomation?.agentModel ?? null,
     agentEffort: savedAutomation?.agentEffort ?? null
   }
+  const [remoteWorkers, setRemoteWorkers] = useState<RemoteWorkerSummary[]>(initialRemoteWorkers ?? [])
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(savedWorkerId)
+  const [remoteCwdDraft, setRemoteCwdDraft] = useState<string>(savedRemoteCwd)
+  const [remoteDirListing, setRemoteDirListing] = useState<RemoteDirectoryListResult | null>(null)
+  const [loadingRemoteDir, setLoadingRemoteDir] = useState(false)
   const [selectedProjectId, setSelectedProjectId] = useState(savedProjectId)
   const [unlinkedProjectName, setUnlinkedProjectName] = useState(savedUnlinkedName)
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
@@ -268,6 +283,34 @@ export function CalendarEventModal({
     () => (isOpen && selectedProjectId ? projects.find((p) => p.id === selectedProjectId) ?? null : null),
     [isOpen, projects, selectedProjectId]
   )
+
+  const selectedWorker = useMemo(
+    () => (isOpen && selectedWorkerId ? remoteWorkers.find((w) => w.id === selectedWorkerId) ?? null : null),
+    [isOpen, remoteWorkers, selectedWorkerId]
+  )
+
+  const hostMatchingProjects = useMemo(
+    () => (isOpen ? projects.filter((p) => (p.workerId ?? null) === selectedWorkerId) : []),
+    [isOpen, projects, selectedWorkerId]
+  )
+
+  const otherHostProjects = useMemo(
+    () => (isOpen ? projects.filter((p) => (p.workerId ?? null) !== selectedWorkerId) : []),
+    [isOpen, projects, selectedWorkerId]
+  )
+
+  const effectiveAgentLaunchOptions = useMemo(() => {
+    if (!selectedWorker) return agentLaunchOptions
+    const hasRemoteTools =
+      selectedWorker.runtime.status === 'connected' || selectedWorker.runtime.detectedTools.length > 0
+    return agentLaunchOptions.map((opt) => {
+      if (opt.tool === 'antigravity') {
+        return { ...opt, detected: false }
+      }
+      if (!hasRemoteTools) return opt
+      return { ...opt, detected: selectedWorker.runtime.detectedTools.includes(opt.tool) }
+    })
+  }, [agentLaunchOptions, selectedWorker])
 
   const selectedTag = useMemo(
     () => (isOpen && selectedTagId ? tags.find((tag) => tag.id === selectedTagId) ?? null : null),
@@ -366,13 +409,13 @@ export function CalendarEventModal({
   const agentLauncherPickerElement = useMemo(
     () => (
       <AgentLauncherPicker
-        options={agentLaunchOptions}
+        options={effectiveAgentLaunchOptions}
         value={agentSelection}
         disabled={agentPickerDisabled}
         onChange={handleAgentChange}
       />
     ),
-    [agentLaunchOptions, agentSelection, agentPickerDisabled, handleAgentChange]
+    [effectiveAgentLaunchOptions, agentSelection, agentPickerDisabled, handleAgentChange]
   )
 
   const effectiveProjectName = selectedProject?.name ?? unlinkedProjectName ?? ''
@@ -393,6 +436,9 @@ export function CalendarEventModal({
     setSpan('thisEvent')
     setTriggeringNow(false)
     setSelectedProjectId(savedProjectId)
+    setSelectedWorkerId(savedWorkerId)
+    setRemoteCwdDraft(savedRemoteCwd)
+    setRemoteDirListing(null)
     setUnlinkedProjectName(savedUnlinkedName)
     setSelectedTagId(savedAutomation?.tagId ?? null)
     setFallbackTagName(savedAutomation?.tagName ?? null)
@@ -443,6 +489,24 @@ export function CalendarEventModal({
     selectedProjectId,
     isOpen
   )
+
+  // Load remote workers whenever modal opens
+  useEffect(() => {
+    if (!isOpen || initialRemoteWorkers !== undefined || typeof window === 'undefined') return
+    let cancelled = false
+    void window.api?.listRemoteWorkers?.()
+      .then((list) => {
+        if (!cancelled) setRemoteWorkers(list)
+      })
+      .catch(() => undefined)
+    const unsub = window.api?.onRemoteWorkersUpdated?.((list) => {
+      if (!cancelled) setRemoteWorkers(list)
+    })
+    return () => {
+      cancelled = true
+      unsub?.()
+    }
+  }, [isOpen, initialRemoteWorkers])
 
   // Load Git branches when a project is selected
   useEffect(() => {
@@ -651,6 +715,39 @@ export function CalendarEventModal({
     }
   }
 
+  const handleSelectWorkerHost = (nextWorkerId: string | null) => {
+    setSelectedWorkerId(nextWorkerId)
+    setRemoteDirListing(null)
+    if (selectedProject && (selectedProject.workerId ?? null) !== nextWorkerId) {
+      setSelectedProjectId(null)
+      setUnlinkedProjectName(null)
+      setCreateWorktree(false)
+      setBaseBranch('')
+    }
+    if (!nextWorkerId) {
+      setRemoteCwdDraft('')
+    }
+  }
+
+  const handleBrowseRemoteDirectory = async (dirPath?: string | null) => {
+    if (!selectedWorkerId || !window.api?.listRemoteWorkerDirectory) return
+    setLoadingRemoteDir(true)
+    try {
+      const res = await window.api.listRemoteWorkerDirectory({
+        workerId: selectedWorkerId,
+        dirPath: dirPath ?? (remoteCwdDraft.trim() || null)
+      })
+      setRemoteDirListing(res)
+      if (!res.ok && res.error) {
+        setError(res.error)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('无法浏览远程目录'))
+    } finally {
+      setLoadingRemoteDir(false)
+    }
+  }
+
   const buildAutomationPayload = (startAt: number): CalendarEventAutomationInput | null => {
     const shouldResetStatus =
       Boolean(initialAutomation) &&
@@ -661,7 +758,8 @@ export function CalendarEventModal({
     return calendarAutomationForSave({
       projectId: selectedProjectId,
       projectName: effectiveProjectName || null,
-      projectPath: selectedProject?.rootPath ?? null,
+      projectPath: selectedProject?.rootPath ?? (selectedWorkerId ? remoteCwdDraft.trim() || null : null),
+      workerId: selectedWorkerId,
       tagId: selectedTagId,
       tagName: selectedTag?.name ?? fallbackTagName ?? null,
       priority: priority !== 'P1' || savedAutomation ? priority : undefined,
@@ -784,6 +882,8 @@ export function CalendarEventModal({
     : projectDefaultExecutionSkill
   const launchChanged =
     selectedProjectId !== savedProjectId ||
+    selectedWorkerId !== savedWorkerId ||
+    (!selectedProjectId && (remoteCwdDraft.trim() || '') !== savedRemoteCwd.trim()) ||
     unlinkedProjectName !== savedUnlinkedName ||
     selectedTagId !== (savedAutomation?.tagId ?? null) ||
     priority !== savedPriority ||
@@ -885,6 +985,51 @@ export function CalendarEventModal({
           )}
 
           {!reviewScope && <>
+          {/* Execution Host Selector (Local Primary vs Remote SSH Workers) */}
+          {(remoteWorkers.length > 0 || selectedWorkerId) && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="calendar-task-worker-host" className="font-medium text-[#646A73] inline-flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5 text-[#8F959E]" />
+                  <span>{t('执行主机')}</span>
+                </label>
+                {selectedWorker && selectedWorker.runtime.status === 'connected' && selectedWorker.runtime.detectedTools.length > 0 && (
+                  <span className="text-[10.5px] text-[#047857] truncate max-w-[260px]">
+                    {t(
+                      '可用智能体：{0}',
+                      selectedWorker.runtime.detectedTools.map((tool) => TOOL_LABELS[tool] ?? tool).join(' / ')
+                    )}
+                  </span>
+                )}
+              </div>
+              <select
+                id="calendar-task-worker-host"
+                data-task-worker-select=""
+                disabled={agentPickerDisabled}
+                value={selectedWorkerId ?? ''}
+                onChange={(e) => handleSelectWorkerHost(e.target.value || null)}
+                className="w-full h-[36px] px-2.5 rounded-lg border border-[#DEE0E3] bg-white text-xs text-[#1F2329] outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7] disabled:cursor-not-allowed cursor-pointer"
+              >
+                <option value="">{t('本机（主控）')}</option>
+                {selectedWorkerId && !remoteWorkers.some((w) => w.id === selectedWorkerId) && (
+                  <option value={selectedWorkerId}>
+                    {savedAutomation?.workerName || selectedWorkerId}
+                  </option>
+                )}
+                {remoteWorkers.map((worker) => (
+                  <option key={worker.id} value={worker.id}>
+                    {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
+                  </option>
+                ))}
+              </select>
+              {selectedWorker && selectedWorker.runtime.status !== 'connected' && (
+                <p className="text-[10.5px] text-[#B45309]">
+                  {t('该工作机当前未连接，任务触发时将尝试自动重连。')}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Project Selector (Orca-inspired) */}
           <div className="space-y-1" ref={projectMenuRef}>
             <div className="flex items-center justify-between">
@@ -924,6 +1069,11 @@ export function CalendarEventModal({
                         {effectiveProjectName.slice(0, 1)}
                       </span>
                       <span className="font-medium text-[#1F2329] shrink-0">{effectiveProjectName}</span>
+                      {selectedProject?.workerId && (
+                        <span className="px-1 py-0 rounded bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] text-[10px] font-medium shrink-0 max-w-[84px] truncate">
+                          {selectedProject.workerName || 'SSH'}
+                        </span>
+                      )}
                       <span className="text-[11px] text-[#8F959E] truncate">
                         {selectedProject ? shortenPath(selectedProject.rootPath) : t('未关联本地文件夹')}
                       </span>
@@ -967,8 +1117,13 @@ export function CalendarEventModal({
                   </button>
 
                   {projects.length > 0 && (
-                    <div className="max-h-[168px] overflow-y-auto space-y-0.5 pt-0.5">
-                      {projects.map((proj) => {
+                    <div className="max-h-[196px] overflow-y-auto space-y-0.5 pt-0.5">
+                      {remoteWorkers.length > 0 && hostMatchingProjects.length > 0 && otherHostProjects.length > 0 && (
+                        <div className="px-2 py-0.5 text-[10px] font-medium text-[#8F959E]">
+                          {t('当前主机项目')}
+                        </div>
+                      )}
+                      {hostMatchingProjects.map((proj) => {
                         const style = getProjectPillStyle(proj.name)
                         const isSelected = selectedProjectId === proj.id
                         return (
@@ -977,6 +1132,9 @@ export function CalendarEventModal({
                             type="button"
                             onClick={() => {
                               setSelectedProjectId(proj.id)
+                              setSelectedWorkerId(proj.workerId ?? null)
+                              setRemoteCwdDraft('')
+                              setRemoteDirListing(null)
                               setUnlinkedProjectName(null)
                               setProjectMenuOpen(false)
                             }}
@@ -1000,6 +1158,11 @@ export function CalendarEventModal({
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5">
                                   <span className="truncate">{proj.name}</span>
+                                  {proj.workerId && (
+                                    <span className="px-1 py-0 rounded bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] text-[9px] shrink-0 max-w-[72px] truncate">
+                                      {proj.workerName || 'SSH'}
+                                    </span>
+                                  )}
                                   {proj.isGitRepo && (
                                     <span className="px-1 py-0.2 rounded bg-[#F2F3F5] text-[9px] text-[#646A73] shrink-0">
                                       Git
@@ -1015,6 +1178,69 @@ export function CalendarEventModal({
                           </button>
                         )
                       })}
+                      {otherHostProjects.length > 0 && (
+                        <>
+                          {remoteWorkers.length > 0 && (
+                            <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-[#8F959E]">
+                              {t('其他主机项目')}
+                            </div>
+                          )}
+                          {otherHostProjects.map((proj) => {
+                            const style = getProjectPillStyle(proj.name)
+                            const isSelected = selectedProjectId === proj.id
+                            return (
+                              <button
+                                key={proj.id}
+                                type="button"
+                                disabled={agentPickerDisabled && (proj.workerId ?? null) !== selectedWorkerId}
+                                onClick={() => {
+                                  setSelectedProjectId(proj.id)
+                                  setSelectedWorkerId(proj.workerId ?? null)
+                                  setRemoteCwdDraft('')
+                                  setRemoteDirListing(null)
+                                  setUnlinkedProjectName(null)
+                                  setProjectMenuOpen(false)
+                                }}
+                                className={`w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                                  isSelected
+                                    ? 'bg-[#F0F2F5] text-[#1F2329] font-medium'
+                                    : 'text-[#1F2329] hover:bg-[#F5F6F7]'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    style={{
+                                      backgroundColor: style.bg,
+                                      color: style.text,
+                                      borderColor: style.border
+                                    }}
+                                    className="w-5 h-5 rounded-md border text-[10px] font-semibold inline-flex items-center justify-center shrink-0 uppercase"
+                                  >
+                                    {proj.name.slice(0, 1)}
+                                  </span>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="truncate">{proj.name}</span>
+                                      <span className="px-1 py-0 rounded bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] text-[9px] shrink-0 max-w-[72px] truncate">
+                                        {proj.workerId ? (proj.workerName || 'SSH') : t('本机')}
+                                      </span>
+                                      {proj.isGitRepo && (
+                                        <span className="px-1 py-0.2 rounded bg-[#F2F3F5] text-[9px] text-[#646A73] shrink-0">
+                                          Git
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[10px] text-[#8F959E] truncate">
+                                      {shortenPath(proj.rootPath)}
+                                    </div>
+                                  </div>
+                                </div>
+                                {isSelected && <Check className="w-3.5 h-3.5 text-[#245BDB] shrink-0" />}
+                              </button>
+                            )
+                          })}
+                        </>
+                      )}
                     </div>
                   )}
 
@@ -1031,6 +1257,119 @@ export function CalendarEventModal({
               )}
             </div>
           </div>
+
+          {/* Direct remote working directory picker when a remote host is chosen without binding a project */}
+          {selectedWorkerId && !selectedProjectId && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="calendar-task-remote-cwd" className="font-medium text-[#646A73]">
+                  {t('远端工作目录（可选）')}
+                </label>
+                {!agentPickerDisabled && (
+                  <button
+                    type="button"
+                    disabled={loadingRemoteDir}
+                    onClick={() => void handleBrowseRemoteDirectory()}
+                    className="inline-flex items-center gap-1 text-[11px] text-[#245BDB] hover:underline font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingRemoteDir ? <Loader2 className="w-3 h-3 animate-spin" /> : <FolderOpen className="w-3 h-3" />}
+                    <span>{t('浏览远端目录')}</span>
+                  </button>
+                )}
+              </div>
+              <input
+                id="calendar-task-remote-cwd"
+                data-task-remote-cwd=""
+                type="text"
+                disabled={agentPickerDisabled}
+                value={remoteCwdDraft}
+                onChange={(e) => setRemoteCwdDraft(e.target.value)}
+                placeholder={t('留空则默认在远端用户主目录执行（如 /workspace/repo）')}
+                className="w-full h-[34px] px-2.5 rounded-lg border border-[#DEE0E3] bg-white font-mono text-[11.5px] text-[#1F2329] outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7]"
+              />
+              {remoteDirListing && (
+                <div className="rounded-lg border border-[#DEE0E3] bg-[#FAFBFC] p-2.5 space-y-2 text-[11px]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-[#1F2329] truncate" title={remoteDirListing.currentPath}>
+                      {remoteDirListing.currentPath || '~'}
+                    </span>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {remoteDirListing.parentPath && (
+                        <button
+                          type="button"
+                          disabled={loadingRemoteDir}
+                          onClick={() => void handleBrowseRemoteDirectory(remoteDirListing.parentPath)}
+                          className="h-6 px-1.5 rounded border border-[#DEE0E3] bg-white hover:bg-[#F5F6F7] text-[#4E5969] inline-flex items-center gap-0.5 cursor-pointer"
+                        >
+                          <CornerLeftUp className="w-3 h-3" />
+                          <span>{t('上一级')}</span>
+                        </button>
+                      )}
+                      {remoteDirListing.ok && remoteDirListing.currentPath && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRemoteCwdDraft(remoteDirListing.currentPath)
+                            setRemoteDirListing(null)
+                          }}
+                          className="h-6 px-2 rounded bg-[#245BDB] hover:bg-[#1E4EC2] text-white font-medium cursor-pointer"
+                        >
+                          {t('选择当前目录')}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setRemoteDirListing(null)}
+                        className="h-6 px-1.5 rounded text-[#646A73] hover:text-[#1F2329] cursor-pointer"
+                      >
+                        {t('关闭')}
+                      </button>
+                    </div>
+                  </div>
+                  {remoteDirListing.error ? (
+                    <div className="text-[#B42318]">{remoteDirListing.error}</div>
+                  ) : remoteDirListing.entries.length === 0 ? (
+                    <div className="text-[#8F959E] py-1">{t('当前目录下没有子文件夹')}</div>
+                  ) : (
+                    <div className="max-h-36 overflow-y-auto divide-y divide-[#EBEDF0] rounded border border-[#EBEDF0] bg-white">
+                      {remoteDirListing.entries.map((entry) => (
+                        <div key={entry.path} className="flex items-center justify-between gap-2 px-2 py-1 hover:bg-[#F5F8FF]">
+                          <button
+                            type="button"
+                            disabled={loadingRemoteDir}
+                            onClick={() => void handleBrowseRemoteDirectory(entry.path)}
+                            className="min-w-0 flex-1 flex items-center gap-1.5 text-left text-[#1F2329] cursor-pointer"
+                          >
+                            {entry.isGitRepo ? (
+                              <FolderGit2 className="w-3 h-3 text-[#245BDB] shrink-0" />
+                            ) : (
+                              <Folder className="w-3 h-3 text-[#8F959E] shrink-0" />
+                            )}
+                            <span className="truncate font-mono">{entry.name}</span>
+                            {entry.isGitRepo && (
+                              <span className="px-1 rounded bg-[#EFF6FF] text-[#1D4ED8] text-[9.5px] shrink-0">
+                                Git
+                              </span>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRemoteCwdDraft(entry.path)
+                              setRemoteDirListing(null)
+                            }}
+                            className="text-[#245BDB] hover:underline shrink-0 cursor-pointer"
+                          >
+                            {t('选择')}
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
 
           {/* Lightweight Tag Selector (backed by tags) */}
           <div className="space-y-1 relative" ref={tagMenuRef}>

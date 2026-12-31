@@ -52,6 +52,7 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'listTriageQueue', scope: 'read' },
   { method: 'getQuotaSnapshot', scope: 'read' },
   { method: 'refreshQuota', scope: 'read' },
+  { method: 'listRemoteWorkers', scope: 'read' },
 
   // Operational business mutations
   { method: 'setGanttCompletion', scope: 'operate', sensitive: true, idempotent: true },
@@ -118,7 +119,8 @@ export const REMOTE_SSE_EVENT_CHANNELS: ReadonlySet<string> = new Set([
   IPC_EVENTS.onTaskChatProgress,
   IPC_EVENTS.onSessionChatStream,
   IPC_EVENTS.onSessionUpdated,
-  IPC_EVENTS.onBoardUpdated
+  IPC_EVENTS.onBoardUpdated,
+  IPC_EVENTS.onRemoteWorkersUpdated
 ])
 
 export function getRemoteChannelPolicy(channel: string): RemoteChannelPolicy | null {

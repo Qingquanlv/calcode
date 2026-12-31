@@ -11,8 +11,34 @@ import {
 } from '../../shared/types'
 import type { RunInTransaction } from './schema'
 
-const PROJECT_COLUMNS =
-  "id, name, root_path AS rootPath, pre_run_prompt AS preRunPrompt, execution_skill AS executionSkill, COALESCE(delivery_mode, 'local_only') AS deliveryMode, created_at AS createdAt, updated_at AS updatedAt"
+const PROJECT_SELECT = `
+  p.id,
+  p.name,
+  p.root_path AS rootPath,
+  p.worker_id AS workerId,
+  rw.name AS workerName,
+  p.pre_run_prompt AS preRunPrompt,
+  p.execution_skill AS executionSkill,
+  COALESCE(p.delivery_mode, 'local_only') AS deliveryMode,
+  p.created_at AS createdAt,
+  p.updated_at AS updatedAt
+`
+
+function normalizeProjectRootPath(rawPath: string, workerId: string | null): string {
+  const trimmed = rawPath.trim()
+  if (!workerId) {
+    return resolve(trimmed)
+  }
+  // Keep remote POSIX or Windows paths intact without local OS path.resolve() corruption.
+  if (trimmed === '/' || /^[a-zA-Z]:[\\/]?$/.test(trimmed)) return trimmed
+  return trimmed.replace(/[\\/]+$/, '')
+}
+
+function projectPathBasename(rootPath: string, workerId: string | null): string {
+  if (!workerId) return basename(rootPath) || rootPath
+  const parts = rootPath.split(/[\\/]/).filter(Boolean)
+  return parts[parts.length - 1] || rootPath
+}
 
 export interface ProjectTagRepositoryDeps {
   runInTransaction: RunInTransaction
@@ -50,6 +76,8 @@ export class ProjectTagRepository {
   private mapProjectRow(row: ProjectRecord): ProjectRecord {
     return {
       ...row,
+      workerId: row.workerId?.trim() || null,
+      workerName: row.workerName?.trim() || null,
       preRunPrompt: row.preRunPrompt?.trim() || null,
       executionSkill: row.executionSkill?.trim() || null,
       deliveryMode: isProjectDeliveryMode(row.deliveryMode) ? row.deliveryMode : 'local_only'
@@ -59,7 +87,10 @@ export class ProjectTagRepository {
   listProjects(): ProjectRecord[] {
     const rows = this.db
       .prepare(`
-      SELECT ${PROJECT_COLUMNS} FROM projects ORDER BY updated_at DESC, name
+      SELECT ${PROJECT_SELECT}
+      FROM projects p
+      LEFT JOIN remote_workers rw ON rw.id = p.worker_id
+      ORDER BY p.updated_at DESC, p.name
     `)
       .all() as unknown as ProjectRecord[]
     return rows.map((row) => this.mapProjectRow(row))
@@ -67,34 +98,48 @@ export class ProjectTagRepository {
 
   getProjectById(id: string): ProjectRecord | null {
     const row = this.db
-      .prepare(`SELECT ${PROJECT_COLUMNS} FROM projects WHERE id = ?`)
+      .prepare(`
+      SELECT ${PROJECT_SELECT}
+      FROM projects p
+      LEFT JOIN remote_workers rw ON rw.id = p.worker_id
+      WHERE p.id = ?
+    `)
       .get(id) as unknown as ProjectRecord | undefined
     return row ? this.mapProjectRow(row) : null
   }
 
   /** Reopening a project preserves its ID, creation date and previously chosen name. */
-  upsertProjectByPath(rawPath: string, customName?: string): ProjectRecord {
-    const rootPath = resolve(rawPath.trim())
+  upsertProjectByPath(rawPath: string, customName?: string, workerId?: string | null): ProjectRecord {
+    const cleanWorkerId = workerId?.trim() || null
+    const rootPath = normalizeProjectRootPath(rawPath, cleanWorkerId)
     const now = Date.now()
     const name = customName?.trim() || null
-    const row = this.db
-      .prepare(`
-      INSERT INTO projects (id, name, root_path, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?)
-      ON CONFLICT(root_path) DO UPDATE SET
-        name = COALESCE(?, projects.name),
-        updated_at = excluded.updated_at
-      RETURNING ${PROJECT_COLUMNS}
-    `)
-      .get(
-        `proj-${randomUUID().slice(0, 12)}`,
-        name || basename(rootPath) || rootPath,
-        rootPath,
-        now,
-        now,
-        name
-      ) as unknown as ProjectRecord
-    return this.mapProjectRow(row)
+    return this.deps.runInTransaction(() => {
+      const existing = this.db
+        .prepare(`SELECT id FROM projects WHERE COALESCE(worker_id, '') = ? AND root_path = ?`)
+        .get(cleanWorkerId ?? '', rootPath) as { id: string } | undefined
+      if (existing) {
+        this.db
+          .prepare(`UPDATE projects SET name = COALESCE(?, name), updated_at = ? WHERE id = ?`)
+          .run(name, now, existing.id)
+        return this.getProjectById(existing.id)!
+      }
+      const id = `proj-${randomUUID().slice(0, 12)}`
+      this.db
+        .prepare(`
+        INSERT INTO projects (id, name, root_path, worker_id, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `)
+        .run(
+          id,
+          name || projectPathBasename(rootPath, cleanWorkerId),
+          rootPath,
+          cleanWorkerId,
+          now,
+          now
+        )
+      return this.getProjectById(id)!
+    })
   }
 
   updateProjectWorkflow(
@@ -102,6 +147,7 @@ export class ProjectTagRepository {
     patch: {
       name?: string
       rootPath?: string
+      workerId?: string | null
       preRunPrompt?: string | null
       executionSkill?: string | null
       deliveryMode?: ProjectDeliveryMode
@@ -117,11 +163,13 @@ export class ProjectTagRepository {
       const trimmed = (val ?? '').trim()
       return trimmed ? trimmed : null
     }
+    const nextWorkerId =
+      patch.workerId !== undefined ? patch.workerId?.trim() || null : (existing.workerId ?? null)
     const nextName =
       patch.name !== undefined ? patch.name.trim() || existing.name : existing.name
     const nextRootPath =
       patch.rootPath !== undefined && patch.rootPath.trim()
-        ? resolve(patch.rootPath.trim())
+        ? normalizeProjectRootPath(patch.rootPath, nextWorkerId)
         : existing.rootPath
     const nextDeliveryMode: ProjectDeliveryMode =
       patch.deliveryMode !== undefined
@@ -131,30 +179,35 @@ export class ProjectTagRepository {
         : existing.deliveryMode ?? 'local_only'
     const now = Date.now()
     return this.deps.runInTransaction(() => {
-      if (nextRootPath !== existing.rootPath) {
+      if (nextRootPath !== existing.rootPath || nextWorkerId !== (existing.workerId ?? null)) {
         const conflict = this.db
-          .prepare(`SELECT id FROM projects WHERE root_path = ? AND id != ?`)
-          .get(nextRootPath, projectId) as { id: string } | undefined
+          .prepare(`SELECT id FROM projects WHERE COALESCE(worker_id, '') = ? AND root_path = ? AND id != ?`)
+          .get(nextWorkerId ?? '', nextRootPath, projectId) as { id: string } | undefined
         if (conflict) {
-          throw new Error(t('该本地代码目录已被其他项目绑定'))
+          throw new Error(t('该代码目录已在当前执行主机被其他项目绑定'))
         }
       }
       this.db
         .prepare(`
         UPDATE projects
-        SET name = ?, root_path = ?, pre_run_prompt = ?, execution_skill = ?, delivery_mode = ?, updated_at = ?
+        SET name = ?, root_path = ?, worker_id = ?, pre_run_prompt = ?, execution_skill = ?, delivery_mode = ?, updated_at = ?
         WHERE id = ?
       `)
         .run(
           nextName,
           nextRootPath,
+          nextWorkerId,
           normalizeText(patch.preRunPrompt, existing.preRunPrompt),
           normalizeText(patch.executionSkill, existing.executionSkill),
           nextDeliveryMode,
           now,
           projectId
         )
-      if (nextName !== existing.name || nextRootPath !== existing.rootPath) {
+      if (
+        nextName !== existing.name ||
+        nextRootPath !== existing.rootPath ||
+        nextWorkerId !== (existing.workerId ?? null)
+      ) {
         this.db
           .prepare(`
           UPDATE github_trigger_bindings
@@ -175,10 +228,10 @@ export class ProjectTagRepository {
         this.db
           .prepare(`
           UPDATE calendar_event_automation
-          SET project_name = ?, project_path = ?, updated_at = ?
+          SET project_name = ?, project_path = ?, worker_id = ?, updated_at = ?
           WHERE project_id = ?
         `)
-          .run(nextName, nextRootPath, now, projectId)
+          .run(nextName, nextRootPath, nextWorkerId, now, projectId)
         for (const row of affectedEvents) {
           this.deps.refreshCalendarTask(row.event_id)
         }
