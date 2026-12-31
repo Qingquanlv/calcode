@@ -155,10 +155,19 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   const pending = new Map<string, ReturnType<typeof inspectGit>>()
   const waiting: Array<() => void> = []
   let available = 4
-  async function inspectGit(path: string, includeRemote: boolean, key: string) {
+  async function inspectGit(
+    path: string,
+    includeRemote: boolean,
+    key: string,
+    workerId?: string | null
+  ) {
     if (available) available--
     else await new Promise<void>(resolve => waiting.push(resolve))
     try {
+      if (workerId) {
+        if (!deps.sshWorkerManager) return { isGitRepo: false, remoteSource: null }
+        return await deps.sshWorkerManager.inspectGit(workerId, path, includeRemote)
+      }
       const isGitRepo = await isGitRepository(path)
       const remoteSource = isGitRepo && includeRemote ? await resolveProjectRemoteSource(path) : null
       return { isGitRepo, remoteSource }
@@ -172,11 +181,13 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
 
   const enrichProject = async (item: ReturnType<AppCacheDb['listProjects']>[number], includeRemote = true) => {
     const path = item.rootPath
+    const scopePrefix = item.workerId ? `worker:${item.workerId}\0` : ''
     // A full check can satisfy the calendar's local-only request, never vice versa.
-    const key = includeRemote ? path : 'local\0' + path
-    let probe = pending.get(path) ?? pending.get(key)
+    const fullKey = `${scopePrefix}${path}`
+    const key = includeRemote ? fullKey : `${scopePrefix}local\0${path}`
+    let probe = pending.get(fullKey) ?? pending.get(key)
     if (!probe) {
-      probe = inspectGit(path, includeRemote, key)
+      probe = inspectGit(path, includeRemote, key, item.workerId)
       pending.set(key, probe)
     }
     return { ...item, ...(await probe) }
@@ -188,7 +199,8 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     return Promise.all(items.map(item => enrichProject(item, options?.includeRemote !== false)))
   })
 
-  const maybeProvisionAgySidecar = (proj: { name: string; rootPath: string }) => {
+  const maybeProvisionAgySidecar = (proj: { name: string; rootPath: string; workerId?: string | null }) => {
+    if (proj.workerId) return
     if (process.env.VITEST) return
     if (!isDesktopAppInstalled('antigravity')) return
     try {
@@ -213,7 +225,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   handle('createProject', async (input) => {
     const rawPath = (input.rootPath ?? '').trim()
     if (!rawPath) throw new Error(t('请绑定本地项目文件夹'))
-    const record = cache.upsertProjectByPath(rawPath, input.name)
+    const record = cache.upsertProjectByPath(rawPath, input.name, input.workerId)
     maybeProvisionAgySidecar(record)
     deps.onBoardChanged?.()
     return enrichProject(record)
@@ -223,6 +235,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     const updated = cache.updateProjectWorkflow(input.projectId, {
       name: input.name,
       rootPath: input.rootPath,
+      workerId: input.workerId,
       preRunPrompt: input.preRunPrompt,
       executionSkill: input.executionSkill,
       deliveryMode: input.deliveryMode
@@ -244,15 +257,21 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     if (!project) {
       return { isGitRepo: false, defaultBranch: null, branches: [] }
     }
+    if (project.workerId) {
+      if (!deps.sshWorkerManager) {
+        return { isGitRepo: false, defaultBranch: null, branches: [] }
+      }
+      return deps.sshWorkerManager.listGitBranches(project.workerId, project.rootPath)
+    }
     return listGitBranches(project.rootPath)
   })
 
   handle('listExecutionSkills', (projectId) => {
     const cleanId = typeof projectId === 'string' ? projectId.trim() : ''
     const project = cleanId ? cache.getProjectById(cleanId) : null
-    return discoverExecutionSkills({ projectRootPath: project?.rootPath ?? null }).map(
-      stripExecutionSkillPaths
-    )
+    return discoverExecutionSkills({
+      projectRootPath: project?.workerId ? null : (project?.rootPath ?? null)
+    }).map(stripExecutionSkillPaths)
   })
 
   handle('getAgentLaunchOptions', () => getAgentLaunchOptions(settingsStore))
@@ -299,11 +318,98 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     const nowMs = Date.now()
     const targetId = (tool: ToolType | null, sessionId: string | null) =>
       JSON.stringify([tool ?? '', sessionId ?? ''])
+    const explicitEventId = input.eventId?.trim() || undefined
+    const taskKey =
+      input.taskKey?.trim() || (explicitEventId ? cache.getTaskKeyForEvent(explicitEventId) : undefined)
+
+    if (!taskKey) {
+      const auto = explicitEventId ? cache.getCalendarAutomation(explicitEventId) : null
+      if (!explicitEventId || !auto) {
+        return {
+          ok: false,
+          status: 'not_acceptable',
+          updatedCount: 0,
+          alreadyCompletedCount: 0,
+          updatedSessions: [],
+          remainingPending: [],
+          error: t('未找到对应的任务记录')
+        }
+      }
+      if (!input.completed) {
+        if (auto.closedAt != null || auto.runState === 'completed') {
+          const reopened = cache.updateCalendarAutomationRuntime(explicitEventId, {
+            runState: resolveReopenedRunState(auto),
+            closedReason: null,
+            closedAt: null
+          })
+          if (reopened) deps.onAutomationUpdated?.(reopened)
+        }
+        calendarSessionScheduler?.requestTick?.()
+        deps.onAutomationMutated?.()
+        deps.onBoardChanged?.()
+        triageQueueService?.notifyBoardUpdated()
+        return { ok: true, status: 'reopened' }
+      }
+      if (auto.runState === 'completed') {
+        return {
+          ok: false,
+          status: 'already_completed',
+          updatedCount: 0,
+          alreadyCompletedCount: 1,
+          updatedSessions: [],
+          remainingPending: []
+        }
+      }
+      if (workTaskService) {
+        const res = await workTaskService.completeSubtask({
+          eventId: explicitEventId,
+          closedReason: 'manual_accept',
+          autoCleanIfClean: false
+        })
+        if (!res.ok) {
+          return {
+            ok: false,
+            status: 'running',
+            updatedCount: 0,
+            alreadyCompletedCount: 0,
+            updatedSessions: [],
+            remainingPending: [],
+            error: res.error || t('关闭任务失败')
+          }
+        }
+      } else {
+        const updatedAuto = cache.updateCalendarAutomationRuntime(explicitEventId, {
+          ...(auto.status === 'queued' ? { status: 'pending' } : {}),
+          runState: 'completed',
+          autoCreateSession: false,
+          closedReason: auto.closedReason ?? 'manual_accept',
+          closedAt: auto.closedAt ?? nowMs
+        })
+        if (updatedAuto) deps.onAutomationUpdated?.(updatedAuto)
+      }
+      calendarSessionScheduler?.requestTick?.()
+      deps.onAutomationMutated?.()
+      deps.onBoardChanged?.()
+      triageQueueService?.notifyBoardUpdated()
+      return {
+        ok: true,
+        status: 'completed',
+        updatedCount: 1,
+        alreadyCompletedCount: 0,
+        updatedSessions: [],
+        remainingPending: []
+      }
+    }
 
     if (!input.completed) {
       const reopenLinkedAutomation = () => {
-        const task = cache.getCalendarTask(input.taskKey)
-        const eventIds = Array.from(new Set((task?.plannedBlocks ?? []).map((b) => b.eventId)))
+        const task = cache.getCalendarTask(taskKey)
+        const eventIds = Array.from(
+          new Set([
+            ...(task?.plannedBlocks ?? []).map((b) => b.eventId),
+            ...(explicitEventId ? [explicitEventId] : [])
+          ])
+        )
         for (const evId of eventIds) {
           const auto = cache.getCalendarAutomation(evId)
           if (!auto) continue
@@ -332,15 +438,16 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
           const key = targetId(target.tool, target.sessionId)
           if (seen.has(key)) continue
           seen.add(key)
-          if (cache.getLocalCompletion(input.taskKey, target.tool, target.sessionId) !== undefined) {
-            cache.setLocalCompletion(input.taskKey, target.tool, target.sessionId, null)
+          if (cache.getLocalCompletion(taskKey, target.tool, target.sessionId) !== undefined) {
+            cache.setLocalCompletion(taskKey, target.tool, target.sessionId, null)
             updatedCount += 1
             updatedSessions.push(target)
           }
         }
         if (updatedCount > 0) {
-          cache.setLocalCompletion(input.taskKey, null, null, null)
+          cache.setLocalCompletion(taskKey, null, null, null)
           reopenLinkedAutomation()
+          orchestrator?.syncTriageRowsForTaskCompletion?.(taskKey, false, updatedSessions)
           calendarSessionScheduler?.requestTick?.()
           deps.onAutomationMutated?.()
           deps.onBoardChanged?.()
@@ -349,8 +456,9 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
         return { ok: true, status: 'reopened', updatedCount, updatedSessions }
       }
 
-      cache.setTaskLocalCompletion(input.taskKey, false, nowMs)
+      cache.setTaskLocalCompletion(taskKey, false, nowMs)
       reopenLinkedAutomation()
+      orchestrator?.syncTriageRowsForTaskCompletion?.(taskKey, false)
       calendarSessionScheduler?.requestTick?.()
       deps.onAutomationMutated?.()
       deps.onBoardChanged?.()
@@ -363,7 +471,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
     let taskRowsScanFailed = false
     if (hasListTaskRows) {
       try {
-        const rows = await orchestrator.listTaskRows(input.taskKey)
+        const rows = await orchestrator.listTaskRows(taskKey)
         if (Array.isArray(rows)) {
           taskRows = rows
         } else {
@@ -374,8 +482,8 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       }
     }
 
-    const task = cache.getCalendarTask(input.taskKey)
-    const eventId = task?.plannedBlocks[0]?.eventId
+    const task = cache.getCalendarTask(taskKey)
+    const eventId = explicitEventId || task?.plannedBlocks[0]?.eventId
     const linkedAutomation = eventId ? cache.getCalendarAutomation(eventId) : null
     const liveRowByKey = new Map<string, DashboardSubtaskSession>()
     if (taskRows) {
@@ -384,7 +492,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       }
       // A partial index can omit a bound session while still returning its siblings.
       // Keep those bindings pending until their state can be verified.
-      const bindings = cache.getBindingsForTask(input.taskKey)
+      const bindings = cache.getBindingsForTask(taskKey)
       if (linkedAutomation?.agentTool && linkedAutomation.createdSessionId) {
         bindings.push({ tool: linkedAutomation.agentTool, sessionId: linkedAutomation.createdSessionId })
       }
@@ -392,7 +500,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
         const key = targetId(tool, sessionId)
         if (liveRowByKey.has(key)) continue
         liveRowByKey.set(key, {
-          rowId: `${input.taskKey}::${tool}::${sessionId}`,
+          rowId: `${taskKey}::${tool}::${sessionId}`,
           tool,
           sessionId,
           status: 'unlinked',
@@ -425,7 +533,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
         sessionId: r.sessionId
       }))
     } else {
-      const bindings = cache.getBindingsForTask(input.taskKey)
+      const bindings = cache.getBindingsForTask(taskKey)
       requestedTargets =
         bindings.length > 0
           ? bindings.map((b) => ({ tool: b.tool, sessionId: b.sessionId }))
@@ -452,7 +560,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       // A filtered approval requires a current row, even if the scan failed.
       if (!liveRow && (taskRows !== null || input.scopeTool != null)) continue
       const alreadyLocal =
-        cache.getLocalCompletion(input.taskKey, target.tool, target.sessionId) !== undefined
+        cache.getLocalCompletion(taskKey, target.tool, target.sessionId) !== undefined
       const alreadyDone = alreadyLocal || liveRow?.status === 'completed'
       if (alreadyDone) {
         alreadyCompletedCount += 1
@@ -516,7 +624,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
         const done =
           !isRowRunning &&
           (row.status === 'completed' ||
-            localCompletions(input.taskKey, row.tool, row.sessionId) !== undefined ||
+            localCompletions(taskKey, row.tool, row.sessionId) !== undefined ||
             approvedKeySet.has(rowKey))
         const effStatus: SessionStatus = isRowRunning
           ? 'answering'
@@ -545,8 +653,8 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       allRemainingPending.push({
         rowId:
           rt.tool && rt.sessionId
-            ? `${input.taskKey}::${rt.tool}::${rt.sessionId}`
-            : `${input.taskKey}::unlinked`,
+            ? `${taskKey}::${rt.tool}::${rt.sessionId}`
+            : `${taskKey}::unlinked`,
         tool: rt.tool,
         sessionId: rt.sessionId,
         status: 'answering',
@@ -606,7 +714,7 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       }
     } else {
       for (const target of targetsToApprove) {
-        cache.setLocalCompletion(input.taskKey, target.tool, target.sessionId, nowMs)
+        cache.setLocalCompletion(taskKey, target.tool, target.sessionId, nowMs)
       }
       if (
         !linkedAutomation &&
@@ -615,10 +723,11 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
         runningTargets.length === 0 &&
         targetsToApprove.some((target) => target.tool !== null || target.sessionId !== null)
       ) {
-        cache.setLocalCompletion(input.taskKey, null, null, nowMs)
+        cache.setLocalCompletion(taskKey, null, null, nowMs)
       }
     }
 
+    orchestrator?.syncTriageRowsForTaskCompletion?.(taskKey, true, targetsToApprove)
     calendarSessionScheduler?.requestTick?.()
     deps.onAutomationMutated?.()
     deps.onBoardChanged?.()
@@ -635,6 +744,8 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
   })
 
   handle('listTags', () => cache.listTags())
+  handle('queryTags', input => cache.queryTags(input))
+  handle('queryPrerequisiteCandidates', input => cache.queryPrerequisiteCandidates(input))
   handle('upsertTag', input => {
     const tag = cache.upsertTag(input)
     deps.onBoardChanged?.()

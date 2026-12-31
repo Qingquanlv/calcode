@@ -14,6 +14,7 @@ import type { RemoteAccessService } from '../services/remote-access-service'
 import type { SessionChatService } from '../services/session-chat-service'
 import type { SettingsStore } from '../services/settings-store'
 import type { SpeechService } from '../services/speech-service'
+import type { SshWorkerManager } from '../services/ssh-worker-service'
 import type { TaskChatService } from '../services/task-chat-service'
 import type { TaskDeliveryVerifier } from '../services/task-delivery-verifier'
 import type { TriageQueueService } from '../services/triage-queue-service'
@@ -40,6 +41,7 @@ export interface RegisterIpcDeps {
   speechService?: SpeechService
   attachmentStore?: ChatAttachmentStore
   remoteAccessService?: RemoteAccessService
+  sshWorkerManager?: SshWorkerManager
   onHandlerRegistered?: (channel: string, handler: (...args: unknown[]) => unknown) => void
   onBoardChanged?: () => void
   onAutomationUpdated?: (automation: CalendarEventAutomation) => void

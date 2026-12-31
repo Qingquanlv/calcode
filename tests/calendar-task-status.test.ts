@@ -1,31 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
+import { initializeLanguage, setLanguagePreference } from '../src/shared/i18n'
 import {
-  ALL_CALENDAR_STATUS_BUCKETS,
-  countCalendarEventsByStatus,
-  filterCalendarEventsByStatus,
+  calendarTaskStatusLabel,
   resolveCalendarTaskStatus,
-  toggleCalendarStatusBucket,
-  type CalendarTaskStatusBucket
+  resolveUnifiedTaskStatus
 } from '../src/renderer/src/utils/calendar-task-status'
-import type { CalendarEventAutomation, CalendarEventItem } from '../src/shared/types'
+import type { CalendarEventAutomation, GanttRow } from '../src/shared/types'
 
-function makeEvent(eventId: string, title: string): CalendarEventItem {
-  return {
-    eventId,
-    baseEventId: eventId,
-    occurrenceAt: 1_700_000_000_000,
-    isRecurring: false,
-    title,
-    startAt: 1_700_000_000_000,
-    endAt: 1_700_000_000_000 + 3600_000,
-    calendarName: 'Work',
-    calendarType: 'local',
-    isReadOnly: false,
-    allDay: false,
-    projectName: 'calcode',
-    notes: ''
-  }
-}
+afterEach(() => initializeLanguage('system', 'zh-CN'))
 
 function makeAuto(
   eventId: string,
@@ -35,7 +17,7 @@ function makeAuto(
     eventId,
     projectId: 'proj-1',
     projectName: 'calcode',
-    projectPath: '/tmp/calcode',
+    projectPath: '/workspace/calcode',
     agentTool: 'codex',
     agentModel: null,
     agentEffort: null,
@@ -49,121 +31,214 @@ function makeAuto(
   }
 }
 
-describe('calendar-task-status', () => {
-  it('classifies manual and automated calendar events into not_started / in_progress / completed', () => {
+function makeRow(eventId: string, overrides: Partial<GanttRow> = {}): GanttRow {
+  return {
+    rowId: `tk-${eventId}::codex::sess-1`,
+    taskKey: `tk-${eventId}`,
+    projectName: 'calcode',
+    taskTitle: 'Unified status task',
+    tool: 'codex',
+    sessionId: 'sess-1',
+    sessionTitle: 'Session 1',
+    bindingSource: 'manual',
+    status: 'answered',
+    startedAt: 1_700_000_000_000,
+    endedAt: 1_700_000_060_000,
+    plannedBlocks: [
+      { eventId, startAt: 1_700_000_000_000, endAt: 1_700_003_600_000, calendarName: 'Work' }
+    ],
+    turns: [],
+    ...overrides
+  }
+}
+
+describe('unified task status state machine (shared by Gantt and Calendar)', () => {
+  it('resolves pre-session dispatch, session lifecycle, and terminal states identically without loaded rows', () => {
+    setLanguagePreference('zh-CN')
     const manualDone = new Set(['manual-done'])
 
-    // Plain manual events
+    // Unlinked manual events
     expect(resolveCalendarTaskStatus('manual-open', undefined, manualDone)).toMatchObject({
-      bucket: 'not_started',
-      detail: 'not_started'
+      kind: 'unlinked',
+      label: '未关联',
+      isTerminal: false
     })
     expect(resolveCalendarTaskStatus('manual-done', undefined, manualDone)).toMatchObject({
-      bucket: 'completed',
-      detail: 'completed'
+      kind: 'completed',
+      label: '已完成',
+      isCompleted: true,
+      isTerminal: true
     })
 
-    // Pending / queued / missed automations
+    // Pre-session auto-start dispatch states (identical to Gantt dispatch states)
     expect(resolveCalendarTaskStatus('a-pending', makeAuto('a-pending', { status: 'pending' }), manualDone)).toMatchObject({
-      bucket: 'not_started',
-      detail: 'not_started'
+      kind: 'pending_start',
+      label: '待启动'
     })
-    expect(resolveCalendarTaskStatus('a-queued', makeAuto('a-queued', { status: 'queued', runState: 'queued' }), manualDone)).toMatchObject({
-      bucket: 'not_started',
-      detail: 'queued'
+    expect(
+      resolveCalendarTaskStatus(
+        'a-queued',
+        { ...makeAuto('a-queued', { status: 'queued', runState: 'queued' }), queueReason: 'Concurrency limit' },
+        manualDone
+      )
+    ).toMatchObject({
+      kind: 'queued',
+      label: '排队中'
     })
     expect(resolveCalendarTaskStatus('a-missed', makeAuto('a-missed', { status: 'missed' }), manualDone)).toMatchObject({
-      bucket: 'not_started',
-      detail: 'missed'
+      kind: 'missed',
+      label: '已错过'
     })
-
-    // In-progress automations (running, awaiting human/review, failed/blocked)
     expect(resolveCalendarTaskStatus('a-prep', makeAuto('a-prep', { status: 'preparing' }), manualDone)).toMatchObject({
-      bucket: 'in_progress',
-      detail: 'running'
+      kind: 'preparing',
+      label: '准备工作目录',
+      isRunning: true
     })
-    expect(resolveCalendarTaskStatus('a-run', makeAuto('a-run', { status: 'created', runState: 'running' }), manualDone)).toMatchObject({
-      bucket: 'in_progress',
-      detail: 'running'
-    })
-    expect(resolveCalendarTaskStatus('a-ready', makeAuto('a-ready', { status: 'created', runState: 'ready' }), manualDone)).toMatchObject({
-      bucket: 'in_progress',
-      detail: 'needs_attention'
-    })
-    expect(resolveCalendarTaskStatus('a-wait', makeAuto('a-wait', { status: 'created', runState: 'waiting_human' }), manualDone)).toMatchObject({
-      bucket: 'in_progress',
-      detail: 'needs_attention'
+    expect(resolveCalendarTaskStatus('a-launch', makeAuto('a-launch', { status: 'running' }), manualDone)).toMatchObject({
+      kind: 'launching',
+      label: '启动中',
+      isRunning: true
     })
     expect(resolveCalendarTaskStatus('a-interrupted', makeAuto('a-interrupted', { status: 'interrupted' }), manualDone)).toMatchObject({
-      bucket: 'in_progress',
-      detail: 'needs_attention'
+      kind: 'interrupted',
+      label: '启动中断'
     })
-    expect(resolveCalendarTaskStatus('a-fail', makeAuto('a-fail', { status: 'failed', runState: 'failed' }), manualDone)).toMatchObject({
-      bucket: 'in_progress',
-      detail: 'failed'
-    })
-    expect(resolveCalendarTaskStatus('a-blocked', makeAuto('a-blocked', { status: 'created', runState: 'blocked' }), manualDone)).toMatchObject({
-      bucket: 'in_progress',
-      detail: 'failed'
+    expect(resolveCalendarTaskStatus('a-fail-launch', makeAuto('a-fail-launch', { status: 'failed', runState: 'failed' }), manualDone)).toMatchObject({
+      kind: 'launch_failed',
+      label: '启动失败'
     })
 
-    // Completed & closed (cancelled / dropped) automations
+    // Post-session fallback states (off-window calendar events)
+    expect(resolveCalendarTaskStatus('a-run', makeAuto('a-run', { status: 'created', createdSessionId: 's1', runState: 'running' }), manualDone)).toMatchObject({
+      kind: 'answering',
+      label: '回答中',
+      isRunning: true
+    })
+    expect(resolveCalendarTaskStatus('a-ready', makeAuto('a-ready', { status: 'created', createdSessionId: 's1', runState: 'ready' }), manualDone)).toMatchObject({
+      kind: 'ready_review',
+      label: '待验收',
+      readyReview: true
+    })
+    expect(resolveCalendarTaskStatus('a-wait', makeAuto('a-wait', { status: 'created', createdSessionId: 's1', runState: 'waiting_human' }), manualDone)).toMatchObject({
+      kind: 'questioning',
+      label: '反问中',
+      isQuestioning: true
+    })
+    expect(resolveCalendarTaskStatus('a-blocked', makeAuto('a-blocked', { status: 'created', createdSessionId: 's1', runState: 'blocked' }), manualDone)).toMatchObject({
+      kind: 'error',
+      label: '已报错'
+    })
+    expect(resolveCalendarTaskStatus('a-stopping', makeAuto('a-stopping', { status: 'created', createdSessionId: 's1', runState: 'stopping' }), manualDone)).toMatchObject({
+      kind: 'stopping',
+      label: '停止中',
+      isRunning: true
+    })
+
+    // Completed & cancelled / dropped terminal states
     expect(resolveCalendarTaskStatus('a-done', makeAuto('a-done', { status: 'created', runState: 'completed' }), manualDone)).toMatchObject({
-      bucket: 'completed',
-      detail: 'completed'
+      kind: 'completed',
+      label: '已完成',
+      isCompleted: true,
+      isTerminal: true
     })
     expect(resolveCalendarTaskStatus('a-cancel', makeAuto('a-cancel', { status: 'created', runState: 'cancelled' }), manualDone)).toMatchObject({
-      bucket: 'completed',
-      detail: 'closed_cancelled'
+      kind: 'cancelled',
+      label: '已取消',
+      isCancelled: true,
+      isTerminal: true
     })
     expect(resolveCalendarTaskStatus('a-drop', makeAuto('a-drop', { status: 'pending', runState: 'dropped' }), manualDone)).toMatchObject({
-      bucket: 'completed',
-      detail: 'closed_cancelled'
+      kind: 'cancelled',
+      label: '已放弃',
+      isCancelled: true,
+      isTerminal: true
     })
   })
 
-  it('toggles independent status pills cleanly and resets all on when deselecting the last active pill', () => {
-    const all = new Set<CalendarTaskStatusBucket>(ALL_CALENDAR_STATUS_BUCKETS)
+  it('keeps Gantt and Calendar identical even when stale automation.runState disagrees with live session rows', () => {
+    setLanguagePreference('zh-CN')
 
-    // Hide completed in one click
-    const hideCompleted = toggleCalendarStatusBucket(all, 'completed')
-    expect(Array.from(hideCompleted).sort()).toEqual(['in_progress', 'not_started'])
+    // Case 1: Live row is answered (not ready_review), stale automation had failed -> both show 已回答
+    const answeredRow = makeRow('ev-answered', { status: 'answered' })
+    const staleFailedAuto = makeAuto('ev-answered', {
+      status: 'created',
+      createdSessionId: 'sess-1',
+      runState: 'failed'
+    })
+    const ganttAnswered = resolveUnifiedTaskStatus({
+      eventId: 'ev-answered',
+      rows: [answeredRow],
+      automation: staleFailedAuto,
+      triageCategory: null
+    })
+    const calAnswered = resolveCalendarTaskStatus(
+      'ev-answered',
+      staleFailedAuto,
+      undefined,
+      'answered',
+      [answeredRow],
+      null
+    )
+    expect(ganttAnswered).toEqual(calAnswered)
+    expect(calAnswered.kind).toBe('answered')
+    expect(calendarTaskStatusLabel(calAnswered)).toBe('已回答')
 
-    // Narrow down to only in_progress
-    const onlyInProgress = toggleCalendarStatusBucket(hideCompleted, 'not_started')
-    expect(Array.from(onlyInProgress)).toEqual(['in_progress'])
+    // Case 2: Live row is answered + triage ready_review -> both show 待验收
+    const ganttReview = resolveUnifiedTaskStatus({
+      eventId: 'ev-review',
+      rows: [makeRow('ev-review', { status: 'answered' })],
+      automation: makeAuto('ev-review', { status: 'created', createdSessionId: 'sess-1', runState: 'ready' }),
+      triageCategory: 'ready_review'
+    })
+    const calReview = resolveCalendarTaskStatus(
+      'ev-review',
+      makeAuto('ev-review', { status: 'created', createdSessionId: 'sess-1', runState: 'ready' }),
+      undefined,
+      'answered',
+      [makeRow('ev-review', { status: 'answered' })],
+      'ready_review'
+    )
+    expect(ganttReview).toEqual(calReview)
+    expect(calReview.kind).toBe('ready_review')
+    expect(calReview.label).toBe('待验收')
 
-    // Deselecting the only active bucket restores all 3 so the user never gets stuck on an empty screen
-    const restored = toggleCalendarStatusBucket(onlyInProgress, 'in_progress')
-    expect(Array.from(restored).sort()).toEqual(['completed', 'in_progress', 'not_started'])
-
-    // Re-enabling an off bucket turns it back on
-    const reEnabled = toggleCalendarStatusBucket(hideCompleted, 'completed')
-    expect(Array.from(reEnabled).sort()).toEqual(['completed', 'in_progress', 'not_started'])
+    // Case 3: Live row resumed answering while stale automation.runState is still ready -> both show 回答中
+    const answeringRow = makeRow('ev-answering', { status: 'answering' })
+    const staleReadyAuto = makeAuto('ev-answering', {
+      status: 'created',
+      createdSessionId: 'sess-1',
+      runState: 'ready'
+    })
+    const ganttAnswering = resolveUnifiedTaskStatus({
+      eventId: 'ev-answering',
+      rows: [answeringRow],
+      automation: staleReadyAuto,
+      triageCategory: 'ready_review'
+    })
+    const calAnswering = resolveCalendarTaskStatus(
+      'ev-answering',
+      staleReadyAuto,
+      undefined,
+      'answering',
+      [answeringRow],
+      'ready_review'
+    )
+    expect(ganttAnswering).toEqual(calAnswering)
+    expect(calAnswering.kind).toBe('answering')
+    expect(calAnswering.label).toBe('回答中')
   })
 
-  it('counts and filters calendar events by active status buckets', () => {
-    const events = [
-      makeEvent('ev-todo', 'Todo'),
-      makeEvent('ev-run', 'Running'),
-      makeEvent('ev-done', 'Done'),
-      makeEvent('ev-manual-done', 'Manual Done')
-    ]
-    const automationsMap: Record<string, CalendarEventAutomation> = {
-      'ev-todo': makeAuto('ev-todo', { status: 'pending' }),
-      'ev-run': makeAuto('ev-run', { status: 'created', runState: 'running' }),
-      'ev-done': makeAuto('ev-done', { status: 'created', runState: 'completed' })
-    }
-    const manualDone = new Set(['ev-manual-done'])
+  it('aggregates multi-session rows by highest-priority active status and marks completed only when all rows are terminal', () => {
+    setLanguagePreference('zh-CN')
+    const answering = makeRow('ev-multi', { rowId: 'r1', sessionId: 's1', status: 'answering' })
+    const done = makeRow('ev-multi', { rowId: 'r2', sessionId: 's2', status: 'completed', completion: 'local' })
+    expect(
+      resolveUnifiedTaskStatus({ eventId: 'ev-multi', rows: [done, answering] }).kind
+    ).toBe('answering')
 
-    expect(countCalendarEventsByStatus(events, automationsMap, manualDone)).toEqual({
-      not_started: 1,
-      in_progress: 1,
-      completed: 2
-    })
-
-    const active = new Set<CalendarTaskStatusBucket>(['not_started', 'in_progress'])
-    const visible = filterCalendarEventsByStatus(events, automationsMap, manualDone, active)
-    expect(visible.map((e) => e.eventId)).toEqual(['ev-todo', 'ev-run'])
+    const doneA = makeRow('ev-multi', { rowId: 'r1', sessionId: 's1', status: 'completed', completion: 'local' })
+    expect(
+      resolveUnifiedTaskStatus({ eventId: 'ev-multi', rows: [doneA, done] }).kind
+    ).toBe('completed')
   })
 })

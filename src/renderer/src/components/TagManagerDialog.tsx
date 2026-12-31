@@ -1,8 +1,11 @@
 import { useMemo, useState } from 'react'
-import { Check, FolderOpen, Pencil, Tag, Trash2, X } from 'lucide-react'
+import { Check, FolderOpen, Pencil, Search, Tag, Trash2, X } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import type { DeleteTagResult, TagRecord } from '../../../shared/types'
+import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
 import { normalizeTagName, sortTagsForSelect } from '../utils/task-filters'
+
+const TAG_MANAGER_PAGE_SIZE = 20
 
 export interface TagManagerDialogProps {
   tags: TagRecord[]
@@ -10,6 +13,7 @@ export interface TagManagerDialogProps {
   selectedTagId: string | null
   projectNamesById: Map<string, string>
   initialNewTagName?: string
+  refreshNonce?: number
   onCreateTag?: (input: {
     name: string
     projectId: string | null
@@ -25,7 +29,7 @@ export interface TagManagerDialogProps {
   }) => Promise<DeleteTagResult>
   onTagCreated: (tag: TagRecord) => void
   onTagUpdated: (tag: TagRecord) => void
-  onRequestDeleteTag: (tagId: string) => void
+  onRequestDeleteTag: (tag: TagRecord) => void
   onBusyChange?: (busy: boolean) => void
   onClose: (focusTitle?: boolean) => void
 }
@@ -36,6 +40,7 @@ export function TagManagerDialog({
   selectedTagId,
   projectNamesById,
   initialNewTagName = '',
+  refreshNonce = 0,
   onCreateTag,
   onUpdateTag,
   onDeleteTag,
@@ -52,28 +57,58 @@ export function TagManagerDialog({
   const [inlineEditName, setInlineEditName] = useState('')
   const [updatingRowId, setUpdatingRowId] = useState<string | null>(null)
   const [tagTableError, setTagTableError] = useState<string | null>(null)
+  const [tableSearch, setTableSearch] = useState('')
+  const [localRefreshNonce, setLocalRefreshNonce] = useState(0)
+  const useRemoteQuery =
+    typeof window !== 'undefined' && typeof window.api?.queryTags === 'function'
+
+  const localFilteredTags = useMemo(() => {
+    if (useRemoteQuery) return []
+    const sorted = sortTagsForSelect(tags, selectedProjectId)
+    const needle = tableSearch.trim().toLowerCase()
+    if (!needle) return sorted
+    return sorted.filter((tag) => {
+      const projName = tag.projectId ? projectNamesById.get(tag.projectId) ?? tag.projectName : tag.projectName
+      return (
+        tag.name.toLowerCase().includes(needle) ||
+        (projName ? projName.toLowerCase().includes(needle) : false)
+      )
+    })
+  }, [useRemoteQuery, tags, selectedProjectId, tableSearch, projectNamesById])
+
+  const tagPage = usePaginatedQuery({
+    enabled: true,
+    remote: useRemoteQuery,
+    query: tableSearch,
+    pageSize: TAG_MANAGER_PAGE_SIZE,
+    depsKey: `${selectedProjectId ?? ''}\0${refreshNonce}\0${localRefreshNonce}`,
+    localItems: localFilteredTags,
+    getId: (tag) => tag.id,
+    fetchPage: ({ query, limit, offset }) =>
+      window.api.queryTags({ query, projectId: selectedProjectId, limit, offset })
+  })
+
+  const manageableTags = tagPage.items
+  const totalTagCount = tagPage.total
+  const hasMoreTags = tagPage.hasMore
 
   const activeInlineEditRowId =
-    inlineEditRowId && tags.some((item) => item.id === inlineEditRowId)
+    inlineEditRowId && manageableTags.some((item) => item.id === inlineEditRowId)
       ? inlineEditRowId
       : null
-
-  const manageableTags = useMemo(
-    () => sortTagsForSelect(tags, selectedProjectId),
-    [tags, selectedProjectId]
-  )
 
   const duplicateTagMatch = useMemo(() => {
     const normalized = normalizeTagName(newTagName)
     if (!normalized) return null
+    const pool = useRemoteQuery ? [...manageableTags, ...tags] : tags
     return (
-      tags.find(
+      pool.find(
         (tag) =>
           tag.projectId === selectedProjectId &&
           normalizeTagName(tag.name) === normalized
       ) ?? null
     )
-  }, [newTagName, selectedProjectId, tags])
+  }, [newTagName, selectedProjectId, tags, useRemoteQuery, manageableTags])
 
   const handleClose = (focusTitle = false) => {
     if (creatingTag) return
@@ -112,6 +147,7 @@ export function TagManagerDialog({
       })
       if (saved) {
         onTagUpdated(saved)
+        setLocalRefreshNonce((n) => n + 1)
       }
       setInlineEditRowId(null)
     } catch (err) {
@@ -147,6 +183,7 @@ export function TagManagerDialog({
       if (saved) {
         onTagCreated(saved)
         setNewTagName('')
+        setLocalRefreshNonce((n) => n + 1)
       }
     } catch (err) {
       setTagDialogError(err instanceof Error ? err.message : String(err))
@@ -190,7 +227,7 @@ export function TagManagerDialog({
             <Tag className="w-4 h-4 text-[#245BDB]" />
             <span>{t('管理标签')}</span>
             <span className="text-[11px] font-normal text-[#8F959E] tabular-nums">
-              ({manageableTags.length})
+              ({totalTagCount})
             </span>
           </div>
           <button
@@ -260,18 +297,46 @@ export function TagManagerDialog({
         {/* Tag management table */}
         {(onUpdateTag || onDeleteTag) && (
           <div>
+            <div className="px-4 pt-2.5 pb-1.5 border-b border-[#F2F3F5]">
+              <div className="relative">
+                <Search className="size-3.5 text-[#8F959E] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={tableSearch}
+                  onChange={(e) => setTableSearch(e.target.value)}
+                  aria-label={t('搜索标签')}
+                  placeholder={t('搜索标签…')}
+                  className="w-full h-[30px] pl-8 pr-6 text-xs bg-[#F5F6F7] focus:bg-white border border-transparent focus:border-[#3370FF] rounded-lg outline-none"
+                />
+                {tableSearch && (
+                  <button
+                    type="button"
+                    aria-label={t('清空搜索')}
+                    onClick={() => setTableSearch('')}
+                    className="absolute right-1.5 top-1/2 -translate-y-1/2 size-4 rounded inline-flex items-center justify-center text-[#8F959E] hover:text-[#1F2329] cursor-pointer"
+                  >
+                    <X className="size-3" />
+                  </button>
+                )}
+              </div>
+            </div>
+
             {tagTableError && (
               <div role="alert" className="px-4 pt-2.5 text-[11px] text-[#B42318]">
                 {tagTableError}
               </div>
             )}
 
-            {manageableTags.length === 0 ? (
+            {tagPage.loading && manageableTags.length === 0 ? (
               <div className="px-4 py-8 text-center text-xs text-[#8F959E]">
-                {t('暂无手动标签')}
+                {t('加载中…')}
+              </div>
+            ) : manageableTags.length === 0 ? (
+              <div className="px-4 py-8 text-center text-xs text-[#8F959E]">
+                {tableSearch.trim() ? t('暂无匹配标签') : t('暂无手动标签')}
               </div>
             ) : (
-              <div className="max-h-[268px] overflow-y-auto">
+              <div className="max-h-[268px] overflow-y-auto" onScroll={tagPage.onScroll}>
                 <table
                   data-tag-manager-table=""
                   className="w-full text-left border-collapse text-xs"
@@ -414,7 +479,7 @@ export function TagManagerDialog({
                                       disabled={Boolean(updatingRowId)}
                                       aria-label={t('删除标签')}
                                       title={t('删除标签')}
-                                      onClick={() => onRequestDeleteTag(tag.id)}
+                                      onClick={() => onRequestDeleteTag(tag)}
                                       className="size-6 rounded-md inline-flex items-center justify-center text-[#646A73] hover:text-[#B42318] hover:bg-[#FEF3F2] cursor-pointer disabled:opacity-50"
                                     >
                                       <Trash2 className="size-3" />
@@ -429,6 +494,20 @@ export function TagManagerDialog({
                     })}
                   </tbody>
                 </table>
+                {hasMoreTags && (
+                  <div className="p-2 border-t border-[#F2F3F5] text-center">
+                    <button
+                      type="button"
+                      disabled={tagPage.loadingMore}
+                      onClick={() => void tagPage.loadMore()}
+                      className="text-[11px] text-[#245BDB] hover:underline font-medium cursor-pointer disabled:opacity-50"
+                    >
+                      {tagPage.loadingMore
+                        ? t('加载中…')
+                        : t('加载更多（还有 {0} 条）', Math.max(0, totalTagCount - manageableTags.length))}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

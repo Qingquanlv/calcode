@@ -1,6 +1,7 @@
 import { toLocalInput } from './mobile-tasks'
 import { useEffect, useRef, useState } from 'react'
 import { AlertTriangle, ChevronDown, Info, Loader2, Mic, MicOff } from 'lucide-react'
+import { TOOL_LABELS } from '../../../../shared/agents'
 import { resolveEffectiveExecutionSkill, splitExecutionSkillsByEngine } from '../../../../shared/execution-skill'
 import { getLocale, t } from '../../../../shared/i18n'
 import type {
@@ -8,10 +9,12 @@ import type {
   AgentLaunchOption,
   CalendarLaunchMode,
   ProjectRecord,
+  RemoteWorkerSummary,
   TagRecord,
   TaskPriority
 } from '../../../../shared/types'
 import { useExecutionSkills } from '../../hooks/useExecutionSkills'
+import { useRemoteWorkers } from '../../hooks/useRemoteWorkers'
 import { MobileBottomSheet } from './MobileBottomSheet'
 
 export interface MobileQuickCreateSheetProps {
@@ -20,6 +23,7 @@ export interface MobileQuickCreateSheetProps {
   projects: ProjectRecord[]
   tags: TagRecord[]
   agentOptions: AgentLaunchOption[]
+  initialRemoteWorkers?: RemoteWorkerSummary[]
   onClose: () => void
   onCreated: (taskKey?: string) => void
   onToast: (message: string, type?: 'info' | 'success' | 'error') => void
@@ -31,12 +35,16 @@ export function MobileQuickCreateSheet({
   projects,
   tags,
   agentOptions,
+  initialRemoteWorkers,
   onClose,
   onCreated,
   onToast
 }: MobileQuickCreateSheetProps) {
   const [title, setTitle] = useState('')
   const [notes, setNotes] = useState('')
+  const remoteWorkers = useRemoteWorkers({ enabled: isOpen, initialWorkers: initialRemoteWorkers })
+  const [workerId, setWorkerId] = useState<string>('')
+  const [remoteCwd, setRemoteCwd] = useState<string>('')
   const [projectId, setProjectId] = useState<string>('')
   const [tagId, setTagId] = useState<string>('')
   const [priority, setPriority] = useState<TaskPriority>('P1')
@@ -73,6 +81,8 @@ export function MobileQuickCreateSheet({
     }
     setDurationMin(60)
     setExecutionSkill('')
+    setWorkerId('')
+    setRemoteCwd('')
     const defaultAgent = agentOptions.find((a) => a.enabled && a.detected) ?? agentOptions[0]
     if (defaultAgent) {
       setAgentTool(defaultAgent.tool)
@@ -113,6 +123,11 @@ export function MobileQuickCreateSheet({
     }
   }, [isOpen, onToast])
 
+  const selectedWorker = workerId ? remoteWorkers.find((w) => w.id === workerId) ?? null : null
+  const visibleProjects =
+    remoteWorkers.length > 0
+      ? projects.filter((p) => (p.workerId ?? '') === workerId)
+      : projects
   const selectedAgent = agentOptions.find((a) => a.tool === agentTool) ?? null
   const selectedProject = projects.find((p) => p.id === projectId) ?? null
   const { nativeSkills, fallbackSkills } = splitExecutionSkillsByEngine(
@@ -201,6 +216,8 @@ export function MobileQuickCreateSheet({
         description: notes.trim() || undefined,
         projectId: project?.id ?? null,
         projectName: project?.name ?? null,
+        ...(!project && workerId ? { projectPath: remoteCwd.trim() || null } : {}),
+        workerId: project ? (project.workerId ?? null) : (workerId || null),
         tagId: tag?.id ?? null,
         tagName: tag?.name ?? null,
         priority,
@@ -295,23 +312,82 @@ export function MobileQuickCreateSheet({
             </p>
           )}
         </div>
+        {remoteWorkers.length > 0 && (
+          <label className="form-field">
+            {t('执行主机')}
+            <select
+              data-mobile-task-worker-select=""
+              value={workerId}
+              onChange={(e) => {
+                const nextWorkerId = e.target.value
+                setWorkerId(nextWorkerId)
+                setRemoteCwd('')
+                const curProj = projects.find((p) => p.id === projectId)
+                if (curProj && (curProj.workerId ?? '') !== nextWorkerId) {
+                  setProjectId('')
+                  setExecutionSkill('')
+                }
+                const nextWorker = nextWorkerId
+                  ? remoteWorkers.find((w) => w.id === nextWorkerId) ?? null
+                  : null
+                if (
+                  nextWorker &&
+                  nextWorker.runtime.detectedTools.length > 0 &&
+                  (!agentTool || !nextWorker.runtime.detectedTools.includes(agentTool))
+                ) {
+                  const firstMatch = agentOptions.find((a) =>
+                    nextWorker.runtime.detectedTools.includes(a.tool)
+                  )
+                  if (firstMatch) {
+                    setAgentTool(firstMatch.tool)
+                    setAgentModel(firstMatch.defaultModel || '')
+                  }
+                }
+              }}
+            >
+              <option value="">{t('本机（主控）')}</option>
+              {remoteWorkers.map((worker) => (
+                <option key={worker.id} value={worker.id}>
+                  {worker.name} ({worker.runtime.status === 'connected' ? t('在线') : t('离线')})
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="form-field">
           {t('所属项目')}
           <select
             value={projectId}
             onChange={(e) => {
-              setProjectId(e.target.value)
+              const nextProjId = e.target.value
+              setProjectId(nextProjId)
               setExecutionSkill('')
+              const matched = projects.find((p) => p.id === nextProjId)
+              if (matched) {
+                setWorkerId(matched.workerId ?? '')
+                setRemoteCwd('')
+              }
             }}
           >
             <option value="">{t('不指定项目')}</option>
-            {projects.map((proj) => (
+            {visibleProjects.map((proj) => (
               <option key={proj.id} value={proj.id}>
                 {proj.name}
               </option>
             ))}
           </select>
         </label>
+        {workerId && !projectId && !backlog && (
+          <label className="form-field">
+            {t('远端工作目录（可选）')}
+            <input
+              type="text"
+              value={remoteCwd}
+              onChange={(e) => setRemoteCwd(e.target.value)}
+              placeholder={t('留空则默认在远端用户主目录执行（如 /workspace/repo）')}
+            />
+          </label>
+        )}
         <div className="mobile-segments">
           {(
             [
@@ -401,6 +477,14 @@ export function MobileQuickCreateSheet({
                 </select>
               </label>
             </div>
+            {selectedWorker && selectedWorker.runtime.detectedTools.length > 0 && (
+              <p className="form-hint">
+                {t(
+                  '可用智能体：{0}',
+                  selectedWorker.runtime.detectedTools.map((tool) => TOOL_LABELS[tool] ?? tool).join(' / ')
+                )}
+              </p>
+            )}
             <details className="form-disclosure">
               <summary>
                 {t('任务设置')}

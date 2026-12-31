@@ -26,7 +26,8 @@ import { createOpenCodeAdapter } from './adapters/opencode-adapter'
 import { AppCacheDb } from './db/app-cache'
 import { isSubtaskClosed } from '../shared/calendar-events'
 import { IPC_EVENTS, type IpcEventArgs } from '../shared/ipc'
-import type { CalendarEventAutomation, ToolType } from '../shared/types'
+import { isRemoteSessionId } from '../shared/remote-worker-session'
+import type { CalendarEventAutomation, SessionChatStreamEvent, ToolType } from '../shared/types'
 import { registerIpcHandlers } from './ipc'
 import { AgentLauncherService, type FirstTurnOutcome } from './services/agent-launcher-service'
 import { createDesktopQuotaService } from './services/provider-quota-service'
@@ -44,10 +45,17 @@ import { GithubAutomationService } from './services/github-automation-service'
 import { redactSecrets } from './services/secret-redaction'
 import { MemoryStore } from './services/memory-store'
 import { buildMainChatNotification, ReplyNotifier } from './services/notification-service'
-import { createGitWorktree } from './services/project-git-service'
+import {
+  commitAndPushWorktree,
+  createGitWorktree,
+  getWorktreeSummary,
+  removeGitWorktree,
+  resolveProjectRemoteSource
+} from './services/project-git-service'
 import { RemoteAccessService } from './services/remote-access-service'
 import { SessionChatService } from './services/session-chat-service'
 import { SpeechService } from './services/speech-service'
+import { SshWorkerManager } from './services/ssh-worker-service'
 import { TaskChatService } from './services/task-chat-service'
 import { TaskDeliveryVerifier } from './services/task-delivery-verifier'
 import { TriageQueueService } from './services/triage-queue-service'
@@ -484,6 +492,94 @@ app.whenReady().then(async () => {
   }
 
   let triageQueueService: TriageQueueService | null = null
+  let workTaskServiceRef: WorkTaskService | undefined
+  let calendarSessionSchedulerRef: CalendarSessionScheduler | undefined
+  let taskDeliveryVerifierRef: TaskDeliveryVerifier | undefined
+  let outboxServiceRef: AutomationOutboxService | undefined
+  let orchestratorRef: BoardOrchestrator | undefined
+
+  const streams = createChatStreamSender(
+    event => send('onTaskChatProgress', event),
+    event => send('onSessionChatStream', event)
+  )
+
+  const handleTurnCancelled = (tool: ToolType, sessionId: string) => {
+    const matched = cache
+      .listCalendarAutomationsForSession(tool, sessionId)
+      .find((a) => !isSubtaskClosed(a) && (a.runState === 'running' || a.runState === 'stopping'))
+    if (matched) {
+      const isStopping = matched.runState === 'stopping'
+      const settled = cache.updateCalendarAutomationRuntime(
+        matched.eventId,
+        isStopping
+          ? {
+              ...(matched.status === 'running' || matched.status === 'preparing' || matched.status === 'queued'
+                ? { status: matched.createdSessionId ? 'created' : 'pending' }
+                : {}),
+              runState: 'cancelled',
+              autoCreateSession: false,
+              activeRunId: null,
+              closedReason: matched.closedReason ?? 'stopped',
+              closedAt: matched.closedAt ?? Date.now(),
+              lastError: null
+            }
+          : {
+              runState: matched.prNumber ? 'in_review' : 'ready',
+              activeRunId: null,
+              lastError: null
+            }
+      )
+      if (settled) {
+        triageQueueService?.notifyBoardUpdated()
+        send('onCalendarAutomationUpdated', settled)
+        send('onAutomationUpdated')
+      }
+    }
+  }
+
+  const handleSessionStream = (event: SessionChatStreamEvent) => {
+    if (event.started) {
+      notifier.markAnswering(event.tool, event.sessionId)
+    }
+    triageQueueService?.handleSessionStreamEvent(event)
+    streams.session(event)
+  }
+
+  const handleTurnCompleted = (
+    tool: ToolType,
+    sessionId: string,
+    outcome: FirstTurnOutcome,
+    origin?: 'automation' | 'manual_chat'
+  ) => {
+    void syncTurnFinishedNotification(tool, sessionId, outcome)
+    const matched = cache
+      .listCalendarAutomationsForSession(tool, sessionId)
+      .find((a) => !isSubtaskClosed(a))
+    if (matched && taskDeliveryVerifierRef) {
+      void taskDeliveryVerifierRef.verifySubtaskAfterTurn(matched.eventId, outcome, { origin })
+    }
+  }
+
+  const sshWorkerManager = new SshWorkerManager({
+    cache,
+    workerBundlePath: join(app.getAppPath(), 'out', 'worker', 'calcode-worker.mjs'),
+    onWorkersUpdated: (workers) => {
+      send('onRemoteWorkersUpdated', workers)
+    },
+    onSessionStream: handleSessionStream,
+    onRemoteTurnCompleted: handleTurnCompleted,
+    onRemoteTurnCancelled: handleTurnCancelled,
+    onRemoteSessionsChanged: () => {
+      if (quitting || !orchestratorRef) return
+      orchestratorRef.invalidateSessionIndex()
+      void orchestratorRef
+        .refreshActiveWindow()
+        .then((snapshot) => {
+          if (snapshot) send('onBoardUpdated', snapshot)
+        })
+        .catch(() => undefined)
+    }
+  })
 
   const externalChanges = cache.trackExternalChanges()
   function checkExternalChanges() {
@@ -528,12 +624,21 @@ app.whenReady().then(async () => {
 
   const orchestrator = new BoardOrchestrator({
     cache, settingsStore, adapters, watcher, notifier,
-    isSessionBusy: (tool, id) => sessionChatService.isSending(tool, id) || calendarSessionScheduler.isStartingSession(tool, id),
+    remoteWorkerSessions: {
+      listAllRemoteSessions: (opts) => sshWorkerManager.listAllRemoteSessions(opts),
+      loadRemoteSessionState: (workerId, tool, nativeSessionId) =>
+        sshWorkerManager.loadRemoteSessionState(workerId, tool, nativeSessionId),
+      getWorkerName: (workerId) => sshWorkerManager.getWorkerName(workerId)
+    },
+    isSessionBusy: (tool, id) =>
+      sessionChatService.isSending(tool, id) ||
+      calendarSessionScheduler.isStartingSession(tool, id),
     isSubtaskDelivering: (eventId) => Boolean(taskDeliveryVerifierRef?.isDelivering(eventId)),
     onAutomationUpdated: automation => {
       send('onCalendarAutomationUpdated', automation)
     }
   })
+  orchestratorRef = orchestrator
 
   function markAutomationSessionAnswering(automation: CalendarEventAutomation) {
     if (
@@ -633,15 +738,6 @@ app.whenReady().then(async () => {
     // Best-effort startup cleanup of orphaned draft/ephemeral attachment files.
   }
 
-  let workTaskServiceRef: WorkTaskService | undefined
-  let calendarSessionSchedulerRef: CalendarSessionScheduler | undefined
-  let taskDeliveryVerifierRef: TaskDeliveryVerifier | undefined
-  let outboxServiceRef: AutomationOutboxService | undefined
-
-  const streams = createChatStreamSender(
-    event => send('onTaskChatProgress', event),
-    event => send('onSessionChatStream', event)
-  )
   const taskChatService = new TaskChatService({
     cache,
     settingsStore,
@@ -674,55 +770,16 @@ app.whenReady().then(async () => {
     settingsStore,
     attachmentStore: chatAttachmentStore,
     detachedRunner,
-    onStream: event => {
-      if (event.started) {
-        notifier.markAnswering(event.tool, event.sessionId)
-      }
-      triageQueueService?.handleSessionStreamEvent(event)
-      streams.session(event)
+    remoteWorkerChat: {
+      sendMessage: (input) => sshWorkerManager.sendSessionMessage(input),
+      cancelMessage: (tool, sessionId) => sshWorkerManager.cancelSession(tool, sessionId),
+      isSending: (tool, sessionId) => sshWorkerManager.isSessionBusy(tool, sessionId),
+      waitForSendDone: (tool, sessionId, timeoutMs) =>
+        sshWorkerManager.waitForSessionIdle(tool, sessionId, timeoutMs)
     },
-    onTurnCompleted: (tool, sessionId, outcome, origin) => {
-      void syncTurnFinishedNotification(tool, sessionId, outcome)
-      const matched = cache
-        .listCalendarAutomationsForSession(tool, sessionId)
-        .find((a) => !isSubtaskClosed(a))
-      if (matched && taskDeliveryVerifierRef) {
-        void taskDeliveryVerifierRef.verifySubtaskAfterTurn(matched.eventId, outcome, { origin })
-      }
-    },
-    onTurnCancelled: (tool, sessionId) => {
-      const matched = cache
-        .listCalendarAutomationsForSession(tool, sessionId)
-        .find((a) => !isSubtaskClosed(a) && (a.runState === 'running' || a.runState === 'stopping'))
-      if (matched) {
-        const isStopping = matched.runState === 'stopping'
-        const settled = cache.updateCalendarAutomationRuntime(
-          matched.eventId,
-          isStopping
-            ? {
-                ...(matched.status === 'running' || matched.status === 'preparing' || matched.status === 'queued'
-                  ? { status: matched.createdSessionId ? 'created' : 'pending' }
-                  : {}),
-                runState: 'cancelled',
-                autoCreateSession: false,
-                activeRunId: null,
-                closedReason: matched.closedReason ?? 'stopped',
-                closedAt: matched.closedAt ?? Date.now(),
-                lastError: null
-              }
-            : {
-                runState: matched.prNumber ? 'in_review' : 'ready',
-                activeRunId: null,
-                lastError: null
-              }
-        )
-        if (settled) {
-          triageQueueService?.notifyBoardUpdated()
-          send('onCalendarAutomationUpdated', settled)
-          send('onAutomationUpdated')
-        }
-      }
-    }
+    onStream: handleSessionStream,
+    onTurnCompleted: handleTurnCompleted,
+    onTurnCancelled: handleTurnCancelled
   })
 
   triageQueueService = new TriageQueueService({
@@ -754,11 +811,28 @@ app.whenReady().then(async () => {
   })
 
   const agentLauncher = new AgentLauncherService({ settingsStore, detachedRunner })
+  const launchRoutedSession = (input: Parameters<AgentLauncherService['launchSession']>[0]) =>
+    input.workerId
+      ? sshWorkerManager.launchAgentSession(input.workerId, input)
+      : agentLauncher.launchSession(input)
+  const cancelRoutedLaunchSession = (input: { tool: ToolType; sessionId: string }) =>
+    isRemoteSessionId(input.sessionId)
+      ? sshWorkerManager.cancelSession(input.tool, input.sessionId)
+      : agentLauncher.cancelSession(input.tool, input.sessionId)
+  const inspectRoutedWorktreeSummary = (
+    worktreePath: string,
+    baseBranch?: string | null,
+    workerId?: string | null
+  ) =>
+    workerId
+      ? sshWorkerManager.getWorktreeSummary(workerId, worktreePath, baseBranch)
+      : getWorktreeSummary(worktreePath, baseBranch)
+
   const workTaskService = new WorkTaskService({
     cache,
     sendSessionMessage: input => sessionChatService.sendMessage(input),
     cancelSessionMessage: input => sessionChatService.cancelMessage(input.tool, input.sessionId),
-    cancelLaunchSession: input => agentLauncher.cancelSession(input.tool, input.sessionId),
+    cancelLaunchSession: cancelRoutedLaunchSession,
     cancelPendingLaunch: input =>
       calendarSessionSchedulerRef?.cancelPendingLaunch(input.eventId, input.reason) ?? {
         ok: false,
@@ -766,7 +840,8 @@ app.whenReady().then(async () => {
         confirmed: true
       },
     isSessionBusy: (tool, id) =>
-      sessionChatService.isSending(tool, id) || Boolean(calendarSessionSchedulerRef?.isStartingSession(tool, id)),
+      sessionChatService.isSending(tool, id) ||
+      Boolean(calendarSessionSchedulerRef?.isStartingSession(tool, id)),
     isSubtaskDelivering: (eventId) => Boolean(taskDeliveryVerifierRef?.isDelivering(eventId)),
     waitForSessionIdle: async (tool, id, timeoutMs) => {
       const [chatIdle, launchIdle] = await Promise.all([
@@ -778,7 +853,12 @@ app.whenReady().then(async () => {
       return chatIdle && launchIdle
     },
     getSessionRuntimeState: (tool, id) => orchestrator.getSessionRuntimeState(tool, id),
-    launchSession: input => agentLauncher.launchSession(input),
+    launchSession: launchRoutedSession,
+    getWorktreeSummary: inspectRoutedWorktreeSummary,
+    removeGitWorktree: input =>
+      input.workerId
+        ? sshWorkerManager.removeGitWorktree(input.workerId, input)
+        : removeGitWorktree(input),
     onTurnCompleted: (eventId, outcome, origin) => {
       const auto = cache.getCalendarAutomation(eventId)
       if (auto?.agentTool && auto.createdSessionId) {
@@ -819,6 +899,15 @@ app.whenReady().then(async () => {
     cache,
     workTaskService,
     outboxService,
+    getWorktreeSummary: inspectRoutedWorktreeSummary,
+    resolveRemoteSource: (dirPath, workerId) =>
+      workerId
+        ? sshWorkerManager.inspectGit(workerId, dirPath, true).then((r) => r.remoteSource)
+        : resolveProjectRemoteSource(dirPath),
+    commitAndPush: input =>
+      input.workerId
+        ? sshWorkerManager.commitAndPushWorktree(input.workerId, input)
+        : commitAndPushWorktree(input),
     onAutomationUpdated: automation => {
       triageQueueService?.notifyBoardUpdated()
       send('onCalendarAutomationUpdated', automation)
@@ -836,12 +925,18 @@ app.whenReady().then(async () => {
       () => settingsStore.getDailyDispatchBudgetUsd()
     ),
     detachedRunner,
-    launchSession: input => agentLauncher.launchSession(input),
+    launchSession: launchRoutedSession,
     attachRun: input => agentLauncher.attachRun(input),
-    cancelPendingLaunch: input => agentLauncher.cancelPendingLaunch(input.launchKey),
-    cancelLaunchSession: input => agentLauncher.cancelSession(input.tool, input.sessionId),
+    cancelPendingLaunch: input => {
+      const remote = sshWorkerManager.cancelPendingLaunch(input.launchKey)
+      return remote.ok ? remote : agentLauncher.cancelPendingLaunch(input.launchKey)
+    },
+    cancelLaunchSession: cancelRoutedLaunchSession,
     cancelSessionMessage: input => sessionChatService.cancelMessage(input.tool, input.sessionId),
-    createWorktree: createGitWorktree,
+    createWorktree: input =>
+      input.workerId
+        ? sshWorkerManager.createGitWorktree(input.workerId, input)
+        : createGitWorktree(input),
     onAutomationUpdated: automation => {
       // The renderer already reloads on creation. Invalidate first, so it sees
       // the new binding even when the board had no unlinked rows.
@@ -908,7 +1003,7 @@ app.whenReady().then(async () => {
   })
 
   if (isDesktopAppInstalled('antigravity')) {
-    provisionProjectAntigravitySidecars(cache.listProjects())
+    provisionProjectAntigravitySidecars(cache.listProjects().filter((p) => !p.workerId))
   }
   const registeredIpcHandlers = new Map<string, (...args: unknown[]) => unknown>()
   const remoteAccessService = new RemoteAccessService({
@@ -959,6 +1054,7 @@ app.whenReady().then(async () => {
     speechService,
     attachmentStore: chatAttachmentStore,
     remoteAccessService,
+    sshWorkerManager,
     onHandlerRegistered: (channel, handler) => {
       registeredIpcHandlers.set(channel, handler)
     },
@@ -1015,6 +1111,7 @@ app.whenReady().then(async () => {
     }
     unregisterIpc()
     void remoteAccessService.stop()
+    sshWorkerManager.stop()
     streams.stop()
     watcher.stop()
     calendarSessionScheduler.stop()
@@ -1030,6 +1127,7 @@ app.whenReady().then(async () => {
 
   watcher.start()
   void remoteAccessService.startIfEnabled()
+  void sshWorkerManager.startEnabledWorkers()
   calendarSessionScheduler.reattachActiveRuns()
   sessionChatService.reattachActiveRuns()
   calendarSessionScheduler.start()

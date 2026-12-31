@@ -353,7 +353,8 @@ export interface SubtaskCompletionTarget {
 }
 
 export interface SetSubtaskCompletionInput {
-  taskKey: string
+  taskKey?: string
+  eventId?: string
   tool?: ToolType | null
   sessionId?: string | null
   sessions?: SubtaskCompletionTarget[]

@@ -45,6 +45,7 @@ export interface SaveProjectWorkflowInput {
   projectId: string
   name?: string
   rootPath?: string
+  workerId?: string | null
   preRunPrompt?: string | null
   executionSkill?: string | null
   deliveryMode?: ProjectDeliveryMode
@@ -53,19 +54,23 @@ export interface SaveProjectWorkflowInput {
 export interface CreateProjectInput {
   name?: string
   rootPath: string
+  workerId?: string | null
 }
 
 export interface ProjectRecord {
   id: string
   name: string
   rootPath: string
+  /** Optional remote SSH worker ID (`null`/undefined means local Primary Host). */
+  workerId?: string | null
+  workerName?: string | null
   isGitRepo?: boolean
   remoteSource?: ProjectRemoteInfo | null
-  /** Manual-task pre-run prompt override for this local project. */
+  /** Manual-task pre-run prompt override for this project. */
   preRunPrompt?: string | null
   /** Optional default canonical execution skill ID (e.g. 'superpowers:brainstorming', 'tdd'). */
   executionSkill?: string | null
-  /** Manual-task post-run action for this local project. */
+  /** Manual-task post-run action for this project. */
   deliveryMode?: ProjectDeliveryMode
   createdAt: number
   updatedAt: number
@@ -189,6 +194,49 @@ export type SubtaskRunState =
 
 export type SubtaskPrState = 'open' | 'merged' | 'closed'
 export type SubtaskPrCiStatus = 'pending' | 'passing' | 'failing'
+export type WorktreeMode = 'isolated' | 'tag_shared'
+
+export interface QueryTagsInput {
+  query?: string
+  projectId?: string | null
+  limit?: number
+  offset?: number
+}
+
+export interface QueryTagsResult {
+  items: TagRecord[]
+  total: number
+  hasMore: boolean
+  nextOffset: number
+  exactMatch: TagRecord | null
+}
+
+export interface PrerequisiteCandidateItem {
+  eventId: string
+  title: string
+  startAt: number
+  tagId: string | null
+  projectId: string | null
+  projectName: string | null
+  completed: boolean
+}
+
+export interface QueryPrerequisiteCandidatesInput {
+  currentEventId?: string | null
+  selectedDepIds?: readonly string[]
+  selectedTagId?: string | null
+  selectedProjectId?: string | null
+  query?: string
+  limit?: number
+  offset?: number
+}
+
+export interface QueryPrerequisiteCandidatesResult {
+  items: PrerequisiteCandidateItem[]
+  total: number
+  hasMore: boolean
+  nextOffset: number
+}
 
 export interface CalendarEventAutomation {
   eventId: string
@@ -209,6 +257,7 @@ export interface CalendarEventAutomation {
   allowEarlyStart?: boolean
   dependsOnEventIds?: string[]
   createWorktree: boolean
+  worktreeMode?: WorktreeMode
   baseBranch: string | null
   worktreePath?: string | null
   worktreeBranch?: string | null
@@ -236,6 +285,9 @@ export interface CalendarEventAutomation {
   closedReason?: string | null
   closedAt?: number | null
   worktreeCleanedAt?: number | null
+  /** Optional remote SSH worker ID owning this task execution (`null` = local host). */
+  workerId?: string | null
+  workerName?: string | null
   status: CalendarAutomationStatus
   createdSessionId?: string | null
   activeRunId?: string | null
@@ -248,6 +300,7 @@ export interface CalendarEventAutomationInput {
   projectId: string | null
   projectName?: string | null
   projectPath?: string | null
+  workerId?: string | null
   tagId?: string | null
   tagName?: string | null
   priority?: TaskPriority | null
@@ -262,6 +315,7 @@ export interface CalendarEventAutomationInput {
   allowEarlyStart?: boolean
   dependsOnEventIds?: string[]
   createWorktree: boolean
+  worktreeMode?: WorktreeMode
   baseBranch?: string | null
   launchMode?: CalendarLaunchMode
   bindingId?: string | null
@@ -303,6 +357,8 @@ export interface CreateScheduledTaskInput {
   notes?: string
   projectId?: string | null
   projectName?: string | null
+  projectPath?: string | null
+  workerId?: string | null
   sourceKind?: TaskSourceKind
   sourceRef?: string | null
   sourceUrl?: string | null
@@ -313,6 +369,7 @@ export interface CreateScheduledTaskInput {
   autoCreateSession?: boolean
   allowEarlyStart?: boolean
   createWorktree?: boolean
+  worktreeMode?: WorktreeMode
   baseBranch?: string | null
   launchMode?: CalendarLaunchMode
   durationMin?: number

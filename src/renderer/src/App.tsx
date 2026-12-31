@@ -1,7 +1,7 @@
 import { useChiefOfStaffNudges } from './hooks/useChiefOfStaff'
 import { QuotaBar } from './components/QuotaBar'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { AttentionChips, useWorkbench } from './components/Workbench'
+import { useWorkbench } from './components/Workbench'
 import type { WorkTask } from '../../shared/workbench'
 import calcodeIcon from './assets/calcode.svg'
 import { AlertCircle, CheckCircle2, Info, PanelRightClose, X } from 'lucide-react'
@@ -16,6 +16,7 @@ import type {
   CalendarEventItem,
   DashboardSubtaskRow,
   GanttRow,
+  SessionRuntimeState,
   SessionStatus,
   TaskPriority,
   TaskSourceKind,
@@ -54,7 +55,13 @@ import { useCalendarStore } from './stores/calendar-store'
 import { MAX_CHAT_ATTACHMENTS, useChatStore } from './stores/chat-store'
 import { useSettingsStore } from './stores/settings-store'
 import { useAppBootstrap } from './stores/useAppBootstrap'
-import { executeRowCompletionToggle } from './utils/gantt-completion'
+import {
+  applyLocalCompletionToRow,
+  executeRowCompletionToggle,
+  resolveCalendarEventCompletionControl
+} from './utils/gantt-completion'
+import { formatIpcError } from './utils/ipc-error'
+import { applySessionUpdate } from './utils/session-update'
 import {
   computeTimeWindow,
   endJumpTimestamp,
@@ -71,7 +78,6 @@ import {
   findRowAutomation,
   isTerminalTaskCardState,
   reconcileOpenTaskCards,
-  resolveLiveRowStatusByEventId,
   resolveTaskCardLifecycleState,
   resolveTaskCardLinkTarget,
   resolveTriageEntryKey
@@ -222,7 +228,6 @@ export function App() {
 
   const toolFilter = useBoardStore((s) => s.toolFilter)
   const statusFilter = useBoardStore((s) => s.statusFilter)
-  const [attentionOnly, setAttentionOnly] = useState(false)
   const priorityFilter = useBoardStore((s) => s.priorityFilter)
   const sourceFilter = useBoardStore((s) => s.sourceFilter)
   const tagFilter = useBoardStore((s) => s.tagFilter)
@@ -233,10 +238,7 @@ export function App() {
   const applyBoardSnapshot = useBoardStore((s) => s.applySnapshot)
 
   const setToolFilter = useCallback((tools: ToolOption[]) => setBoardFilters({ toolFilter: tools }), [setBoardFilters])
-  const setStatusFilter = useCallback((statuses: SessionStatus[]) => {
-    setAttentionOnly(false)
-    setBoardFilters({ statusFilter: statuses })
-  }, [setBoardFilters])
+  const setStatusFilter = useCallback((statuses: SessionStatus[]) => setBoardFilters({ statusFilter: statuses }), [setBoardFilters])
   const setPriorityFilter = useCallback((priorities: TaskPriority[]) => setBoardFilters({ priorityFilter: priorities }), [setBoardFilters])
   const setSourceFilter = useCallback((sources: TaskSourceKind[]) => setBoardFilters({ sourceFilter: sources }), [setBoardFilters])
   const setTagFilter = useCallback((tags: string[]) => setBoardFilters({ tagFilter: tags }), [setBoardFilters])
@@ -337,7 +339,10 @@ export function App() {
       const outcome = await executeRowCompletionToggle(row, {
         setGanttCompletion: input => window.api.setGanttCompletion(input),
         confirmQuestioning: message => window.confirm(message),
-        updateRows: setRows,
+        updateRows: (updater) => {
+          setRows(updater)
+          setCalendarBoardRows(updater)
+        },
         showToast,
         invalidateBoard,
         setPendingCompletionId
@@ -352,7 +357,6 @@ export function App() {
 
   const applySnapshot = useCallback((snapshot: BoardSnapshot) => {
     applyBoardSnapshot(snapshot)
-    if (dashboardTarget.current || calendarJumpTarget.current || calendarSessionTarget.current) setAttentionOnly(false)
     const target = dashboardTarget.current
     if (target) {
       dashboardTarget.current = null
@@ -474,7 +478,6 @@ export function App() {
     [rows, toolFilter, statusFilter, priorityFilter, sourceFilter, taskSearchQuery, tagFilter]
   )
   const clearFilters = useCallback(() => {
-    setAttentionOnly(false)
     setBoardFilters({
       toolFilter: [...ALL_TOOL_VALUES],
       statusFilter: [...ALL_STATUS_VALUES],
@@ -532,9 +535,190 @@ export function App() {
       setAssistantOpen(true)
     }, [setActiveTaskTabId]))
 
-  const liveRowStatusByEventId = useMemo(
-    () => resolveLiveRowStatusByEventId(rows, workbench.byRow),
-    [rows, workbench.byRow]
+  const [calendarBoardRows, setCalendarBoardRows] = useState<GanttRow[]>([])
+  const calendarBoardReqSeqRef = useRef(0)
+  const calendarCoveredByGantt =
+    calendarRange.startAt >= timeWindow.rangeStart &&
+    calendarRange.endAt <= timeWindow.rangeEnd
+
+  useEffect(() => {
+    if (activeSection !== 'calendar' || calendarCoveredByGantt) return
+    const seq = ++calendarBoardReqSeqRef.current
+    const timer = setTimeout(() => {
+      void window.api
+        .getBoard(calendarRange.startAt, calendarRange.endAt, { background: true })
+        .then((snapshot) => {
+          if (seq === calendarBoardReqSeqRef.current) {
+            setCalendarBoardRows(snapshot.rows)
+          }
+        })
+        .catch(() => undefined)
+    }, 0)
+    return () => {
+      clearTimeout(timer)
+      calendarBoardReqSeqRef.current++
+    }
+  }, [
+    activeSection,
+    calendarCoveredByGantt,
+    calendarRange.startAt,
+    calendarRange.endAt,
+    boardRevision,
+    calendarRefreshTick
+  ])
+
+  useEffect(() => {
+    if (activeSection !== 'calendar' || calendarCoveredByGantt) return
+    const unsub = window.api.onSessionUpdated?.((state: SessionRuntimeState) => {
+      setCalendarBoardRows((prev) => (prev.length ? applySessionUpdate(prev, state) : prev))
+    })
+    return () => {
+      unsub?.()
+    }
+  }, [activeSection, calendarCoveredByGantt])
+
+  const calendarEffectiveRows = useMemo(() => {
+    if (calendarCoveredByGantt || calendarBoardRows.length === 0) return rows
+    const byRowId = new Map<string, GanttRow>()
+    for (const row of calendarBoardRows) byRowId.set(row.rowId, row)
+    // Foreground Gantt rows receive direct watcher updates and always take priority.
+    for (const row of rows) byRowId.set(row.rowId, row)
+    return Array.from(byRowId.values())
+  }, [calendarBoardRows, calendarCoveredByGantt, rows])
+
+  const triageCategoryByEventId = useMemo(() => {
+    const map = new Map<string, TriageQueueItem['category']>()
+    const priority: Record<TriageQueueItem['category'], number> = {
+      error: 7,
+      interrupted: 6,
+      questioning: 5,
+      waiting_human: 5,
+      ready_review: 4,
+      answered: 3,
+      missed: 2
+    }
+    const setIfHigher = (eventId: string | null | undefined, category: TriageQueueItem['category']) => {
+      if (!eventId) return
+      const prev = map.get(eventId)
+      if (!prev || priority[category] > priority[prev]) {
+        map.set(eventId, category)
+      }
+    }
+    const rowsById = new Map(calendarEffectiveRows.map((row) => [row.rowId, row]))
+    for (const entry of workbench.agenda.attention) {
+      const item = entry.item
+      if (!item) continue
+      setIfHigher(item.eventId, item.category)
+      setIfHigher(item.automation?.eventId, item.category)
+      const matchedRow = rowsById.get(item.rowId)
+      if (matchedRow) {
+        for (const block of matchedRow.plannedBlocks) {
+          setIfHigher(block.eventId, item.category)
+        }
+      }
+    }
+    return map
+  }, [calendarEffectiveRows, workbench.agenda.attention])
+
+  const boardRowsByEventId = useMemo(() => {
+    const map = new Map<string, GanttRow[]>()
+    for (const row of calendarEffectiveRows) {
+      for (const block of row.plannedBlocks) {
+        const list = map.get(block.eventId)
+        if (list) list.push(row)
+        else map.set(block.eventId, [row])
+      }
+    }
+    return map
+  }, [calendarEffectiveRows])
+
+  const handleToggleCalendarEventCompletion = useCallback(
+    async (
+      event: CalendarEventItem,
+      options: {
+        automation?: CalendarEventAutomation | null
+        completedManualEventIds?: ReadonlySet<string>
+      } = {}
+    ) => {
+      const matchedRows = boardRowsByEventId.get(event.eventId) ?? []
+      const control = resolveCalendarEventCompletionControl({
+        event,
+        automation: options.automation,
+        completedManualEventIds: options.completedManualEventIds,
+        matchedRows,
+        triageCategory: triageCategoryByEventId.get(event.eventId) ?? null,
+        triageByRowId: workbench.byRow
+      })
+      if (!control.visible) return
+
+      if (control.matchedSingleRow) {
+        await handleToggleCompletion(control.matchedSingleRow)
+        return
+      }
+
+      if (completing.current) return
+      const nextCompleted = !control.completed
+      if (nextCompleted && control.needsQuestioningConfirm) {
+        const confirmMessage = [
+          t('将这条任务标记为完成？'),
+          [event.projectName, formatDateTimeShort(event.startAt)].filter(Boolean).join(' · '),
+          `「${event.title.replace(/\s+/g, ' ').slice(0, 90)}」`,
+          t('智能体正在等待你的答复。')
+        ]
+          .filter(Boolean)
+          .join('\n')
+        if (!window.confirm(confirmMessage)) return
+      }
+
+      completing.current = true
+      try {
+        const taskKey = matchedRows[0]?.taskKey
+        const res = await window.api.setSubtaskCompletion({
+          ...(taskKey ? { taskKey } : {}),
+          eventId: event.eventId,
+          completed: nextCompleted
+        })
+        if (!res.ok) {
+          showToast(
+            res.error || t('任务状态更新失败'),
+            res.status === 'running' ? 'info' : 'error'
+          )
+          return
+        }
+        if (taskKey && (!nextCompleted || res.status === 'completed')) {
+          const patchRows = (items: GanttRow[]) =>
+            items.map((item) =>
+              item.taskKey === taskKey ? applyLocalCompletionToRow(item, nextCompleted) : item
+            )
+          setRows(patchRows)
+          setCalendarBoardRows(patchRows)
+        }
+        showToast(
+          nextCompleted
+            ? res.status === 'partial'
+              ? t('部分会话已标记完成，仍有运行中或未完成会话')
+              : t('已标记完成')
+            : t('已重新打开任务'),
+          res.status === 'partial' ? 'info' : 'success'
+        )
+        invalidateBoard()
+        bumpCalendarRefresh()
+      } catch (err) {
+        showToast(formatIpcError(err, t('任务状态更新失败')), 'error')
+      } finally {
+        completing.current = false
+      }
+    },
+    [
+      boardRowsByEventId,
+      bumpCalendarRefresh,
+      handleToggleCompletion,
+      invalidateBoard,
+      setRows,
+      showToast,
+      triageCategoryByEventId,
+      workbench.byRow
+    ]
   )
 
   const automationsByEventId = useMemo(
@@ -575,14 +759,6 @@ export function App() {
     rows,
     workbench.byRow
   ])
-  const shownRows = useMemo(() => attentionOnly
-    ? filteredRows.filter(row => workbench.byRow.has(row.rowId))
-    : filteredRows, [attentionOnly, filteredRows, workbench.byRow])
-  const toggleAttention = useCallback(() => {
-    setBoardFilters({ statusFilter: [...ALL_STATUS_VALUES] })
-    setAttentionOnly(!attentionOnly)
-    if (!attentionOnly) workbench.open('review')
-  }, [attentionOnly, setBoardFilters, workbench.open])
   useEffect(() => {
     if (chatDraftInjection) workbench.open('main')
   }, [chatDraftInjection, workbench.open])
@@ -752,9 +928,6 @@ export function App() {
     (row: GanttRow) => {
       const linkTarget = resolveTaskCardLinkTarget(row, calendarRange, timeWindow)
 
-      if (attentionOnly && !triageByRowIdRef.current.has(row.rowId)) {
-        setAttentionOnly(false)
-      }
       if (!filteredRowsRef.current.some((r) => r.rowId === row.rowId)) {
         revealRowInFilters(row)
       }
@@ -774,7 +947,6 @@ export function App() {
       }
     },
     [
-      attentionOnly,
       calendarRange,
       customRange,
       focusCalendarEvent,
@@ -1379,9 +1551,12 @@ export function App() {
                 onCalendarPullDecision={setCalendarPullDecision}
                 attachedEventIds={attachedEventIdSet}
                 linkedEventIds={activeTaskEventIds}
-                liveRowStatusByEventId={liveRowStatusByEventId}
+                boardRowsByEventId={boardRowsByEventId}
+                triageCategoryByEventId={triageCategoryByEventId}
+                triageByRowId={workbench.byRow}
                 autoAttachOnClick={isMainChatActive}
                 onAttachEventToChat={handleAttachEventToChat}
+                onToggleEventCompletion={handleToggleCalendarEventCompletion}
                 focusTarget={calendarFocusTarget}
                 onFocusTargetHandled={handleFocusTargetHandled}
                 onSyncTaskCardForEvent={handleSyncTaskCardFromCalendar}
@@ -1417,9 +1592,6 @@ export function App() {
             ) : (
               <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden bg-white rounded-tl-xl border-t border-l border-[#E2E4E8]">
                 <TopToolbar
-                  needsMe={workbench.count}
-                  attentionOnly={attentionOnly}
-                  onToggleAttention={toggleAttention}
                   today={new Date(anchorDate).toDateString() === new Date(nowMs).toDateString()}
                   onNewTask={()=>{setCreateOnOpen(true);handleOpenCalendarFromGantt()}}
                   toolCounts={toolCounts}
@@ -1449,14 +1621,7 @@ export function App() {
                   onRefreshSessions={handleRefreshSessions}
                 />
 
-                {attentionOnly && workbench.index.standalone.length > 0 && (
-                  <div className="flex items-center shrink-0 px-3 py-2 gap-2 bg-white border-b border-[#E1E4EA]">
-                    <span className="text-xs shrink-0 font-medium text-text-secondary">{t('需要我')}</span>
-                    <AttentionChips entries={workbench.index.standalone} work={workbench} />
-                  </div>
-                )}
                 <GanttBoard
-                  attentionOnly={attentionOnly}
                   workbench={workbench}
                   lastViewport={ganttViewport}
                   sidebar={showMonth ? calendarSlot : null}
@@ -1467,7 +1632,7 @@ export function App() {
                   onShowAll={clearFilters}
                   onOpenCalendar={handleOpenCalendarFromGantt}
                   onJumpToCalendar={handleJumpToCalendarFromGantt}
-                  rows={shownRows}
+                  rows={filteredRows}
                   sortBy={taskSortBy}
                   scale={scale}
                   onScaleChange={handleScaleChange}

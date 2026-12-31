@@ -146,6 +146,8 @@ export default {
   'Worktree 目录不能是符号链接': 'The worktree folder can’t be a symbolic link.',
   'Worktree 路径已占用，请先检查已有工作目录': 'The worktree path is in use. Check the existing folder.',
   '原 Worktree 的分支或路径仍在使用，请先检查 Git 工作树': 'The previous branch or path is still in use. Check your Git worktrees.',
+  '标签共用 Worktree 的分支或路径已在其他位置使用，请先检查 Git 工作树': 'The tag-shared worktree branch or path is already checked out elsewhere. Check your Git worktrees.',
+  '同标签下仍有 {0} 个未完成任务共用此 Worktree，已保留工作目录': '{0} unfinished task(s) in this tag still share this worktree; directory preserved.',
 
   '默认使用中文回复。用户明确指定回复语言时，以用户要求为准。': 'Reply in English by default. Follow the user’s explicit choice of language.',
   '默认用中文撰写正文。如用户在附加提示词中明确指定语言，请遵从其要求。': 'Write the prose in English by default. Use the language explicitly requested in the user’s custom instructions.',

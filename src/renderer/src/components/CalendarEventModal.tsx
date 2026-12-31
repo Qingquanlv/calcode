@@ -1,7 +1,7 @@
 import { getLocale, t } from '../../../shared/i18n'
 import { isMacPlatform } from '../../../shared/platform'
 import { TOOL_LABELS } from '../../../shared/agents'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   Bot,
@@ -20,6 +20,7 @@ import {
   Plus,
   Repeat,
   Search,
+  Server,
   SlidersHorizontal,
   Sparkles,
   Tag,
@@ -39,11 +40,15 @@ import type {
   GitBranchListResult,
   ProjectDeliveryMode,
   ProjectRecord,
+  RemoteDirectoryListResult,
+  RemoteWorkerSummary,
   TagRecord,
   TaskPriority,
-  UpdateCalendarEventInput
+  UpdateCalendarEventInput,
+  WorktreeMode
 } from '../../../shared/types'
 import {
+  buildTagSharedWorktreeNames,
   calendarAutomationForSave,
   hasLaunchedAgent,
   writableCalendarTargets
@@ -57,11 +62,15 @@ import {
   type EventTimeFields
 } from '../utils/calendar-event-time'
 import { getProjectPillStyle } from '../utils/gantt-math'
-import { filterPrerequisiteCandidates, type PrerequisiteCandidate } from '../utils/prerequisite-candidates'
+import { filterPrerequisiteCandidates } from '../utils/prerequisite-candidates'
 import { filterTagOptions } from '../utils/task-filters'
 import { AgentLauncherPicker, type AgentLauncherSelection } from './AgentLauncherPicker'
 import { ExecutionSkillPicker } from './ExecutionSkillPicker'
+import { PrerequisitePicker } from './PrerequisitePicker'
+import { RemoteDirectoryBrowser } from './RemoteDirectoryBrowser'
 import { useExecutionSkills } from '../hooks/useExecutionSkills'
+import { usePaginatedQuery } from '../hooks/usePaginatedQuery'
+import { useRemoteWorkers } from '../hooks/useRemoteWorkers'
 import { TagDeleteConfirmDialog } from './TagDeleteConfirmDialog'
 import { TagManagerDialog } from './TagManagerDialog'
 import { deliveryModeRequiresWorktree } from '../utils/project-workflow'
@@ -84,6 +93,7 @@ export interface CalendarEventModalProps {
   automationsByEventId?: Record<string, CalendarEventAutomation>
   completedManualEventIds?: readonly string[]
   agentLaunchOptions: AgentLaunchOption[]
+  initialRemoteWorkers?: RemoteWorkerSummary[]
   onPickProjectFolder: () => Promise<ProjectRecord | null>
   onGoToAddProject?: () => void
   onCreateTag?: (input: {
@@ -157,6 +167,7 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
 }
 
 const NO_DEPENDENCIES: string[] = []
+const PICKER_PAGE_SIZE = 20
 
 export function CalendarEventModal({
   isOpen,
@@ -174,6 +185,7 @@ export function CalendarEventModal({
   automationsByEventId = {},
   completedManualEventIds = [],
   agentLaunchOptions,
+  initialRemoteWorkers,
   onPickProjectFolder,
   onGoToAddProject,
   onCreateTag,
@@ -193,6 +205,9 @@ export function CalendarEventModal({
   } : null
   const savedAutomation = savedEvent ? initialAutomation : null
   const savedProjectId = savedAutomation?.projectId ?? null
+  const savedInitialProj = savedProjectId ? projects.find((p) => p.id === savedProjectId) ?? null : null
+  const savedWorkerId = savedInitialProj ? (savedInitialProj.workerId ?? null) : (savedAutomation?.workerId ?? null)
+  const savedRemoteCwd = !savedProjectId && savedWorkerId ? (savedAutomation?.projectPath ?? '') : ''
   const savedPriority: TaskPriority = savedAutomation?.priority ?? 'P1'
   // Preserves plain-text projectName for existing synced events whose project folder hasn't been linked yet
   const savedUnlinkedName = savedProjectId ? null : savedEvent?.projectName || savedAutomation?.projectName || null
@@ -201,20 +216,28 @@ export function CalendarEventModal({
     agentModel: savedAutomation?.agentModel ?? null,
     agentEffort: savedAutomation?.agentEffort ?? null
   }
+  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(savedWorkerId)
+  const [remoteCwdDraft, setRemoteCwdDraft] = useState<string>(savedRemoteCwd)
+  const [remoteDirListing, setRemoteDirListing] = useState<RemoteDirectoryListResult | null>(null)
+  const [loadingRemoteDir, setLoadingRemoteDir] = useState(false)
   const [selectedProjectId, setSelectedProjectId] = useState(savedProjectId)
   const [unlinkedProjectName, setUnlinkedProjectName] = useState(savedUnlinkedName)
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
   const [pickingFolder, setPickingFolder] = useState(false)
 
   const [selectedTagId, setSelectedTagId] = useState(savedAutomation?.tagId ?? null)
-  const [fallbackTagName, setFallbackTagName] = useState<string | null>(null)
+  const [selectedTagName, setSelectedTagName] = useState<string | null>(savedAutomation?.tagName ?? null)
   const [tagMenuOpen, setTagMenuOpen] = useState(false)
   const [tagSearch, setTagSearch] = useState('')
+  const [tagRefreshNonce, setTagRefreshNonce] = useState(0)
   const [tagDialogOpen, setTagDialogOpen] = useState(false)
   const [tagDialogPrefill, setTagDialogPrefill] = useState('')
-  const [deleteTargetTagId, setDeleteTargetTagId] = useState<string | null>(null)
+  const [deleteTargetTag, setDeleteTargetTag] = useState<TagRecord | null>(null)
   const tagDialogBusyRef = useRef(false)
   const deleteDialogBusyRef = useRef(false)
+  const [selectedDepDetails, setSelectedDepDetails] = useState<
+    Map<string, { title: string; completed: boolean }>
+  >(() => new Map())
 
   const [title, setTitle] = useState(savedEvent?.title ?? '')
   const [priority, setPriority] = useState<TaskPriority>(savedPriority)
@@ -233,6 +256,9 @@ export function CalendarEventModal({
     savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES
   )
   const [createWorktree, setCreateWorktree] = useState(Boolean(savedAutomation?.createWorktree))
+  const [worktreeMode, setWorktreeMode] = useState<WorktreeMode>(
+    savedAutomation?.worktreeMode === 'tag_shared' ? 'tag_shared' : 'isolated'
+  )
   const [preRunPromptSnapshot, setPreRunPromptSnapshot] = useState<string>(
     savedAutomation?.preRunPrompt ?? ''
   )
@@ -268,27 +294,42 @@ export function CalendarEventModal({
     [isOpen, projects, selectedProjectId]
   )
 
-  const selectedTag = useMemo(
-    () => (isOpen && selectedTagId ? tags.find((tag) => tag.id === selectedTagId) ?? null : null),
-    [isOpen, tags, selectedTagId]
+  const hostMatchingProjects = useMemo(
+    () => (isOpen ? projects.filter((p) => (p.workerId ?? null) === selectedWorkerId) : []),
+    [isOpen, projects, selectedWorkerId]
   )
 
-  const deleteTargetTag = useMemo(
-    () => (isOpen && deleteTargetTagId ? tags.find((tag) => tag.id === deleteTargetTagId) ?? null : null),
-    [isOpen, tags, deleteTargetTagId]
+  const otherHostProjects = useMemo(
+    () => (isOpen ? projects.filter((p) => (p.workerId ?? null) !== selectedWorkerId) : []),
+    [isOpen, projects, selectedWorkerId]
   )
+
+  const useRemoteTagQuery =
+    typeof window !== 'undefined' && typeof window.api?.queryTags === 'function'
+  const useRemotePrereqQuery =
+    typeof window !== 'undefined' && typeof window.api?.queryPrerequisiteCandidates === 'function'
+
+  const resolvedTagName = useMemo(() => {
+    if (!isOpen || !selectedTagId) return null
+    return selectedTagName ?? tags.find((tag) => tag.id === selectedTagId)?.name ?? null
+  }, [isOpen, selectedTagId, selectedTagName, tags])
 
   const projectNamesById = useMemo(
     () => (isOpen ? new Map(projects.map((p) => [p.id, p.name])) : new Map<string, string>()),
     [isOpen, projects]
   )
 
-  const tagGroups = useMemo(
+  const localTagResult = useMemo(
     () =>
-      isOpen && tagMenuOpen
+      isOpen && tagMenuOpen && !useRemoteTagQuery
         ? filterTagOptions(tags, tagSearch, selectedProjectId, projectNamesById)
         : { currentProject: [], other: [], exactMatch: null, canCreateNew: false, trimmedQuery: '' },
-    [isOpen, tagMenuOpen, tags, tagSearch, selectedProjectId, projectNamesById]
+    [isOpen, tagMenuOpen, useRemoteTagQuery, tags, tagSearch, selectedProjectId, projectNamesById]
+  )
+
+  const localTagItems = useMemo(
+    () => [...localTagResult.currentProject, ...localTagResult.other],
+    [localTagResult]
   )
 
   const eventsById = useMemo(
@@ -302,7 +343,7 @@ export function CalendarEventModal({
 
   const prerequisiteCandidates = useMemo(
     () =>
-      isOpen
+      isOpen && !useRemotePrereqQuery
         ? filterPrerequisiteCandidates({
             currentEventId: initialEvent?.eventId ?? null,
             selectedDepIds: dependsOnEventIds,
@@ -315,6 +356,7 @@ export function CalendarEventModal({
         : [],
     [
       isOpen,
+      useRemotePrereqQuery,
       initialEvent?.eventId,
       dependsOnEventIds,
       selectedTagId,
@@ -362,21 +404,9 @@ export function CalendarEventModal({
   const isReadOnly = mode === 'edit' && Boolean(initialEvent?.isReadOnly)
   const agentPickerDisabled = isReadOnly || hasLaunchedAgent(initialAutomation)
 
-  const agentLauncherPickerElement = useMemo(
-    () => (
-      <AgentLauncherPicker
-        options={agentLaunchOptions}
-        value={agentSelection}
-        disabled={agentPickerDisabled}
-        onChange={handleAgentChange}
-      />
-    ),
-    [agentLaunchOptions, agentSelection, agentPickerDisabled, handleAgentChange]
-  )
-
   const effectiveProjectName = selectedProject?.name ?? unlinkedProjectName ?? ''
 
-  // Initialize form state when modal opens
+  // Initialize form state when modal opens (MUST stay the first useEffect for SSR tests)
   useEffect(() => {
     if (!isOpen) return
     timedRange.current = undefined
@@ -384,17 +414,21 @@ export function CalendarEventModal({
     setProjectMenuOpen(false)
     setTagMenuOpen(false)
     setTagSearch('')
+    setSelectedDepDetails(new Map())
     setTagDialogOpen(false)
     setTagDialogPrefill('')
-    setDeleteTargetTagId(null)
+    setDeleteTargetTag(null)
     tagDialogBusyRef.current = false
     deleteDialogBusyRef.current = false
     setSpan('thisEvent')
     setTriggeringNow(false)
     setSelectedProjectId(savedProjectId)
+    setSelectedWorkerId(savedWorkerId)
+    setRemoteCwdDraft(savedRemoteCwd)
+    setRemoteDirListing(null)
     setUnlinkedProjectName(savedUnlinkedName)
     setSelectedTagId(savedAutomation?.tagId ?? null)
-    setFallbackTagName(savedAutomation?.tagName ?? null)
+    setSelectedTagName(savedAutomation?.tagName ?? null)
     setTitle(savedEvent?.title ?? '')
     setPriority(savedAutomation?.priority ?? 'P1')
     setNotes(savedEvent?.notes ?? '')
@@ -403,6 +437,7 @@ export function CalendarEventModal({
     setAllowEarlyStart(Boolean(savedAutomation?.allowEarlyStart))
     setDependsOnEventIds(savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES)
     setCreateWorktree(Boolean(savedAutomation?.createWorktree))
+    setWorktreeMode(savedAutomation?.worktreeMode === 'tag_shared' ? 'tag_shared' : 'isolated')
     const initialProj = savedProjectId ? projects.find((p) => p.id === savedProjectId) ?? null : null
     const hasSavedSnapshot = Boolean(savedAutomation?.deliveryMode)
     setPreRunPromptSnapshot(
@@ -442,6 +477,110 @@ export function CalendarEventModal({
     isOpen
   )
 
+  const remoteWorkers = useRemoteWorkers({
+    enabled: isOpen,
+    initialWorkers: initialRemoteWorkers
+  })
+
+  const selectedWorker = useMemo(
+    () => (isOpen && selectedWorkerId ? remoteWorkers.find((w) => w.id === selectedWorkerId) ?? null : null),
+    [isOpen, remoteWorkers, selectedWorkerId]
+  )
+
+  const effectiveAgentLaunchOptions = useMemo(() => {
+    if (!selectedWorker) return agentLaunchOptions
+    const hasRemoteTools =
+      selectedWorker.runtime.status === 'connected' || selectedWorker.runtime.detectedTools.length > 0
+    return agentLaunchOptions.map((opt) => {
+      if (opt.tool === 'antigravity') return { ...opt, detected: false }
+      if (!hasRemoteTools) return opt
+      return { ...opt, detected: selectedWorker.runtime.detectedTools.includes(opt.tool) }
+    })
+  }, [agentLaunchOptions, selectedWorker])
+
+  const agentLauncherPickerElement = useMemo(
+    () => (
+      <AgentLauncherPicker
+        options={effectiveAgentLaunchOptions}
+        value={agentSelection}
+        disabled={agentPickerDisabled}
+        onChange={handleAgentChange}
+      />
+    ),
+    [effectiveAgentLaunchOptions, agentSelection, agentPickerDisabled, handleAgentChange]
+  )
+
+  // Paginated backend tag search (max 20 per page) when the tag dropdown is open
+  const tagPage = usePaginatedQuery<TagRecord, TagRecord | null>({
+    enabled: isOpen && tagMenuOpen,
+    remote: useRemoteTagQuery,
+    query: tagSearch,
+    pageSize: PICKER_PAGE_SIZE,
+    depsKey: `${selectedProjectId ?? ''}\0${tagRefreshNonce}`,
+    localItems: localTagItems,
+    getId: (tag) => tag.id,
+    fetchPage: async ({ query, limit, offset }) => {
+      const res = await window.api.queryTags({
+        query,
+        projectId: selectedProjectId,
+        limit,
+        offset
+      })
+      return {
+        items: res.items,
+        total: res.total,
+        hasMore: res.hasMore,
+        nextOffset: res.nextOffset,
+        extra: res.exactMatch
+      }
+    }
+  })
+
+  const tagGroups = useMemo(() => {
+    if (!isOpen || !tagMenuOpen) {
+      return {
+        currentProject: [] as TagRecord[],
+        other: [] as TagRecord[],
+        exactMatch: null as TagRecord | null,
+        canCreateNew: false,
+        trimmedQuery: '',
+        total: 0,
+        loadedCount: 0,
+        hasMore: false
+      }
+    }
+    const trimmedQuery = tagSearch.trim()
+    const currentProject: TagRecord[] = []
+    const other: TagRecord[] = []
+    for (const tag of tagPage.items) {
+      if (selectedProjectId && tag.projectId === selectedProjectId) currentProject.push(tag)
+      else other.push(tag)
+    }
+    const exactMatch = useRemoteTagQuery ? (tagPage.extra ?? null) : localTagResult.exactMatch
+    return {
+      currentProject,
+      other,
+      exactMatch,
+      canCreateNew: Boolean(trimmedQuery) && !exactMatch && !tagPage.loading,
+      trimmedQuery,
+      total: tagPage.total,
+      loadedCount: tagPage.items.length,
+      hasMore: tagPage.hasMore
+    }
+  }, [
+    isOpen,
+    tagMenuOpen,
+    tagSearch,
+    selectedProjectId,
+    useRemoteTagQuery,
+    localTagResult.exactMatch,
+    tagPage.items,
+    tagPage.extra,
+    tagPage.loading,
+    tagPage.total,
+    tagPage.hasMore
+  ])
+
   // Load Git branches when a project is selected
   useEffect(() => {
     if (!isOpen || !selectedProjectId) {
@@ -478,29 +617,21 @@ export function CalendarEventModal({
     }
   }, [isOpen, selectedProjectId])
 
-  // Close project dropdown on outside click
+  // Close project / tag popovers on outside click
   useEffect(() => {
-    if (!projectMenuOpen) return
+    if (!projectMenuOpen && !tagMenuOpen) return
     const handleOutside = (e: MouseEvent) => {
-      if (projectMenuRef.current && !projectMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      if (projectMenuOpen && projectMenuRef.current && !projectMenuRef.current.contains(target)) {
         setProjectMenuOpen(false)
       }
-    }
-    document.addEventListener('mousedown', handleOutside)
-    return () => document.removeEventListener('mousedown', handleOutside)
-  }, [projectMenuOpen])
-
-  // Close tag combobox on outside click
-  useEffect(() => {
-    if (!tagMenuOpen) return
-    const handleOutside = (e: MouseEvent) => {
-      if (tagMenuRef.current && !tagMenuRef.current.contains(e.target as Node)) {
+      if (tagMenuOpen && tagMenuRef.current && !tagMenuRef.current.contains(target)) {
         setTagMenuOpen(false)
       }
     }
     document.addEventListener('mousedown', handleOutside)
     return () => document.removeEventListener('mousedown', handleOutside)
-  }, [tagMenuOpen])
+  }, [projectMenuOpen, tagMenuOpen])
 
   if (!isOpen) return null
 
@@ -522,6 +653,32 @@ export function CalendarEventModal({
     : projectDefaultExecutionSkill
   const worktreeLockedByDelivery = canUseWorktree && deliveryModeRequiresWorktree(effectiveDeliveryMode)
   const effectiveCreateWorktree = canUseWorktree && (worktreeLockedByDelivery || createWorktree)
+  const effectiveWorktreeMode: WorktreeMode =
+    effectiveCreateWorktree && worktreeMode === 'tag_shared' && Boolean(selectedTagId)
+      ? 'tag_shared'
+      : 'isolated'
+  const tagSharedWorktreePreview = (() => {
+    if (effectiveWorktreeMode !== 'tag_shared' || !selectedTagId) return null
+    const existingPeer = Object.values(automationsByEventId).find(
+      (auto) =>
+        auto.tagId === selectedTagId &&
+        auto.worktreeMode === 'tag_shared' &&
+        Boolean(auto.worktreeBranch) &&
+        auto.worktreeCleanedAt == null &&
+        (auto.workerId ?? null) === selectedWorkerId &&
+        ((selectedProjectId && auto.projectId === selectedProjectId) ||
+          (selectedProject?.rootPath && auto.projectPath === selectedProject.rootPath))
+    )
+    if (existingPeer?.worktreeBranch) {
+      return { branchName: existingPeer.worktreeBranch, existing: true }
+    }
+    const planned = buildTagSharedWorktreeNames({
+      tagId: selectedTagId,
+      tagName: resolvedTagName,
+      projectName: effectiveProjectName || selectedProject?.name || null
+    })
+    return { branchName: planned.branchName, existing: false }
+  })()
 
   const handleEditorKey = (e: React.KeyboardEvent<HTMLFormElement>) => {
     if (e.defaultPrevented || e.nativeEvent.isComposing || e.currentTarget.closest('[inert]')) return
@@ -530,8 +687,8 @@ export function CalendarEventModal({
       e.stopPropagation()
       if (projectMenuOpen) setProjectMenuOpen(false)
       else if (tagMenuOpen) setTagMenuOpen(false)
-      else if (deleteTargetTagId) {
-        if (!deleteDialogBusyRef.current) setDeleteTargetTagId(null)
+      else if (deleteTargetTag) {
+        if (!deleteDialogBusyRef.current) setDeleteTargetTag(null)
       } else if (tagDialogOpen) {
         if (!tagDialogBusyRef.current) {
           setTagDialogOpen(false)
@@ -606,7 +763,7 @@ export function CalendarEventModal({
 
   const selectTagOption = (tag: TagRecord | null) => {
     setSelectedTagId(tag?.id ?? null)
-    setFallbackTagName(tag?.name ?? null)
+    setSelectedTagName(tag?.name ?? null)
     setTagMenuOpen(false)
     setTagSearch('')
     if (tag) {
@@ -629,23 +786,59 @@ export function CalendarEventModal({
 
   const handleTagCreated = (saved: TagRecord) => {
     setSelectedTagId(saved.id)
-    setFallbackTagName(saved.name)
+    setSelectedTagName(saved.name)
+    setTagRefreshNonce((n) => n + 1)
   }
 
   const handleTagUpdated = (saved: TagRecord) => {
     if (selectedTagId === saved.id) {
-      setFallbackTagName(saved.name)
+      setSelectedTagName(saved.name)
     }
+    setTagRefreshNonce((n) => n + 1)
   }
 
   const handleTagDeleted = (targetId: string, res: DeleteTagResult) => {
     if (selectedTagId === targetId) {
       setSelectedTagId(null)
-      setFallbackTagName(null)
+      setSelectedTagName(null)
     }
-    setDeleteTargetTagId(null)
+    setTagRefreshNonce((n) => n + 1)
+    setDeleteTargetTag(null)
     if (savedEvent && res.deletedEventIds.includes(savedEvent.eventId)) {
       onClose()
+    }
+  }
+
+  const handleSelectWorkerHost = (nextWorkerId: string | null) => {
+    setSelectedWorkerId(nextWorkerId)
+    setRemoteDirListing(null)
+    if (selectedProject && (selectedProject.workerId ?? null) !== nextWorkerId) {
+      setSelectedProjectId(null)
+      setUnlinkedProjectName(null)
+      setCreateWorktree(false)
+      setBaseBranch('')
+    }
+    if (!nextWorkerId) {
+      setRemoteCwdDraft('')
+    }
+  }
+
+  const handleBrowseRemoteDirectory = async (dirPath?: string | null) => {
+    if (!selectedWorkerId || !window.api?.listRemoteWorkerDirectory) return
+    setLoadingRemoteDir(true)
+    try {
+      const res = await window.api.listRemoteWorkerDirectory({
+        workerId: selectedWorkerId,
+        dirPath: dirPath ?? (remoteCwdDraft.trim() || null)
+      })
+      setRemoteDirListing(res)
+      if (!res.ok && res.error) {
+        setError(res.error)
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('无法浏览远程目录'))
+    } finally {
+      setLoadingRemoteDir(false)
     }
   }
 
@@ -659,9 +852,10 @@ export function CalendarEventModal({
     return calendarAutomationForSave({
       projectId: selectedProjectId,
       projectName: effectiveProjectName || null,
-      projectPath: selectedProject?.rootPath ?? null,
+      projectPath: selectedProject?.rootPath ?? (selectedWorkerId ? remoteCwdDraft.trim() || null : null),
+      workerId: selectedWorkerId,
       tagId: selectedTagId,
-      tagName: selectedTag?.name ?? fallbackTagName ?? null,
+      tagName: resolvedTagName,
       priority: priority !== 'P1' || savedAutomation ? priority : undefined,
       agentTool: agentSelection.agentTool,
       agentModel: agentSelection.agentModel,
@@ -670,6 +864,7 @@ export function CalendarEventModal({
       allowEarlyStart: canAutoCreate && autoCreateSession ? allowEarlyStart : false,
       dependsOnEventIds,
       createWorktree: effectiveCreateWorktree,
+      worktreeMode: effectiveWorktreeMode,
       baseBranch: effectiveCreateWorktree ? baseBranch.trim() || null : null,
       bindingId: savedAutomation?.bindingId ?? null,
       preRunPrompt: effectivePreRunPrompt.trim() || null,
@@ -776,6 +971,8 @@ export function CalendarEventModal({
     : projectDefaultExecutionSkill
   const launchChanged =
     selectedProjectId !== savedProjectId ||
+    selectedWorkerId !== savedWorkerId ||
+    (!selectedProjectId && (remoteCwdDraft.trim() || '') !== savedRemoteCwd.trim()) ||
     unlinkedProjectName !== savedUnlinkedName ||
     selectedTagId !== (savedAutomation?.tagId ?? null) ||
     priority !== savedPriority ||
@@ -789,6 +986,8 @@ export function CalendarEventModal({
     (canAutoCreate && autoCreateSession ? allowEarlyStart : false) !== Boolean(savedAutomation?.allowEarlyStart) ||
     !sameStringArray(dependsOnEventIds, savedAutomation?.dependsOnEventIds ?? NO_DEPENDENCIES) ||
     effectiveCreateWorktree !== Boolean(savedAutomation?.createWorktree) ||
+    (effectiveCreateWorktree &&
+      effectiveWorktreeMode !== (savedAutomation?.worktreeMode ?? 'isolated')) ||
     (effectiveCreateWorktree && baseBranch.trim() !== (savedAutomation?.baseBranch ?? '').trim())
   const canStartManually = savedAutomation?.agentTool &&
     !['created', 'running', 'preparing'].includes(savedAutomation.status)
@@ -876,6 +1075,57 @@ export function CalendarEventModal({
             </div>
           )}
 
+          {/* Execution Host Selector (Local Primary vs Remote SSH Workers) */}
+          {(remoteWorkers.length > 0 || selectedWorkerId) && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="calendar-task-worker-host" className="font-medium text-[#646A73] inline-flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5 text-[#8F959E]" />
+                  <span>{t('执行主机')}</span>
+                </label>
+                {selectedWorker && selectedWorker.runtime.status === 'connected' && selectedWorker.runtime.detectedTools.length > 0 && (
+                  <span className="text-[10.5px] text-[#047857] truncate max-w-[260px]">
+                    {t(
+                      '可用智能体：{0}',
+                      selectedWorker.runtime.detectedTools.map((tool) => TOOL_LABELS[tool] ?? tool).join(' / ')
+                    )}
+                  </span>
+                )}
+              </div>
+              <div className="relative">
+                <select
+                  id="calendar-task-worker-host"
+                  data-task-worker-select=""
+                  disabled={agentPickerDisabled}
+                  value={selectedWorkerId ?? ''}
+                  onChange={(e) => handleSelectWorkerHost(e.target.value || null)}
+                  className="w-full h-[36px] appearance-none pl-3 pr-9 rounded-lg border border-[#DEE0E3] bg-white hover:border-[#C2C6CE] text-xs text-[#1F2329] outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7] disabled:text-[#646A73] disabled:hover:border-[#DEE0E3] disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  <option value="">{t('本机（主控）')}</option>
+                  {selectedWorkerId && !remoteWorkers.some((w) => w.id === selectedWorkerId) && (
+                    <option value={selectedWorkerId}>
+                      {savedAutomation?.workerName || selectedWorkerId}
+                    </option>
+                  )}
+                  {remoteWorkers.map((worker) => (
+                    <option key={worker.id} value={worker.id}>
+                      {worker.name} ({worker.sshHost} · {worker.runtime.status === 'connected' ? t('在线') : t('离线')})
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-[#8F959E] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                />
+              </div>
+              {selectedWorker && selectedWorker.runtime.status !== 'connected' && (
+                <p className="text-[10.5px] text-[#B45309]">
+                  {t('该工作机当前未连接，任务触发时将尝试自动重连。')}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Project Selector (Orca-inspired) */}
           <div className="space-y-1" ref={projectMenuRef}>
             <div className="flex items-center justify-between">
@@ -915,6 +1165,11 @@ export function CalendarEventModal({
                         {effectiveProjectName.slice(0, 1)}
                       </span>
                       <span className="font-medium text-[#1F2329] shrink-0">{effectiveProjectName}</span>
+                      {selectedProject?.workerId && (
+                        <span className="px-1 py-0 rounded bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] text-[10px] font-medium shrink-0 max-w-[84px] truncate">
+                          {selectedProject.workerName || 'SSH'}
+                        </span>
+                      )}
                       <span className="text-[11px] text-[#8F959E] truncate">
                         {selectedProject ? shortenPath(selectedProject.rootPath) : t('未关联本地文件夹')}
                       </span>
@@ -957,57 +1212,85 @@ export function CalendarEventModal({
                     {!effectiveProjectName && <Check className="w-3.5 h-3.5" />}
                   </button>
 
-                  {projects.length > 0 && (
-                    <div className="max-h-[168px] overflow-y-auto space-y-0.5 pt-0.5">
-                      {projects.map((proj) => {
-                        const style = getProjectPillStyle(proj.name)
-                        const isSelected = selectedProjectId === proj.id
-                        return (
-                          <button
-                            key={proj.id}
-                            type="button"
-                            onClick={() => {
-                              setSelectedProjectId(proj.id)
-                              setUnlinkedProjectName(null)
-                              setProjectMenuOpen(false)
-                            }}
-                            className={`w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer ${
-                              isSelected
-                                ? 'bg-[#F0F2F5] text-[#1F2329] font-medium'
-                                : 'text-[#1F2329] hover:bg-[#F5F6F7]'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span
-                                style={{
-                                  backgroundColor: style.bg,
-                                  color: style.text,
-                                  borderColor: style.border
-                                }}
-                                className="w-5 h-5 rounded-md border text-[10px] font-semibold inline-flex items-center justify-center shrink-0 uppercase"
-                              >
-                                {proj.name.slice(0, 1)}
-                              </span>
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span className="truncate">{proj.name}</span>
-                                  {proj.isGitRepo && (
-                                    <span className="px-1 py-0.2 rounded bg-[#F2F3F5] text-[9px] text-[#646A73] shrink-0">
-                                      Git
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="text-[10px] text-[#8F959E] truncate">
-                                  {shortenPath(proj.rootPath)}
-                                </div>
+                  {projects.length > 0 && (() => {
+                    const renderProjectOption = (proj: ProjectRecord, isOtherHost: boolean) => {
+                      const style = getProjectPillStyle(proj.name)
+                      const isSelected = selectedProjectId === proj.id
+                      const hostBadge = proj.workerId ? (proj.workerName || 'SSH') : (isOtherHost ? t('本机') : null)
+                      return (
+                        <button
+                          key={proj.id}
+                          type="button"
+                          disabled={isOtherHost && agentPickerDisabled && (proj.workerId ?? null) !== selectedWorkerId}
+                          onClick={() => {
+                            setSelectedProjectId(proj.id)
+                            setSelectedWorkerId(proj.workerId ?? null)
+                            setRemoteCwdDraft('')
+                            setRemoteDirListing(null)
+                            setUnlinkedProjectName(null)
+                            setProjectMenuOpen(false)
+                          }}
+                          className={`w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
+                            isSelected
+                              ? 'bg-[#F0F2F5] text-[#1F2329] font-medium'
+                              : 'text-[#1F2329] hover:bg-[#F5F6F7]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span
+                              style={{
+                                backgroundColor: style.bg,
+                                color: style.text,
+                                borderColor: style.border
+                              }}
+                              className="w-5 h-5 rounded-md border text-[10px] font-semibold inline-flex items-center justify-center shrink-0 uppercase"
+                            >
+                              {proj.name.slice(0, 1)}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate">{proj.name}</span>
+                                {hostBadge && (
+                                  <span className="px-1 py-0 rounded bg-[#EFF6FF] text-[#1D4ED8] border border-[#BFDBFE] text-[9px] shrink-0 max-w-[72px] truncate">
+                                    {hostBadge}
+                                  </span>
+                                )}
+                                {proj.isGitRepo && (
+                                  <span className="px-1 py-0.2 rounded bg-[#F2F3F5] text-[9px] text-[#646A73] shrink-0">
+                                    Git
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-[#8F959E] truncate">
+                                {shortenPath(proj.rootPath)}
                               </div>
                             </div>
-                            {isSelected && <Check className="w-3.5 h-3.5 text-[#245BDB] shrink-0" />}
-                          </button>
-                        )
-                      })}
-                    </div>
-                  )}
+                          </div>
+                          {isSelected && <Check className="w-3.5 h-3.5 text-[#245BDB] shrink-0" />}
+                        </button>
+                      )
+                    }
+                    return (
+                      <div className="max-h-[196px] overflow-y-auto space-y-0.5 pt-0.5">
+                        {remoteWorkers.length > 0 && hostMatchingProjects.length > 0 && otherHostProjects.length > 0 && (
+                          <div className="px-2 py-0.5 text-[10px] font-medium text-[#8F959E]">
+                            {t('当前主机项目')}
+                          </div>
+                        )}
+                        {hostMatchingProjects.map((proj) => renderProjectOption(proj, false))}
+                        {otherHostProjects.length > 0 && (
+                          <>
+                            {remoteWorkers.length > 0 && (
+                              <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-medium text-[#8F959E]">
+                                {t('其他主机项目')}
+                              </div>
+                            )}
+                            {otherHostProjects.map((proj) => renderProjectOption(proj, true))}
+                          </>
+                        )}
+                      </div>
+                    )
+                  })()}
 
                   <div className="border-t border-[#EBEDF0] my-1" />
                   <button
@@ -1022,6 +1305,49 @@ export function CalendarEventModal({
               )}
             </div>
           </div>
+
+          {/* Direct remote working directory picker when a remote host is chosen without binding a project */}
+          {selectedWorkerId && !selectedProjectId && (
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label htmlFor="calendar-task-remote-cwd" className="font-medium text-[#646A73]">
+                  {t('远端工作目录（可选）')}
+                </label>
+                {!agentPickerDisabled && (
+                  <button
+                    type="button"
+                    disabled={loadingRemoteDir}
+                    onClick={() => void handleBrowseRemoteDirectory()}
+                    className="inline-flex items-center gap-1 text-[11px] text-[#245BDB] hover:underline font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingRemoteDir ? <Loader2 className="w-3 h-3 animate-spin" /> : <FolderOpen className="w-3 h-3" />}
+                    <span>{t('浏览远端目录')}</span>
+                  </button>
+                )}
+              </div>
+              <input
+                id="calendar-task-remote-cwd"
+                data-task-remote-cwd=""
+                type="text"
+                disabled={agentPickerDisabled}
+                value={remoteCwdDraft}
+                onChange={(e) => setRemoteCwdDraft(e.target.value)}
+                placeholder={t('留空则默认在远端用户主目录执行（如 /workspace/repo）')}
+                className="w-full h-[34px] px-2.5 rounded-lg border border-[#DEE0E3] bg-white font-mono text-[11.5px] text-[#1F2329] outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7]"
+              />
+              <RemoteDirectoryBrowser
+                listing={remoteDirListing}
+                loading={loadingRemoteDir}
+                compact
+                onNavigate={(dirPath) => void handleBrowseRemoteDirectory(dirPath)}
+                onSelect={(selectedPath) => {
+                  setRemoteCwdDraft(selectedPath)
+                  setRemoteDirListing(null)
+                }}
+                onClose={() => setRemoteDirListing(null)}
+              />
+            </div>
+          )}
 
           {/* Lightweight Tag Selector (backed by tags) */}
           <div className="space-y-1 relative" ref={tagMenuRef}>
@@ -1071,11 +1397,11 @@ export function CalendarEventModal({
                   }}
                   className="flex-1 min-w-0 flex items-center gap-1.5 text-left cursor-pointer disabled:cursor-not-allowed"
                 >
-                  {selectedTag || (selectedTagId && fallbackTagName) ? (
+                  {selectedTagId && resolvedTagName ? (
                     <span className="inline-flex items-center gap-1.5 min-w-0 max-w-full">
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-[#F2F4F7] border border-[#E5E7EB] text-[#1F2329] font-medium truncate max-w-full">
                         <Tag className="size-3 text-[#646A73] shrink-0" />
-                        <span className="truncate">{selectedTag?.name ?? fallbackTagName}</span>
+                        <span className="truncate">{resolvedTagName}</span>
                       </span>
                     </span>
                   ) : (
@@ -1084,7 +1410,7 @@ export function CalendarEventModal({
                 </button>
 
                 <div className="flex items-center gap-1 shrink-0">
-                  {!isReadOnly && (selectedTagId || fallbackTagName) && (
+                  {!isReadOnly && selectedTagId && (
                     <button
                       type="button"
                       aria-label={t('清除标签')}
@@ -1163,7 +1489,7 @@ export function CalendarEventModal({
                     )}
                   </div>
 
-                  <div className="max-h-[208px] overflow-y-auto space-y-0.5">
+                  <div className="max-h-[208px] overflow-y-auto space-y-0.5" onScroll={tagPage.onScroll}>
                     {!tagGroups.trimmedQuery && (
                       <button
                         type="button"
@@ -1182,85 +1508,93 @@ export function CalendarEventModal({
                       </button>
                     )}
 
-                    {tagGroups.currentProject.length > 0 && (
-                      <div className="pt-1">
-                        <div className="px-2 py-0.5 text-[10px] font-medium text-[#8F959E]">
-                          {t('当前项目')}
-                        </div>
-                        {tagGroups.currentProject.map((tag) => {
-                          const isSelected = selectedTagId === tag.id
-                          return (
-                            <button
-                              key={tag.id}
-                              type="button"
-                              role="option"
-                              data-tag-option={tag.id}
-                              aria-selected={isSelected}
-                              onClick={() => selectTagOption(tag)}
-                              className={`w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer ${
-                                isSelected
-                                  ? 'bg-[#EEF3FF] text-[#245BDB] font-medium'
-                                  : 'text-[#1F2329] hover:bg-[#F5F6F7]'
-                              }`}
-                            >
-                              <span className="flex items-center gap-1.5 min-w-0">
-                                <Tag className="size-3 text-[#8F959E] shrink-0" />
-                                <span className="truncate">{tag.name}</span>
-                              </span>
-                              {isSelected && <Check className="size-3.5 shrink-0" />}
-                            </button>
-                          )
-                        })}
+                    {(() => {
+                      const renderTagOption = (tag: TagRecord, showProject: boolean) => {
+                        const isSelected = selectedTagId === tag.id
+                        const projName = showProject
+                          ? (tag.projectId ? projectNamesById.get(tag.projectId) ?? tag.projectName : tag.projectName)
+                          : null
+                        return (
+                          <button
+                            key={tag.id}
+                            type="button"
+                            role="option"
+                            data-tag-option={tag.id}
+                            aria-selected={isSelected}
+                            onClick={() => selectTagOption(tag)}
+                            className={`w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#EEF3FF] text-[#245BDB] font-medium'
+                                : 'text-[#1F2329] hover:bg-[#F5F6F7]'
+                            }`}
+                          >
+                            <span className="flex items-center gap-1.5 min-w-0">
+                              <Tag className="size-3 text-[#8F959E] shrink-0" />
+                              {projName && (
+                                <span className="text-[10.5px] text-[#646A73] shrink-0">
+                                  [{projName}]
+                                </span>
+                              )}
+                              <span className="truncate">{tag.name}</span>
+                            </span>
+                            {isSelected && <Check className="size-3.5 shrink-0" />}
+                          </button>
+                        )
+                      }
+                      return (
+                        <>
+                          {tagGroups.currentProject.length > 0 && (
+                            <div className="pt-1">
+                              <div className="px-2 py-0.5 text-[10px] font-medium text-[#8F959E]">
+                                {t('当前项目')}
+                              </div>
+                              {tagGroups.currentProject.map((tag) => renderTagOption(tag, false))}
+                            </div>
+                          )}
+                          {tagGroups.other.length > 0 && (
+                            <div className="pt-1">
+                              {tagGroups.currentProject.length > 0 && (
+                                <div className="px-2 py-0.5 text-[10px] font-medium text-[#8F959E]">
+                                  {t('其他标签')}
+                                </div>
+                              )}
+                              {tagGroups.other.map((tag) => renderTagOption(tag, true))}
+                            </div>
+                          )}
+                        </>
+                      )
+                    })()}
+
+                    {tagPage.loading && tagGroups.loadedCount === 0 && (
+                      <div className="px-2.5 py-3 text-center text-[11px] text-[#8F959E]">
+                        {t('加载中…')}
                       </div>
                     )}
 
-                    {tagGroups.other.length > 0 && (
-                      <div className="pt-1">
-                        {tagGroups.currentProject.length > 0 && (
-                          <div className="px-2 py-0.5 text-[10px] font-medium text-[#8F959E]">
-                            {t('其他标签')}
-                          </div>
-                        )}
-                        {tagGroups.other.map((tag) => {
-                          const isSelected = selectedTagId === tag.id
-                          const projName = tag.projectId ? projectNamesById.get(tag.projectId) ?? tag.projectName : tag.projectName
-                          return (
-                            <button
-                              key={tag.id}
-                              type="button"
-                              role="option"
-                              data-tag-option={tag.id}
-                              aria-selected={isSelected}
-                              onClick={() => selectTagOption(tag)}
-                              className={`w-full px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-left cursor-pointer ${
-                                isSelected
-                                  ? 'bg-[#EEF3FF] text-[#245BDB] font-medium'
-                                  : 'text-[#1F2329] hover:bg-[#F5F6F7]'
-                              }`}
-                            >
-                              <span className="flex items-center gap-1.5 min-w-0">
-                                <Tag className="size-3 text-[#8F959E] shrink-0" />
-                                {projName && (
-                                  <span className="text-[10.5px] text-[#646A73] shrink-0">
-                                    [{projName}]
-                                  </span>
-                                )}
-                                <span className="truncate">{tag.name}</span>
-                              </span>
-                              {isSelected && <Check className="size-3.5 shrink-0" />}
-                            </button>
-                          )
-                        })}
-                      </div>
-                    )}
-
-                    {tagGroups.currentProject.length === 0 &&
+                    {!tagPage.loading &&
+                      tagGroups.currentProject.length === 0 &&
                       tagGroups.other.length === 0 &&
                       !tagGroups.canCreateNew && (
                         <div className="px-2.5 py-3 text-center text-[11px] text-[#8F959E]">
                           {t('暂无匹配标签')}
                         </div>
                       )}
+
+                    {tagGroups.hasMore && (
+                      <div className="pt-1 text-center">
+                        <button
+                          type="button"
+                          data-tag-load-more=""
+                          disabled={tagPage.loadingMore}
+                          onClick={() => void tagPage.loadMore()}
+                          className="w-full px-2.5 py-1.5 rounded-lg text-[11px] text-[#245BDB] hover:bg-[#EEF3FF] font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          {tagPage.loadingMore
+                            ? t('加载中…')
+                            : t('加载更多（还有 {0} 条）', Math.max(0, tagGroups.total - tagGroups.loadedCount))}
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {onCreateTag && (
@@ -1291,12 +1625,13 @@ export function CalendarEventModal({
                 selectedTagId={selectedTagId}
                 projectNamesById={projectNamesById}
                 initialNewTagName={tagDialogPrefill}
+                refreshNonce={tagRefreshNonce}
                 onCreateTag={onCreateTag}
                 onUpdateTag={onUpdateTag}
                 onDeleteTag={onDeleteTag}
                 onTagCreated={handleTagCreated}
                 onTagUpdated={handleTagUpdated}
-                onRequestDeleteTag={setDeleteTargetTagId}
+                onRequestDeleteTag={setDeleteTargetTag}
                 onBusyChange={(busy) => {
                   tagDialogBusyRef.current = busy
                 }}
@@ -1317,7 +1652,7 @@ export function CalendarEventModal({
                 onBusyChange={(busy) => {
                   deleteDialogBusyRef.current = busy
                 }}
-                onClose={() => setDeleteTargetTagId(null)}
+                onClose={() => setDeleteTargetTag(null)}
               />
             )}
 
@@ -1550,17 +1885,20 @@ export function CalendarEventModal({
                   <div className="flex flex-wrap gap-1.5">
                     {dependsOnEventIds.map((depId) => {
                       const depEv = eventsById.get(depId)
+                      const cachedDep = selectedDepDetails.get(depId)
                       const depAuto = automationsByEventId[depId]
                       const isCompleted =
-                        depAuto?.runState === 'completed' || completedManualSet.has(depId)
-                      const isMissing = !depEv && !isCompleted
+                        depAuto?.runState === 'completed' ||
+                        completedManualSet.has(depId) ||
+                        Boolean(cachedDep?.completed)
+                      const isMissing = !depEv && !cachedDep && !isCompleted
                       const isCancelledOrFailed =
                         depAuto?.runState === 'cancelled' ||
                         depAuto?.runState === 'dropped' ||
                         depAuto?.runState === 'failed' ||
                         depAuto?.status === 'failed' ||
                         depAuto?.status === 'interrupted'
-                      const label = depEv?.title || depId
+                      const label = depEv?.title || cachedDep?.title || depId
                       return (
                         <span
                           key={depId}
@@ -1595,10 +1933,24 @@ export function CalendarEventModal({
                   </div>
                 )}
 
-                {!isReadOnly && prerequisiteCandidates.length > 0 && (
+                {!isReadOnly && (useRemotePrereqQuery || prerequisiteCandidates.length > 0) && (
                   <PrerequisitePicker
-                    candidates={prerequisiteCandidates}
-                    onChange={setDependsOnEventIds}
+                    currentEventId={initialEvent?.eventId ?? null}
+                    selectedDepIds={dependsOnEventIds}
+                    selectedTagId={selectedTagId}
+                    selectedProjectId={selectedProjectId}
+                    localCandidates={prerequisiteCandidates}
+                    useRemoteQuery={useRemotePrereqQuery}
+                    onSelect={(cand) => {
+                      setSelectedDepDetails((prev) => {
+                        const next = new Map(prev)
+                        next.set(cand.eventId, { title: cand.title, completed: cand.completed })
+                        return next
+                      })
+                      setDependsOnEventIds((prev) =>
+                        prev.includes(cand.eventId) ? prev : [...prev, cand.eventId]
+                      )
+                    }}
                     locale={getLocale()}
                   />
                 )}
@@ -1639,27 +1991,109 @@ export function CalendarEventModal({
                 </span>
               </label>
 
-              {/* Base Branch Dropdown (Screenshot 5) */}
+              {/* Worktree Mode + Base Branch */}
               {effectiveCreateWorktree && (
-                <div className="pl-5 pt-1 space-y-1">
-                  <label className="text-[11px] font-medium text-[#646A73] inline-flex items-center gap-1">
-                    <GitBranch className="w-3 h-3 text-[#8F959E]" />
-                    <span>{t('源分支')}</span>
-                  </label>
-                  <select
-                    disabled={isReadOnly || gitBranchesState.loading}
-                    value={baseBranch}
-                    onChange={(e) => setBaseBranch(e.target.value)}
-                    className="w-full h-[34px] px-3 bg-white border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] disabled:bg-[#F5F6F7]"
-                  >
-                    {gitBranchesState.loading ? (
-                      <option value="">{t('正在加载分支...')}</option>
-                    ) : (gitBranchesState.result?.branches.length ?? 0) === 0 ? (
-                      <option value="">{t('未检测到可用分支')}</option>
-                    ) : (
-                      branchOptionNodes
+                <div className="pl-5 pt-1 space-y-2">
+                  <div className="space-y-1">
+                    <div
+                      role="group"
+                      aria-label={t('使用标签内共用 Worktree')}
+                      className="inline-flex w-full rounded-lg bg-[#F2F3F5] p-0.5 border border-[#E5E6EB]"
+                    >
+                      <button
+                        type="button"
+                        data-worktree-mode="isolated"
+                        aria-pressed={effectiveWorktreeMode === 'isolated'}
+                        disabled={agentPickerDisabled}
+                        onClick={() => setWorktreeMode('isolated')}
+                        className={`flex-1 h-[28px] px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:cursor-not-allowed ${
+                          effectiveWorktreeMode === 'isolated'
+                            ? 'bg-white text-[#1F2329] shadow-2xs'
+                            : 'text-[#646A73] hover:text-[#1F2329]'
+                        }`}
+                      >
+                        {t('独立 Worktree')}
+                      </button>
+                      <button
+                        type="button"
+                        data-worktree-mode="tag_shared"
+                        aria-pressed={effectiveWorktreeMode === 'tag_shared'}
+                        disabled={agentPickerDisabled || !selectedTagId}
+                        title={
+                          !selectedTagId
+                            ? t('请先在上方选择标签，才可使用标签内共用 Worktree')
+                            : undefined
+                        }
+                        onClick={() => setWorktreeMode('tag_shared')}
+                        className={`flex-1 h-[28px] px-2 rounded-md text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                          effectiveWorktreeMode === 'tag_shared'
+                            ? 'bg-white text-[#245BDB] shadow-2xs'
+                            : 'text-[#646A73] hover:text-[#1F2329]'
+                        }`}
+                      >
+                        {t('使用标签内共用 Worktree')}
+                      </button>
+                    </div>
+                    {!selectedTagId && (
+                      <p className="text-[10.5px] text-[#8F959E]">
+                        {t('请先在上方选择标签，才可使用标签内共用 Worktree')}
+                      </p>
                     )}
-                  </select>
+                    {tagSharedWorktreePreview && (
+                      <div
+                        data-tag-shared-worktree-preview=""
+                        className="rounded-lg border border-[#D8E1F0] bg-[#F7FAFF] px-2.5 py-2 space-y-1"
+                      >
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <span className="inline-flex items-center gap-1 text-[11px] font-mono font-medium text-[#1F2329] truncate">
+                            <GitBranch className="w-3 h-3 text-[#245BDB] shrink-0" />
+                            <span className="truncate">{tagSharedWorktreePreview.branchName}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium ${
+                              tagSharedWorktreePreview.existing
+                                ? 'bg-[#ECFDF3] text-[#15803D]'
+                                : 'bg-[#EEF3FF] text-[#245BDB]'
+                            }`}
+                          >
+                            {tagSharedWorktreePreview.existing
+                              ? t('已存在，将复用')
+                              : t('启动时自动创建')}
+                          </span>
+                        </div>
+                        <p className="text-[10.5px] text-[#646A73] leading-relaxed">
+                          {t('同标签下使用相同规则定位 Worktree 与分支；未创建时从下方源分支自动创建，已存在则直接复用。')}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-medium text-[#646A73] inline-flex items-center gap-1">
+                      <GitBranch className="w-3 h-3 text-[#8F959E]" />
+                      <span>{t('源分支')}</span>
+                    </label>
+                    <div className="relative">
+                      <select
+                        disabled={isReadOnly || gitBranchesState.loading}
+                        value={baseBranch}
+                        onChange={(e) => setBaseBranch(e.target.value)}
+                        className="w-full h-[34px] appearance-none pl-3 pr-9 bg-white hover:border-[#C2C6CE] border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7] disabled:cursor-not-allowed cursor-pointer transition-colors"
+                      >
+                        {gitBranchesState.loading ? (
+                          <option value="">{t('正在加载分支...')}</option>
+                        ) : (gitBranchesState.result?.branches.length ?? 0) === 0 ? (
+                          <option value="">{t('未检测到可用分支')}</option>
+                        ) : (
+                          branchOptionNodes
+                        )}
+                      </select>
+                      <ChevronDown
+                        aria-hidden="true"
+                        className="w-3.5 h-3.5 text-[#8F959E] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                      />
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -1757,22 +2191,28 @@ export function CalendarEventModal({
           {isMacPlatform() && (
             <div className="space-y-1">
               <label className="block font-medium text-[#646A73]">{t('所属 macOS 日历')}</label>
-              <select
-                disabled={isReadOnly}
-                value={calendarName}
-                onChange={(e) => setCalendarName(e.target.value)}
-                className="w-full h-[34px] px-2.5 bg-white border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] disabled:bg-[#F5F6F7]"
-              >
-                {(mode === 'create' || initialEvent?.eventId.startsWith('local-') || !calendarName) && (
-                  <option value="">{t('跟随 macOS 系统默认日历')}</option>
-                )}
-                {calendarName && !writableCalendars.some(cal => cal.name === calendarName) && (
-                  <option disabled value={calendarName}>
-                    {calendars.length && !isReadOnly ? t('{0}（请核对目标日历）', calendarName) : calendarName}
-                  </option>
-                )}
-                {calendarOptionNodes}
-              </select>
+              <div className="relative">
+                <select
+                  disabled={isReadOnly}
+                  value={calendarName}
+                  onChange={(e) => setCalendarName(e.target.value)}
+                  className="w-full h-[34px] appearance-none pl-3 pr-9 bg-white hover:border-[#C2C6CE] border border-[#DEE0E3] rounded-lg outline-none focus:border-[#3370FF] focus:ring-2 focus:ring-[#3370FF]/15 disabled:bg-[#F5F6F7] disabled:cursor-not-allowed cursor-pointer transition-colors"
+                >
+                  {(mode === 'create' || initialEvent?.eventId.startsWith('local-') || !calendarName) && (
+                    <option value="">{t('跟随 macOS 系统默认日历')}</option>
+                  )}
+                  {calendarName && !writableCalendars.some(cal => cal.name === calendarName) && (
+                    <option disabled value={calendarName}>
+                      {calendars.length && !isReadOnly ? t('{0}（请核对目标日历）', calendarName) : calendarName}
+                    </option>
+                  )}
+                  {calendarOptionNodes}
+                </select>
+                <ChevronDown
+                  aria-hidden="true"
+                  className="w-3.5 h-3.5 text-[#8F959E] pointer-events-none absolute right-3 top-1/2 -translate-y-1/2"
+                />
+              </div>
             </div>
           )}
 
@@ -1861,37 +2301,3 @@ export function CalendarEventModal({
     </div>
   )
 }
-
-
-// Keep the native select and its keyboard behavior. Large option trees are only
-// needed when the picker itself receives focus or a pointer press.
-const PrerequisitePicker = memo(function PrerequisitePicker({
-  candidates, onChange
-}: {
-  candidates: PrerequisiteCandidate[]
-  onChange: React.Dispatch<React.SetStateAction<string[]>>
-  locale: string
-}) {
-  const [expanded, setExpanded] = useState(false)
-  const prepare = () => setExpanded(true)
-  return (
-    <select
-      aria-label={t('添加前置依赖')}
-      value=""
-      onPointerDown={prepare}
-      onFocus={prepare}
-      onChange={(e) => {
-        const nextId = e.target.value
-        if (nextId) onChange(prev => prev.includes(nextId) ? prev : [...prev, nextId])
-      }}
-      className="w-full h-[30px] px-2 bg-white border border-[#DEE0E3] rounded-lg text-[11.5px] text-[#1F2329] outline-none focus:border-[#3370FF]"
-    >
-      <option value="">{t('+ 添加前置任务...')}</option>
-      {(expanded || candidates.length <= 100) && candidates.map(cand => (
-        <option key={cand.eventId} value={cand.eventId}>
-          {cand.completed ? `✓ ${cand.title}` : cand.title}
-        </option>
-      ))}
-    </select>
-  )
-})

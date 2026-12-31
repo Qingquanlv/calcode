@@ -206,6 +206,29 @@ describe('task toolbar', () => {
     expect(html).toContain('aria-description="无关联工具"')
     expect(html).not.toContain('aria-description="全部工具"')
     expect(html).not.toContain('aria-label="状态"')
+
+    const withNewTaskHtml = renderToStaticMarkup(
+      createElement(TopToolbar, {
+        onNewTask: vi.fn(),
+        toolFilter: nextFilters.tools,
+        toolCounts: after.toolCounts,
+        statusFilter: nextFilters.statuses,
+        statusCounts: after.statusCounts,
+        priorityFilter: nextFilters.priorities,
+        priorityCounts: after.priorityCounts,
+        onToolFilterChange: vi.fn(),
+        onStatusFilterChange: vi.fn(),
+        onPriorityFilterChange: vi.fn(),
+        onResetFilters: vi.fn(),
+        lastSyncedAt: 0,
+        isRefreshing: false,
+        warnings: [],
+        onRefreshSessions: vi.fn()
+      })
+    )
+    expect(withNewTaskHtml).not.toContain('有风险')
+    expect(withNewTaskHtml).not.toContain('需要我')
+    expect(withNewTaskHtml).toContain('筛选')
   })
 
   it('adds only the missing tool, status, or priority without clearing other filter exclusions', () => {

@@ -1,5 +1,6 @@
 import { t } from '../../shared/i18n'
 import { DEFAULT_CLI_BY_TOOL, formatCliToolLabel, isAgentLauncherTool, TOOL_LABELS, sessionKey } from '../../shared/agents'
+import { parseRemoteSessionId } from '../../shared/remote-worker-session'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -142,12 +143,28 @@ export function isAntigravityDesktopOnlySession(
 
 export type SessionChatTurnOrigin = 'automation' | 'manual_chat'
 
+export interface RemoteWorkerChatTransport {
+  sendMessage: (input: {
+    workerId: string
+    tool: ToolType
+    nativeSessionId: string
+    encodedSessionId: string
+    text: string
+    cwd: string
+    origin?: SessionChatTurnOrigin
+  }) => { ok: boolean; error?: string }
+  cancelMessage: (tool: ToolType, encodedSessionId: string) => { ok: boolean }
+  isSending: (tool: ToolType, encodedSessionId: string) => boolean
+  waitForSendDone: (tool: ToolType, encodedSessionId: string, timeoutMs?: number) => Promise<boolean>
+}
+
 export interface SessionChatServiceDeps {
   cache?: AppCacheDb
   settingsStore: SettingsStore
   attachmentStore?: ChatAttachmentStore
   detachedRunner?: DetachedCliRunner
   agentRegistry?: AgentProviderRegistry
+  remoteWorkerChat?: RemoteWorkerChatTransport
   tagSharedBaseDir?: string
   /** Idle watchdog window (reset on any stdout/stderr output). No hard total-duration cap. */
   idleTimeoutMs?: number
@@ -199,12 +216,18 @@ export class SessionChatService {
   }
 
   isSending(tool: ToolType, sessionId: string): boolean {
+    if (parseRemoteSessionId(sessionId) && this.deps.remoteWorkerChat) {
+      return this.deps.remoteWorkerChat.isSending(tool, sessionId)
+    }
     const key = sessionKey(tool, sessionId)
     return this.activeProcesses.has(key) || this.activeDetachedRuns.has(key)
   }
 
   /** Waits until an active follow-up CLI send finishes and removes itself from active tracking. */
   async waitForSendDone(tool: ToolType, sessionId: string, timeoutMs = 5_000): Promise<boolean> {
+    if (parseRemoteSessionId(sessionId) && this.deps.remoteWorkerChat) {
+      return this.deps.remoteWorkerChat.waitForSendDone(tool, sessionId, timeoutMs)
+    }
     const key = sessionKey(tool, sessionId)
     const entry = this.activeDonePromises.get(key)
     if (!entry) return !this.activeProcesses.has(key) && !this.activeDetachedRuns.has(key)
@@ -250,6 +273,36 @@ export class SessionChatService {
             ? t('该会话由 AGY Client 创建，无法通过 CLI 直接续写；请点击顶部「打开桌面端」继续对话')
             : t('{0} 保持只读展示以保证安全，请点击顶部「打开原生客户端」继续对话', TOOL_LABELS[input.tool] ?? String(input.tool))
       }
+    }
+
+    const parsedRemote = parseRemoteSessionId(input.sessionId)
+    if (parsedRemote) {
+      if (!this.deps.remoteWorkerChat) {
+        return { ok: false, error: t('远程工作机服务未初始化') }
+      }
+      if (rawImages.length > 0) {
+        return { ok: false, error: t('远程工作机会话暂不支持附带本地图片') }
+      }
+      const boundAuto = this.resolveBoundAutomation(input.tool, input.sessionId)
+      const boundProject =
+        boundAuto?.projectId && this.deps.cache
+          ? (this.deps.cache.getProjectById(boundAuto.projectId) ?? null)
+          : null
+      const remoteCwd =
+        input.cwd?.trim() ||
+        boundAuto?.worktreePath?.trim() ||
+        boundProject?.rootPath?.trim() ||
+        boundAuto?.projectPath?.trim() ||
+        '.'
+      return this.deps.remoteWorkerChat.sendMessage({
+        workerId: parsedRemote.workerId,
+        tool: input.tool,
+        nativeSessionId: parsedRemote.nativeSessionId,
+        encodedSessionId: input.sessionId,
+        text: effectiveText,
+        cwd: remoteCwd,
+        origin: turnOrigin
+      })
     }
 
     const key = sessionKey(input.tool, input.sessionId)
@@ -881,6 +934,9 @@ export class SessionChatService {
   }
 
   cancelMessage(tool: ToolType, sessionId: string): { ok: boolean } {
+    if (parseRemoteSessionId(sessionId) && this.deps.remoteWorkerChat) {
+      return this.deps.remoteWorkerChat.cancelMessage(tool, sessionId)
+    }
     const key = sessionKey(tool, sessionId)
     const detached = this.activeDetachedRuns.get(key)
     if (detached) {

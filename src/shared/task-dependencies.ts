@@ -1,6 +1,10 @@
 import { isSubtaskClosed } from './calendar-events'
 import { t } from './i18n'
-import type { CalendarEventAutomation, CalendarEventItem } from './types'
+import type {
+  CalendarEventAutomation,
+  CalendarEventItem,
+  PrerequisiteCandidateItem
+} from './types'
 
 export type DependencyState = 'ready' | 'waiting' | 'blocked'
 
@@ -168,4 +172,113 @@ export function evaluateTaskDependencies(
   }
 
   return { state: 'ready', waitingIds: [], blockedIds: [], reason: null }
+}
+
+const prerequisiteTitleCollator = new Intl.Collator()
+
+export interface FilterPrerequisiteCandidatesInput {
+  currentEventId?: string | null
+  selectedDepIds?: readonly string[]
+  selectedTagId?: string | null
+  selectedProjectId?: string | null
+  events: readonly CalendarEventItem[]
+  automations: Iterable<CalendarEventAutomation> | Record<string, CalendarEventAutomation>
+  completedManualEventIds?: ReadonlySet<string>
+  query?: string
+}
+
+/**
+ * Ranks and filters prerequisite task candidates with full transitive cycle exclusion.
+ * Shared by SQLite paginated queries (`CalendarCacheRepository`) and renderer fallback paths.
+ */
+export function filterPrerequisiteCandidates(
+  input: FilterPrerequisiteCandidatesInput
+): PrerequisiteCandidateItem[] {
+  const selfId = input.currentEventId?.trim() || ''
+  const selectedSet = new Set(
+    (input.selectedDepIds ?? []).map((id) => id.trim()).filter(Boolean)
+  )
+  const selectedTagId = input.selectedTagId?.trim() || null
+  const selectedProjectId = input.selectedProjectId?.trim() || null
+  const needle = (input.query ?? '').trim().toLowerCase()
+
+  const autoList: Iterable<CalendarEventAutomation> =
+    Symbol.iterator in input.automations
+      ? (input.automations as Iterable<CalendarEventAutomation>)
+      : Object.values(input.automations)
+
+  const autoById = new Map<string, CalendarEventAutomation>()
+  const dependentsByDep = new Map<string, string[]>()
+  for (const auto of autoList) {
+    autoById.set(auto.eventId, auto)
+    const deps = auto.dependsOnEventIds
+    if (!deps || deps.length === 0) continue
+    for (const rawDep of deps) {
+      const depId = rawDep?.trim()
+      if (!depId) continue
+      let list = dependentsByDep.get(depId)
+      if (!list) {
+        list = []
+        dependentsByDep.set(depId, list)
+      }
+      list.push(auto.eventId)
+    }
+  }
+
+  const blockedByCycle = new Set<string>()
+  if (selfId) {
+    blockedByCycle.add(selfId)
+    const stack = [selfId]
+    while (stack.length > 0) {
+      const cur = stack.pop()!
+      const dependents = dependentsByDep.get(cur)
+      if (!dependents) continue
+      for (const nextId of dependents) {
+        if (blockedByCycle.has(nextId)) continue
+        blockedByCycle.add(nextId)
+        stack.push(nextId)
+      }
+    }
+  }
+
+  const candidates: PrerequisiteCandidateItem[] = []
+  for (const ev of input.events) {
+    if (!ev.eventId || ev.eventId === selfId) continue
+    if (selectedSet.has(ev.eventId)) continue
+    if (blockedByCycle.has(ev.eventId)) continue
+    const auto = autoById.get(ev.eventId)
+    if (ev.allDay && !auto) continue
+    const projectName = auto?.projectName ?? ev.projectName ?? null
+    const tagName = auto?.tagName ?? null
+    if (needle) {
+      const matches =
+        ev.title.toLowerCase().includes(needle) ||
+        (projectName ? projectName.toLowerCase().includes(needle) : false) ||
+        (tagName ? tagName.toLowerCase().includes(needle) : false)
+      if (!matches) continue
+    }
+    candidates.push({
+      eventId: ev.eventId,
+      title: ev.title,
+      startAt: ev.startAt,
+      tagId: auto?.tagId ?? null,
+      projectId: auto?.projectId ?? null,
+      projectName,
+      completed:
+        auto?.runState === 'completed' || Boolean(input.completedManualEventIds?.has(ev.eventId))
+    })
+  }
+
+  const rankOf = (c: PrerequisiteCandidateItem): number => {
+    if (selectedTagId && c.tagId === selectedTagId) return 0
+    if (selectedProjectId && c.projectId === selectedProjectId) return 1
+    return 2
+  }
+  candidates.sort(
+    (a, b) =>
+      rankOf(a) - rankOf(b) ||
+      b.startAt - a.startAt ||
+      prerequisiteTitleCollator.compare(a.title, b.title)
+  )
+  return candidates
 }

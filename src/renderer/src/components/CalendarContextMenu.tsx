@@ -1,6 +1,7 @@
 import {
   AtSign,
   ChartGantt,
+  Check,
   ClipboardPaste,
   Copy,
   CopyPlus,
@@ -13,8 +14,14 @@ import {
 } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import { formatPrimaryShortcut, isMacPlatform } from '../../../shared/platform'
-import type { CalendarEventAutomation, CalendarEventItem } from '../../../shared/types'
+import type {
+  CalendarEventAutomation,
+  CalendarEventItem,
+  GanttRow,
+  TriageQueueItem
+} from '../../../shared/types'
 import { endOfDay } from '../utils/calendar-range'
+import { resolveCalendarEventCompletionControl } from '../utils/gantt-completion'
 
 export type CalendarContextMenuState =
   | { kind: 'event'; x: number; y: number; event: CalendarEventItem }
@@ -96,6 +103,10 @@ export interface CalendarContextMenuProps {
   contextMenu: CalendarContextMenuState | null
   rangeEndAt: number
   automationsMap?: Record<string, CalendarEventAutomation>
+  completedManualEventIds?: ReadonlySet<string>
+  boardRowsByEventId?: ReadonlyMap<string, readonly GanttRow[]>
+  triageCategoryByEventId?: ReadonlyMap<string, TriageQueueItem['category']>
+  triageByRowId?: ReadonlyMap<string, Pick<TriageQueueItem, 'category'>>
   selectedEventIdsCount: number
   selectedEventIdSet: ReadonlySet<string>
   attachedEventIds?: ReadonlySet<string>
@@ -110,6 +121,13 @@ export interface CalendarContextMenuProps {
     event: CalendarEventItem,
     options?: { openMainChat?: boolean; toggle?: boolean }
   ) => void
+  onToggleEventCompletion?: (
+    event: CalendarEventItem,
+    options?: {
+      automation?: CalendarEventAutomation | null
+      completedManualEventIds?: ReadonlySet<string>
+    }
+  ) => void
   onCopyEvents: (targets: CalendarEventItem[]) => void
   onRemoveEvent: (ev: CalendarEventItem) => void
   onRemoveEvents: (targets: CalendarEventItem[], cut?: boolean) => void
@@ -121,6 +139,10 @@ export function CalendarContextMenu({
   contextMenu,
   rangeEndAt,
   automationsMap,
+  completedManualEventIds,
+  boardRowsByEventId,
+  triageCategoryByEventId,
+  triageByRowId,
   selectedEventIdsCount,
   selectedEventIdSet,
   attachedEventIds,
@@ -132,6 +154,7 @@ export function CalendarContextMenu({
   onOpenSubsession,
   onJumpToGantt,
   onAttachEventToChat,
+  onToggleEventCompletion,
   onCopyEvents,
   onRemoveEvent,
   onRemoveEvents,
@@ -140,12 +163,15 @@ export function CalendarContextMenu({
 }: CalendarContextMenuProps) {
   if (!contextMenu) return null
 
+  const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800
+
   return (
     <div
       onMouseDown={(e) => e.stopPropagation()}
       style={{
-        left: Math.min(contextMenu.x, window.innerWidth - 210),
-        top: Math.min(contextMenu.y, window.innerHeight - 220)
+        left: Math.max(8, Math.min(contextMenu.x, viewportWidth - 210)),
+        top: Math.max(8, Math.min(contextMenu.y, viewportHeight - 310))
       }}
       className="fixed z-50 w-[196px] bg-white border border-[#DEE0E3] rounded-xl shadow-xl py-1.5 px-1 text-xs select-none"
     >
@@ -310,6 +336,41 @@ export function CalendarContextMenu({
             </span>
             <span className="text-[10px] text-[#8F959E]">{formatPrimaryShortcut('D')}</span>
           </button>
+
+          {onToggleEventCompletion && (() => {
+            const ev = contextMenu.event
+            const auto = automationsMap?.[ev.eventId] ?? null
+            const completion = resolveCalendarEventCompletionControl({
+              event: ev,
+              automation: auto,
+              completedManualEventIds,
+              matchedRows: boardRowsByEventId?.get(ev.eventId),
+              triageCategory: triageCategoryByEventId?.get(ev.eventId) ?? null,
+              triageByRowId
+            })
+            if (!completion.visible) return null
+            return (
+              <>
+                <div className="my-1 border-t border-[#F0F1F4]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose()
+                    onToggleEventCompletion(ev, {
+                      automation: auto,
+                      completedManualEventIds
+                    })
+                  }}
+                  className="w-full px-2.5 py-1.5 rounded-md hover:bg-[#F5F6F7] flex items-center justify-between text-[#1F2329] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Check className="w-3.5 h-3.5 text-[#646A73]" />
+                    <span>{completion.completed ? t('重新打开任务') : t('标记完成')}</span>
+                  </span>
+                </button>
+              </>
+            )
+          })()}
 
           {(() => {
             const ev = contextMenu.event

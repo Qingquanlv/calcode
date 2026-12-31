@@ -1,6 +1,7 @@
 import { t } from '../../shared/i18n'
 import { sessionKey, TOOL_ORDER } from '../../shared/agents'
 import { BACKLOG_PREFIX, isSubtaskClosed, overlapsRange, resolveReopenedRunState, singlePlannedBlock } from '../../shared/calendar-events'
+import { isRemoteSessionId, parseRemoteSessionId } from '../../shared/remote-worker-session'
 import { evaluateTaskDependencies } from '../../shared/task-dependencies'
 import type {
   AppSettings,
@@ -73,6 +74,20 @@ function sessionCompletion(item: SessionIndexItem, state: SessionRuntimeState | 
   return archived ? 'native' : local !== undefined ? 'local' : undefined
 }
 
+export interface RemoteWorkerSessionsProvider {
+  listAllRemoteSessions: (opts?: {
+    sinceMs?: number
+    tool?: ToolType
+    forceRefresh?: boolean
+  }) => Promise<SessionIndexItem[]>
+  loadRemoteSessionState: (
+    workerId: string,
+    tool: ToolType,
+    nativeSessionId: string
+  ) => Promise<SessionRuntimeState | null>
+  getWorkerName: (workerId: string | null | undefined) => string | null
+}
+
 export interface BoardOrchestratorDeps {
   isSessionBusy?: (tool: ToolType, sessionId: string) => boolean
   isSubtaskDelivering?: (eventId: string) => boolean
@@ -81,6 +96,7 @@ export interface BoardOrchestratorDeps {
   settingsStore: SettingsStore
   adapters?: Partial<Record<ToolType, AgentAdapter>>
   agentRegistry?: AgentProviderRegistry
+  remoteWorkerSessions?: RemoteWorkerSessionsProvider
   watcher?: Pick<SessionWatcher, 'setWatchedSessions'>
   notifier?: Pick<ReplyNotifier, 'seedFromRows'> &
     Partial<Pick<ReplyNotifier, 'seedSession' | 'isTrackingAnswering' | 'handleSessionUpdate'>>
@@ -139,6 +155,7 @@ export class BoardOrchestrator {
   private readonly cache: AppCacheDb
   private readonly settingsStore: SettingsStore
   private readonly adapters: Record<ToolType, AgentAdapter>
+  private readonly remoteWorkerSessions?: RemoteWorkerSessionsProvider
   private readonly watcher?: Pick<SessionWatcher, 'setWatchedSessions'>
   private readonly notifier?: Pick<ReplyNotifier, 'seedFromRows'> &
     Partial<Pick<ReplyNotifier, 'seedSession' | 'isTrackingAnswering' | 'handleSessionUpdate'>>
@@ -186,6 +203,7 @@ export class BoardOrchestrator {
       (tool) => Boolean(resolvedAdapters[tool]) && enabledAgents?.[tool] !== false
     )
     this.adapters = resolvedAdapters
+    this.remoteWorkerSessions = deps.remoteWorkerSessions
     this.watcher = deps.watcher
     this.notifier = deps.notifier
     this.launcher = deps.launcher ?? openInNativeApp
@@ -268,14 +286,57 @@ export class BoardOrchestrator {
     }
 
     this.lastSyncedAt = Math.max(this.lastSyncedAt, this.now())
+    const remoteItems = this.remoteWorkerSessions
+      ? await this.remoteWorkerSessions
+          .listAllRemoteSessions({ sinceMs })
+          .then((list) => list.filter((item) => tools.includes(item.tool)))
+          .catch(() => [] as SessionIndexItem[])
+      : []
     return {
-      items: results.flatMap((result) => result.items),
+      items: [...results.flatMap((result) => result.items), ...remoteItems],
       warnings: results.flatMap(({ tool, warning }) => warning ? [{ tool, reason: warning }] : [])
     }
   }
 
+  private async loadSessionStateRaw(item: SessionIndexItem, nowMs: number): Promise<SessionRuntimeState | null> {
+    const parsedRemote = parseRemoteSessionId(item.sessionId)
+    if (parsedRemote) {
+      if (!this.remoteWorkerSessions) return null
+      return this.remoteWorkerSessions.loadRemoteSessionState(
+        parsedRemote.workerId,
+        item.tool,
+        parsedRemote.nativeSessionId
+      )
+    }
+    return this.adapters[item.tool].loadSessionState(item, nowMs)
+  }
+
   private async readExactSession(tool: ToolType, sessionId: string): Promise<SessionIndexItem | null> {
     if (!sessionId || !this.activeTools.includes(tool)) return null
+    const parsedRemote = parseRemoteSessionId(sessionId)
+    if (parsedRemote) {
+      if (!this.remoteWorkerSessions) return null
+      const remoteList = await this.remoteWorkerSessions
+        .listAllRemoteSessions({ tool, forceRefresh: true })
+        .catch(() => [] as SessionIndexItem[])
+      const hit = remoteList.find((item) => item.tool === tool && item.sessionId === sessionId)
+      if (hit) return hit
+      const state = await this.remoteWorkerSessions
+        .loadRemoteSessionState(parsedRemote.workerId, tool, parsedRemote.nativeSessionId)
+        .catch(() => null)
+      if (!state) return null
+      return {
+        tool,
+        sessionId,
+        workerId: parsedRemote.workerId,
+        title: state.title || parsedRemote.nativeSessionId,
+        createdAt: state.startedAt ?? this.now(),
+        updatedAt: state.lastMessageTs ?? state.endedAt ?? this.now(),
+        archived: Boolean(state.archived),
+        cwd: state.cwd,
+        sessionMode: 'cli'
+      }
+    }
     // A second match makes the ID ambiguous.
     const result = await this.adapters[tool].listSessions({ sessionId, limit: 2 }).catch(() => null)
     const matches = result?.items.filter(item => item.tool === tool && item.sessionId === sessionId)
@@ -286,20 +347,33 @@ export class BoardOrchestrator {
     if (!this.activeTools.includes(tool)) return []
     let history = this.historyByTool.get(tool)
     if (!history) {
+      const localPromise = this.adapters[tool]
+        .listSessions({ limit: historyLimit(tool) })
+        .then(({ items }) => items.filter(item => item.tool === tool))
+        .catch(() => [])
+      const remotePromise = this.remoteWorkerSessions
+        ? this.remoteWorkerSessions
+            .listAllRemoteSessions({ tool })
+            .then((items) => items.filter((item) => item.tool === tool))
+            .catch(() => [] as SessionIndexItem[])
+        : Promise.resolve([] as SessionIndexItem[])
       history = {
-        items: this.adapters[tool]
-          .listSessions({ limit: historyLimit(tool) })
-          .then(({ items }) => items.filter(item => item.tool === tool))
-          .catch(() => []),
+        items: Promise.all([localPromise, remotePromise]).then(([local, remote]) => [...local, ...remote]),
         exact: new Map()
       }
       this.historyByTool.set(tool, history)
     }
     const items = await history.items
-    if (!requestedIds.length || (tool !== 'codex' && tool !== 'opencode')) return items
+    const remoteRequested = requestedIds.filter((id) => isRemoteSessionId(id))
+    const needsExact =
+      requestedIds.length > 0 &&
+      (tool === 'codex' || tool === 'opencode' || remoteRequested.length > 0)
+    if (!needsExact) return items
 
     // Keep exact hits separate from the bounded list so they never expand fuzzy searches.
-    const missing = new Set(requestedIds)
+    const missing = new Set(
+      tool === 'codex' || tool === 'opencode' ? requestedIds : remoteRequested
+    )
     for (const item of items) missing.delete(item.sessionId)
     if (!missing.size) return items
     const extra: SessionIndexItem[] = []
@@ -373,7 +447,7 @@ export class BoardOrchestrator {
       return memo.state
     }
     try {
-      const state = await this.adapters[item.tool].loadSessionState(item, nowMs)
+      const state = await this.loadSessionStateRaw(item, nowMs)
       stateCache.set(key, state)
       this.sessionStateCache.set(key, { sig, loadedAt: nowMs, state })
       return state
@@ -531,6 +605,8 @@ export class BoardOrchestrator {
       // All sessions share one occurrence, even when activity outlives its scheduled day.
       const block = singlePlannedBlock(task)
       const automation = block && automationsByEventId.get(block.eventId)
+      const { workerId: autoWorkerId, workerName: autoWorkerName } =
+        this.resolveAutomationWorker(automation)
       const taskFields = {
         taskKey: task.taskKey,
         projectName: task.projectName,
@@ -540,6 +616,8 @@ export class BoardOrchestrator {
         tagName: automation?.tagName ?? null,
         projectId: automation?.projectId ?? null,
         linkedProjectName: automation?.projectName ?? null,
+        workerId: autoWorkerId,
+        workerName: autoWorkerName,
         priority: automation?.priority ?? 'P1',
         sourceKind: automation?.sourceKind ?? 'manual'
       }
@@ -576,7 +654,9 @@ export class BoardOrchestrator {
         for (const { session, source } of matches) {
           const key = sessionKey(session.tool, session.sessionId)
           const local = completedAt(task.taskKey, session.tool, session.sessionId)
-          if (local === undefined) watchedByKey.set(key, session)
+          if (local === undefined && !isRemoteSessionId(session.sessionId)) {
+            watchedByKey.set(key, session)
+          }
           const state = await this.loadStateCached(session, nowMs, stateCache)
           const summary: CachedSummary | null = state
             ? this.cache.getCachedSummary(session.tool, session.sessionId, state.lastMessageTs)
@@ -603,9 +683,13 @@ export class BoardOrchestrator {
           if (!installedByTool.has(session.tool)) {
             installedByTool.set(session.tool, this.checkDesktopAppInstalled(session.tool))
           }
+          const { workerId: sessionWorkerId, workerName: sessionWorkerName } =
+            this.resolveSessionWorker(session, taskFields.workerId, taskFields.workerName)
           const row: GanttRow = {
             rowId: `${task.taskKey}::${session.tool}::${session.sessionId}`,
             ...taskFields,
+            workerId: sessionWorkerId,
+            workerName: sessionWorkerName,
             priority:
               automation?.priority ??
               triagePriorityBySession.get(`${session.tool}::${session.sessionId}`) ??
@@ -614,7 +698,7 @@ export class BoardOrchestrator {
             sessionId: session.sessionId,
             sessionTitle: state?.title ?? session.title,
             sessionMode: session.sessionMode === 'cli' || agentModes?.[session.tool] === 'cli' ? 'cli' : 'chat',
-            desktopAppInstalled: installedByTool.get(session.tool)!,
+            desktopAppInstalled: sessionWorkerId ? false : installedByTool.get(session.tool)!,
             automationSessionMatched: Boolean(
               automation &&
                 automation.agentTool === session.tool &&
@@ -666,7 +750,7 @@ export class BoardOrchestrator {
         for (const auto of activeAutomations) {
           const key = sessionKey(auto.agentTool!, auto.createdSessionId!)
           const indexed = indexedByKey.get(key)
-          if (indexed) watchedByKey.set(key, indexed)
+          if (indexed && !isRemoteSessionId(indexed.sessionId)) watchedByKey.set(key, indexed)
           const ev = effectiveEventsById.get(auto.eventId)
           const taskTitle = ev?.title?.trim() || indexed?.title || auto.createdSessionId!
           const projectName = ev?.projectName || auto.projectName || ''
@@ -773,6 +857,8 @@ export class BoardOrchestrator {
     const bindings = links.get(taskKey)?.bindings ?? []
     const block = singlePlannedBlock(task)
     const automation = block ? this.cache.getCalendarAutomation(block.eventId) : null
+    const { workerId: autoWorkerId, workerName: autoWorkerName } =
+      this.resolveAutomationWorker(automation)
     const taskFields = {
       taskKey: task.taskKey,
       projectName: task.projectName,
@@ -782,6 +868,8 @@ export class BoardOrchestrator {
       tagName: automation?.tagName ?? null,
       projectId: automation?.projectId ?? null,
       linkedProjectName: automation?.projectName ?? null,
+      workerId: autoWorkerId,
+      workerName: autoWorkerName,
       priority: automation?.priority ?? 'P1',
       sourceKind: automation?.sourceKind ?? 'manual'
     } as const
@@ -826,9 +914,13 @@ export class BoardOrchestrator {
         : state
           ? this.enrichRuntimeState(state, summary).status
           : 'answered'
+      const { workerId: sessionWorkerId, workerName: sessionWorkerName } =
+        this.resolveSessionWorker(session, taskFields.workerId, taskFields.workerName)
       rows.push({
         rowId: `${taskKey}::${session.tool}::${session.sessionId}`,
         ...taskFields,
+        workerId: sessionWorkerId,
+        workerName: sessionWorkerName,
         priority:
           automation?.priority ??
           this.cache.getTriageItemState(session.tool, session.sessionId)?.priorityOverride ??
@@ -872,6 +964,13 @@ export class BoardOrchestrator {
   private async readCompletionSession(tool: ToolType, sessionId: string, input: GanttCompletionInput) {
     const now = this.now()
     const manual = input.bindingSource === 'manual'
+    if (isRemoteSessionId(sessionId)) {
+      const item = await this.readExactSession(tool, sessionId)
+      if (!item) throw new Error(staleTarget())
+      const state = await this.loadSessionStateRaw(item, now).catch(() => null)
+      if (state && (state.tool !== tool || state.sessionId !== sessionId)) throw new Error(staleTarget())
+      return { item, state }
+    }
     const { items } = await this.adapters[tool].listSessions(manual
       ? { sessionId, limit: historyLimit(tool) }
       : { sinceMs: now - THIRTY_DAYS_MS })
@@ -1070,6 +1169,32 @@ export class BoardOrchestrator {
     return this.latestActiveRows
   }
 
+  /** Keeps cached triage rows aligned when completion is toggled outside setGanttCompletion. */
+  syncTriageRowsForTaskCompletion(
+    taskKey: string,
+    completed: boolean,
+    targets?: readonly { tool: ToolType | null; sessionId: string | null }[]
+  ): void {
+    if (!completed) {
+      this.triageSeeded = false
+      this.triageCacheGen++
+      return
+    }
+    if (targets && targets.length > 0) {
+      for (const target of targets) {
+        if (target.tool && target.sessionId) {
+          this.triageRowCache.delete(`${taskKey}::${target.tool}::${target.sessionId}`)
+        }
+      }
+      return
+    }
+    for (const [rowId, row] of this.triageRowCache) {
+      if (row.taskKey === taskKey) {
+        this.triageRowCache.delete(rowId)
+      }
+    }
+  }
+
   /**
    * Returns recent board rows preserved across date/page switches so the global Triage
    * inbox never disappears when browsing another date on the Gantt board or Calendar.
@@ -1228,7 +1353,7 @@ export class BoardOrchestrator {
       return { state: null, summary: null }
     }
 
-    const state = await this.adapters[tool].loadSessionState(item, this.now())
+    const state = await this.loadSessionStateRaw(item, this.now())
     if (!state || !this.activeTools.includes(tool)) {
       return { state: null, summary: null }
     }
@@ -1257,7 +1382,7 @@ export class BoardOrchestrator {
     if (!item || !this.activeTools.includes(tool)) {
       return { state: null, summary: null }
     }
-    const state = await this.adapters[tool].loadSessionState(item, this.now())
+    const state = await this.loadSessionStateRaw(item, this.now())
     if (!state || !this.activeTools.includes(tool)) {
       return { state: null, summary: null }
     }
@@ -1347,6 +1472,13 @@ export class BoardOrchestrator {
       if (this.isCompleting(req.tool, req.sessionId)) throw new Error(t('正在更新完成状态，请稍后再打开会话'))
     }
     ensureIdle()
+    if (isRemoteSessionId(req.sessionId)) {
+      return {
+        ok: false,
+        copiedTitle: false,
+        message: t('该会话运行在远程工作机上，请直接在 CalCode 中续聊或通过 SSH 终端查看')
+      }
+    }
     const { agentModes, agentCommands } = this.settingsStore.getAgentSettings()
     const item = await this.findSessionItem(req.tool, req.sessionId)
     const isCliSession = item?.sessionMode === 'cli' || agentModes?.[req.tool] === 'cli'
@@ -1369,7 +1501,7 @@ export class BoardOrchestrator {
     if (!item || !this.activeTools.includes(input.tool)) {
       throw new Error(t('未找到会话: {0}:{1}', input.tool, input.sessionId))
     }
-    const state = await this.adapters[input.tool].loadSessionState(item, this.now())
+    const state = await this.loadSessionStateRaw(item, this.now())
     if (!state || !this.activeTools.includes(input.tool)) {
       throw new Error(t('无法读取会话内容: {0}:{1}', input.tool, input.sessionId))
     }
@@ -1475,6 +1607,33 @@ export class BoardOrchestrator {
 
   listReviewReports(input?: ListReviewReportsInput): ReviewReport[] {
     return this.cache.listReviewReports(input)
+  }
+
+  private resolveAutomationWorker(automation?: { workerId?: string | null; workerName?: string | null } | null) {
+    const workerId = automation?.workerId ?? null
+    const workerName =
+      automation?.workerName ??
+      (workerId ? this.remoteWorkerSessions?.getWorkerName(workerId) ?? null : null)
+    return { workerId, workerName }
+  }
+
+  private resolveSessionWorker(
+    session: Pick<SessionIndexItem, 'sessionId' | 'workerId'>,
+    fallbackWorkerId: string | null,
+    fallbackWorkerName: string | null
+  ) {
+    const workerId =
+      session.workerId ??
+      parseRemoteSessionId(session.sessionId)?.workerId ??
+      fallbackWorkerId ??
+      null
+    const workerName =
+      workerId === fallbackWorkerId && fallbackWorkerName
+        ? fallbackWorkerName
+        : workerId
+          ? this.remoteWorkerSessions?.getWorkerName(workerId) ?? null
+          : null
+    return { workerId, workerName }
   }
 
   async getSettings(): Promise<AppSettings> {

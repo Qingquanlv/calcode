@@ -1,8 +1,16 @@
 import { TOOL_LABELS } from '../../../shared/agents'
 import { singlePlannedBlock } from '../../../shared/calendar-events'
 import { t } from '../../../shared/i18n'
+import { resolveCalendarTaskStatus } from './calendar-task-status'
 import { formatIpcError } from './ipc-error'
-import type { GanttCompletionInput, GanttRow } from '../../../shared/types'
+import type {
+  CalendarEventAutomation,
+  CalendarEventItem,
+  GanttCompletionInput,
+  GanttRow,
+  SessionStatus,
+  TriageQueueItem
+} from '../../../shared/types'
 import { formatDateTimeShort, rowProjectName } from './gantt-math'
 import { TOOL_META } from './ui-tokens'
 
@@ -100,6 +108,17 @@ export type RowCompletionOutcome =
   | { kind: 'reopened'; message: string }
   | { kind: 'error'; message: string }
 
+export function applyLocalCompletionToRow(item: GanttRow, completed: boolean): GanttRow {
+  if (completed) {
+    return { ...item, completion: 'local', status: 'completed' }
+  }
+  return {
+    ...item,
+    completion: undefined,
+    status: item.tool === null && item.sessionId === null ? 'unlinked' : 'answered'
+  }
+}
+
 export async function executeRowCompletionToggle(
   row: GanttRow,
   deps: ExecuteRowCompletionDeps
@@ -147,14 +166,7 @@ export async function executeRowCompletionToggle(
         ) {
           return item
         }
-        if (completing) {
-          return { ...item, completion: 'local', status: 'completed' }
-        }
-        return {
-          ...item,
-          completion: undefined,
-          status: item.tool === null && item.sessionId === null ? 'unlinked' : 'answered'
-        }
+        return applyLocalCompletionToRow(item, completing)
       })
     )
     deps.showToast(result.message, 'success')
@@ -166,5 +178,106 @@ export async function executeRowCompletionToggle(
   } finally {
     deps.invalidateBoard()
     deps.setPendingCompletionId(null)
+  }
+}
+
+export interface CalendarEventCompletionControl {
+  visible: boolean
+  completed: boolean
+  needsQuestioningConfirm: boolean
+  matchedSingleRow: GanttRow | null
+}
+
+/**
+ * Resolves whether a calendar event context menu should expose "标记完成" / "重新打开任务",
+ * staying consistent with Gantt's `resolveRowCompletionControl` when board rows are loaded
+ * and falling back to calendar automation/manual completion state for events outside the
+ * active Gantt date window.
+ */
+export function resolveCalendarEventCompletionControl(input: {
+  event: CalendarEventItem
+  automation?: CalendarEventAutomation | null
+  completedManualEventIds?: ReadonlySet<string>
+  liveRowStatus?: SessionStatus | null
+  matchedRows?: readonly GanttRow[]
+  triageCategory?: TriageQueueItem['category'] | null
+  triageByRowId?: ReadonlyMap<string, Pick<TriageQueueItem, 'category'>> | null
+}): CalendarEventCompletionControl {
+  const {
+    event,
+    automation,
+    completedManualEventIds,
+    liveRowStatus,
+    matchedRows,
+    triageCategory,
+    triageByRowId
+  } = input
+  const rows = matchedRows ?? []
+  const hidden: CalendarEventCompletionControl = {
+    visible: false,
+    completed: false,
+    needsQuestioningConfirm: false,
+    matchedSingleRow: null
+  }
+
+  const isTask = Boolean(
+    rows.length > 0 ||
+      event.projectName ||
+      automation ||
+      completedManualEventIds?.has(event.eventId) ||
+      liveRowStatus != null
+  )
+  if (!isTask) return hidden
+
+  const taskStatus = resolveCalendarTaskStatus(
+    event.eventId,
+    automation,
+    completedManualEventIds,
+    liveRowStatus,
+    rows,
+    triageCategory,
+    triageByRowId
+  )
+  if (taskStatus.isRunning || taskStatus.isCancelled || taskStatus.unavailable) {
+    return hidden
+  }
+
+  if (rows.length > 0) {
+    const controls = rows.map(resolveRowCompletionControl)
+    if (controls.some((c) => c.mode === 'answering')) return hidden
+    const actionable = controls.filter((c) => !c.disabled && c.mode !== 'native_archived')
+    if (actionable.length === 0) return hidden
+
+    const singleRow = rows.length === 1 ? rows[0] : null
+    const allDone = taskStatus.isCompleted || actionable.every((c) => c.completed)
+    if (allDone) {
+      const canReopen =
+        Boolean(singleRow) ||
+        actionable.some((c) => c.canReopenLocally) ||
+        automation?.runState === 'completed' ||
+        Boolean(completedManualEventIds?.has(event.eventId))
+      if (!canReopen) return hidden
+      return {
+        visible: true,
+        completed: true,
+        needsQuestioningConfirm: false,
+        matchedSingleRow: singleRow && controls[0].canReopenLocally ? singleRow : null
+      }
+    }
+
+    if (!actionable.some((c) => c.canCompleteLocally)) return hidden
+    return {
+      visible: true,
+      completed: false,
+      needsQuestioningConfirm: rows.some((r) => r.status === 'questioning'),
+      matchedSingleRow: singleRow
+    }
+  }
+
+  return {
+    visible: true,
+    completed: taskStatus.isCompleted,
+    needsQuestioningConfirm: !taskStatus.isCompleted && taskStatus.isQuestioning,
+    matchedSingleRow: null
   }
 }

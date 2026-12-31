@@ -59,6 +59,7 @@ export function calendarAutomationForSave(
 ): CalendarEventAutomationInput | null {
   if (
     input.projectId ||
+    input.workerId ||
     input.tagId ||
     input.agentTool ||
     input.priority !== undefined ||
@@ -105,10 +106,49 @@ export function resolveReopenedRunState(
   return null
 }
 
+export function sanitizeWorktreeSlug(raw: string, fallback: string, maxLen = 32): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^[-._]+|[-._]+$/g, '')
+    .replace(/-{2,}/g, '-')
+    .slice(0, maxLen)
+    .replace(/[-._]+$/g, '')
+  return cleaned || fallback
+}
+
+/**
+ * Deterministically computes the branch & folder names for a tag-shared worktree:
+ * `tag-<nameSlug>-<tagIdShort>` (or `tag-<tagIdShort>` when tag name has no ASCII slug).
+ */
+export function buildTagSharedWorktreeNames(input: {
+  tagId: string
+  tagName?: string | null
+  projectName?: string | null
+}): { branchLeaf: string; branchName: string; projectSlug: string } {
+  const cleanId = input.tagId.trim()
+  const idSuffix =
+    cleanId
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '')
+      .slice(-6) || 'shared'
+  const nameSlug = sanitizeWorktreeSlug(input.tagName ?? '', '', 24)
+  const branchLeaf = nameSlug ? `tag-${nameSlug}-${idSuffix}` : `tag-${idSuffix}`
+  const branchName = `calcode/${branchLeaf}`
+  const projectSlug = sanitizeWorktreeSlug(input.projectName || 'project', 'project', 40)
+  return { branchLeaf, branchName, projectSlug }
+}
+
 export function canReuseCalendarWorktree(
   previous: CalendarEventAutomation, next: CalendarEventAutomationInput
 ): boolean {
-  return next.createWorktree && previous.projectPath === (next.projectPath ?? null) &&
+  const prevMode = previous.worktreeMode ?? 'isolated'
+  const nextMode = next.worktreeMode ?? 'isolated'
+  return next.createWorktree &&
+    prevMode === nextMode &&
+    (prevMode !== 'tag_shared' || (previous.tagId ?? null) === (next.tagId ?? null)) &&
+    (previous.workerId ?? null) === (next.workerId ?? null) &&
+    previous.projectPath === (next.projectPath ?? null) &&
     previous.baseBranch === (next.baseBranch ?? null)
 }
 

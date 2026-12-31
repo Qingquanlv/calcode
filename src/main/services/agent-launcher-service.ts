@@ -780,6 +780,7 @@ export interface LaunchAgentSessionInput {
   prompt: string
   systemPrompt?: string | null
   cwd?: string | null
+  workerId?: string | null
   model?: string | null
   effort?: AgentEffortLevel | null
   /** Optional key identifying an in-flight launch before the CLI emits a session ID. */

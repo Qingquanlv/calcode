@@ -18,8 +18,13 @@ import {
   hasLaunchedAgent,
   isSubtaskClosed
 } from '../../shared/calendar-events'
-import { normalizeDependsOnEventIds, wouldCreateDependencyCycle } from '../../shared/task-dependencies'
+import {
+  filterPrerequisiteCandidates,
+  normalizeDependsOnEventIds,
+  wouldCreateDependencyCycle
+} from '../../shared/task-dependencies'
 import { resolveEffectiveExecutionSkill } from '../../shared/execution-skill'
+import { normalizePathForCompare } from '../../shared/platform'
 import {
   isProjectDeliveryMode,
   isTaskPriority,
@@ -42,8 +47,11 @@ import {
   type GithubTriggerEvent,
   type LocalCalendarCache,
   type PendingCalendarOp,
+  type PrerequisiteCandidateItem,
   type ProjectDeliveryMode,
   type ProjectRecord,
+  type QueryPrerequisiteCandidatesInput,
+  type QueryPrerequisiteCandidatesResult,
   type RepositoryProvider,
   type RestoreCalendarAutomationResult,
   type SubtaskPrCiStatus,
@@ -53,6 +61,7 @@ import {
   type TaskPriority,
   type TaskSourceKind,
   type ToolType,
+  type WorktreeMode,
   type UpdateCalendarEventInput
 } from '../../shared/types'
 import { assertTaskPriority, OPEN_AUTOMATION_SQL, type RunInTransaction } from './schema'
@@ -92,6 +101,7 @@ interface AutomationRow {
   allow_early_start?: number | null
   depends_on_event_ids_json?: string | null
   create_worktree: number
+  worktree_mode?: string | null
   base_branch: string | null
   worktree_path: string | null
   worktree_branch: string | null
@@ -115,6 +125,8 @@ interface AutomationRow {
   closed_reason?: string | null
   closed_at?: number | null
   worktree_cleaned_at?: number | null
+  worker_id?: string | null
+  joined_worker_name?: string | null
   status: string
   created_session_id: string | null
   active_run_id?: string | null
@@ -455,6 +467,7 @@ export class CalendarCacheRepository {
       allowEarlyStart: Boolean(row.allow_early_start),
       dependsOnEventIds: this.parseDependsOnEventIds(row.event_id, row.depends_on_event_ids_json),
       createWorktree: Boolean(row.create_worktree),
+      worktreeMode: row.worktree_mode === 'tag_shared' ? 'tag_shared' : 'isolated',
       baseBranch: row.base_branch,
       worktreePath: row.worktree_path,
       worktreeBranch: row.worktree_branch,
@@ -487,6 +500,8 @@ export class CalendarCacheRepository {
       closedReason: row.closed_reason ?? null,
       closedAt: row.closed_at ?? null,
       worktreeCleanedAt: row.worktree_cleaned_at ?? null,
+      workerId: row.worker_id ?? null,
+      workerName: row.joined_worker_name ?? null,
       status: (row.status as CalendarAutomationStatus) || 'pending',
       createdSessionId: row.created_session_id,
       activeRunId: row.active_run_id ?? null,
@@ -525,9 +540,10 @@ export class CalendarCacheRepository {
     const rows = this.db
       .prepare(
         `
-        SELECT a.*, tg.name AS joined_tag_name
+        SELECT a.*, tg.name AS joined_tag_name, rw.name AS joined_worker_name
         FROM calendar_event_automation a
         LEFT JOIN tags tg ON tg.id = a.tag_id
+        LEFT JOIN remote_workers rw ON rw.id = a.worker_id
         ${filter}
         ORDER BY a.updated_at DESC, a.rowid ASC
         `
@@ -544,9 +560,10 @@ export class CalendarCacheRepository {
     const rows = this.db
       .prepare(
         `
-        SELECT a.*, tg.name AS joined_tag_name
+        SELECT a.*, tg.name AS joined_tag_name, rw.name AS joined_worker_name
         FROM calendar_event_automation a
         LEFT JOIN tags tg ON tg.id = a.tag_id
+        LEFT JOIN remote_workers rw ON rw.id = a.worker_id
         WHERE a.tag_id = ?
         ORDER BY a.updated_at DESC, a.rowid DESC
         `
@@ -595,14 +612,159 @@ export class CalendarCacheRepository {
     const row = this.db
       .prepare(
         `
-        SELECT a.*, tg.name AS joined_tag_name
+        SELECT a.*, tg.name AS joined_tag_name, rw.name AS joined_worker_name
         FROM calendar_event_automation a
         LEFT JOIN tags tg ON tg.id = a.tag_id
+        LEFT JOIN remote_workers rw ON rw.id = a.worker_id
         WHERE a.event_id = ?
         `
       )
       .get(eventId) as unknown as AutomationRow | undefined
     return row ? this.mapAutomationRow(row) : null
+  }
+
+  /**
+   * Finds a previously created, non-cleaned tag-shared worktree for the same tag, repo path, and worker
+   * so renaming a tag does not fork or orphan its active shared worktree.
+   */
+  findExistingTagSharedWorktree(input: {
+    tagId: string
+    projectPath: string
+    workerId?: string | null
+    excludeEventId?: string
+  }): { worktreePath: string; branchName: string } | null {
+    const cleanTagId = input.tagId.trim()
+    const targetProjectPath = input.projectPath.trim()
+    if (!cleanTagId || !targetProjectPath) return null
+    const workerKey = input.workerId?.trim() || ''
+    const normalizedRepo = normalizePathForCompare(targetProjectPath)
+    const candidates = this.readAutomations(
+      `WHERE a.tag_id = ? AND a.worktree_mode = 'tag_shared'
+         AND a.worktree_path IS NOT NULL AND a.worktree_path <> ''
+         AND a.worktree_branch IS NOT NULL AND a.worktree_branch <> ''
+         AND a.worktree_cleaned_at IS NULL
+         AND COALESCE(a.worker_id, '') = ?`,
+      cleanTagId,
+      workerKey
+    )
+    for (const candidate of candidates) {
+      if (input.excludeEventId && candidate.eventId === input.excludeEventId) continue
+      const candidateRepo = candidate.projectPath?.trim()
+      if (!candidateRepo) continue
+      if (normalizePathForCompare(candidateRepo) === normalizedRepo) {
+        return {
+          worktreePath: candidate.worktreePath!,
+          branchName: candidate.worktreeBranch!
+        }
+      }
+    }
+    return null
+  }
+
+  /**
+   * Counts other unclosed tasks that share the same worktree path or are configured to share
+   * the same tag worktree on the same project & worker, preventing premature cleanup.
+   */
+  countActiveSharedWorktreePeers(
+    target: Pick<
+      CalendarEventAutomation,
+      'eventId' | 'worktreePath' | 'worktreeMode' | 'tagId' | 'projectId' | 'projectPath' | 'workerId'
+    >
+  ): number {
+    const workerKey = target.workerId?.trim() || ''
+    const targetWt = target.worktreePath ? normalizePathForCompare(target.worktreePath) : null
+    const targetProjPath = target.projectPath ? normalizePathForCompare(target.projectPath) : null
+    const scopeClause =
+      target.worktreeMode === 'tag_shared' && target.tagId
+        ? `AND ((a.worktree_path IS NOT NULL AND a.worktree_path <> '') OR a.worktree_mode = 'tag_shared')`
+        : `AND a.worktree_path IS NOT NULL AND a.worktree_path <> ''`
+    const openPeers = this.readAutomations(
+      `WHERE a.event_id <> ?
+         AND a.closed_at IS NULL
+         AND (a.run_state IS NULL OR a.run_state NOT IN ('completed', 'cancelled', 'dropped'))
+         AND COALESCE(a.worker_id, '') = ?
+         ${scopeClause}`,
+      target.eventId,
+      workerKey
+    )
+    let count = 0
+    for (const peer of openPeers) {
+      if (targetWt && peer.worktreePath && normalizePathForCompare(peer.worktreePath) === targetWt) {
+        count += 1
+        continue
+      }
+      if (
+        target.worktreeMode === 'tag_shared' &&
+        target.tagId &&
+        peer.createWorktree &&
+        peer.worktreeMode === 'tag_shared' &&
+        peer.tagId === target.tagId
+      ) {
+        const sameProject =
+          (Boolean(target.projectId) && peer.projectId === target.projectId) ||
+          (Boolean(targetProjPath) &&
+            Boolean(peer.projectPath) &&
+            normalizePathForCompare(peer.projectPath!) === targetProjPath)
+        if (sameProject) count += 1
+      }
+    }
+    return count
+  }
+
+  /** Marks `worktree_cleaned_at` on all rows sharing a removed worktree path on the same worker. */
+  markSharedWorktreeCleaned(
+    worktreePath: string,
+    workerId: string | null | undefined,
+    cleanedAt: number
+  ): void {
+    const targetWt = normalizePathForCompare(worktreePath)
+    const workerKey = workerId?.trim() || ''
+    const rows = this.readAutomations(
+      `WHERE a.worktree_path IS NOT NULL AND a.worktree_path <> ''
+         AND a.worktree_cleaned_at IS NULL
+         AND COALESCE(a.worker_id, '') = ?`,
+      workerKey
+    )
+    const stmt = this.db.prepare(
+      'UPDATE calendar_event_automation SET worktree_cleaned_at = ?, updated_at = ? WHERE event_id = ?'
+    )
+    const now = Date.now()
+    for (const row of rows) {
+      if (row.worktreePath && normalizePathForCompare(row.worktreePath) === targetWt) {
+        stmt.run(cleanedAt, now, row.eventId)
+      }
+    }
+  }
+
+  /**
+   * Paginated, searchable prerequisite candidate query (capped at 20 items per page)
+   * with full transitive cycle exclusion in the main process.
+   */
+  queryPrerequisiteCandidates(
+    input: QueryPrerequisiteCandidatesInput,
+    completedManualEventIds: ReadonlySet<string>
+  ): QueryPrerequisiteCandidatesResult {
+    const limit = Math.max(1, Math.min(20, Math.floor(input.limit ?? 20)))
+    const offset = Math.max(0, Math.floor(input.offset ?? 0))
+    const candidates = filterPrerequisiteCandidates({
+      currentEventId: input.currentEventId,
+      selectedDepIds: input.selectedDepIds,
+      selectedTagId: input.selectedTagId,
+      selectedProjectId: input.selectedProjectId,
+      events: this.getEffectiveCalendarEvents(),
+      automations: this.listCalendarAutomations(),
+      completedManualEventIds,
+      query: input.query
+    })
+    const total = candidates.length
+    const items = candidates.slice(offset, offset + limit)
+    const nextOffset = offset + items.length
+    return {
+      items,
+      total,
+      hasMore: nextOffset < total,
+      nextOffset
+    }
   }
 
   /** Upserts user-editable automation settings for a calendar event while preserving execution history unless reset. */
@@ -626,6 +788,12 @@ export class CalendarCacheRepository {
     const project = input.projectId ? this.deps.getProjectById(input.projectId) : null
     const projectName = project?.name ?? input.projectName ?? null
     const projectPath = project?.rootPath ?? input.projectPath ?? null
+    const nextWorkerId =
+      project !== null
+        ? (project.workerId ?? null)
+        : input.workerId !== undefined
+          ? (input.workerId?.trim() || null)
+          : (existing?.workerId ?? null)
     const linkedTag = input.tagId ? this.deps.getTag(input.tagId) : null
     const tagId =
       input.tagId === undefined ? (existing?.tagId ?? null) : (linkedTag?.id ?? input.tagId ?? null)
@@ -654,13 +822,23 @@ export class CalendarCacheRepository {
       (input.resetStatusToPending || (!existing.autoCreateSession && input.autoCreateSession))
     const nextSessionId = existing?.createdSessionId ?? null
     const nextStatus = nextSessionId ? 'created' : rearm ? 'pending' : existing?.status ?? 'pending'
+    const nextWorktreeMode: WorktreeMode =
+      input.createWorktree && input.worktreeMode === 'tag_shared' && tagId
+        ? 'tag_shared'
+        : 'isolated'
     // A prepared checkout belongs to its original repository and base branch.
     // Invalidate only unused plans. Never remove files or erase launch history.
     const discardPlan =
       existing &&
       !nextSessionId &&
       !['running', 'created', 'interrupted'].includes(existing.status) &&
-      !canReuseCalendarWorktree(existing, { ...input, projectPath })
+      !canReuseCalendarWorktree(existing, {
+        ...input,
+        projectPath,
+        workerId: nextWorkerId,
+        tagId,
+        worktreeMode: nextWorktreeMode
+      })
     const nextWorktreePath = discardPlan ? null : existing?.worktreePath ?? null
     const nextWorktreeBranch = discardPlan ? null : existing?.worktreeBranch ?? null
     const nextLastError = rearm ? null : existing?.lastError ?? null
@@ -721,19 +899,20 @@ export class CalendarCacheRepository {
       .prepare(
         `
         INSERT INTO calendar_event_automation (
-          event_id, project_id, project_name, project_path,
+          event_id, project_id, project_name, project_path, worker_id,
           tag_id, tag_name, priority, source_kind, source_ref, source_url, description,
           agent_tool, agent_model, agent_effort,
-          auto_create_session, allow_early_start, depends_on_event_ids_json, create_worktree, base_branch,
+          auto_create_session, allow_early_start, depends_on_event_ids_json, create_worktree, worktree_mode, base_branch,
           worktree_path, worktree_branch, launch_mode,
           binding_id, pre_run_prompt, execution_skill, delivery_mode, status,
           created_session_id, last_error, triggered_at, updated_at
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(event_id) DO UPDATE SET
           project_id = excluded.project_id,
           project_name = excluded.project_name,
           project_path = excluded.project_path,
+          worker_id = excluded.worker_id,
           tag_id = excluded.tag_id,
           tag_name = excluded.tag_name,
           priority = excluded.priority,
@@ -748,6 +927,7 @@ export class CalendarCacheRepository {
           allow_early_start = excluded.allow_early_start,
           depends_on_event_ids_json = excluded.depends_on_event_ids_json,
           create_worktree = excluded.create_worktree,
+          worktree_mode = excluded.worktree_mode,
           base_branch = excluded.base_branch,
           worktree_path = excluded.worktree_path,
           worktree_branch = excluded.worktree_branch,
@@ -768,6 +948,7 @@ export class CalendarCacheRepository {
         project?.id ?? input.projectId ?? null,
         projectName,
         projectPath,
+        nextWorkerId,
         tagId,
         tagName,
         priority,
@@ -782,6 +963,7 @@ export class CalendarCacheRepository {
         nextAllowEarlyStart ? 1 : 0,
         JSON.stringify(nextDependsOnEventIds),
         input.createWorktree ? 1 : 0,
+        nextWorktreeMode,
         input.baseBranch ?? null,
         nextWorktreePath,
         nextWorktreeBranch,
