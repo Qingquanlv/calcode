@@ -41,13 +41,6 @@ describe('Task 6: ChiefOfStaffService deterministic briefings & interruption gua
       startAt: Date.UTC(2026, 11, 28, 1, 0),
       endAt: Date.UTC(2026, 11, 28, 3, 0)
     })
-    // Review window 11:00-12:00 (+08:00) -> 03:00-04:00 UTC
-    db.createLocalCalendarEvent({
-      title: '集中验收',
-      startAt: Date.UTC(2026, 11, 28, 3, 0),
-      endAt: Date.UTC(2026, 11, 28, 4, 0),
-      reviewScope: 'all'
-    })
     cos = new ChiefOfStaffService({
       cache: db,
       listTriageItems: () => [

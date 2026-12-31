@@ -19,7 +19,7 @@ import {
 import { clampPanelWidth, createInitialPanelState, reducePanel } from '../utils/workbench-panel'
 import { SessionDetailDrawer } from './SessionDetailDrawer'
 import { TaskChatPanel } from './TaskChatPanel'
-import { clockTime, shortDate, useTriageDockBinding, type Workbench } from './Workbench'
+import { useTriageDockBinding, type Workbench } from './Workbench'
 import { ChatStateBadge } from './ChatStateBadge'
 import { reviewReason } from '../../../shared/workbench'
 import type { ChatGuide } from './WorkspaceTips'
@@ -136,9 +136,7 @@ export const TaskRightPanel = memo(function TaskRightPanel({
       .slice(0, 50)
       .map(
         (e, i) =>
-          `${i + 1}. ${e.chat ? '' : e.tagName || ''} ${e.title} · ${reviewReason(e)} · ${
-            e.at ? `${shortDate(e.at)} ${clockTime(e.at)}` : t('待安排')
-          } (${e.key})`
+          `${i + 1}. ${e.chat ? '' : e.tagName || ''} ${e.title} · ${reviewReason(e)} (${e.key})`
       )
       .join('\n')
     onDeepDive(

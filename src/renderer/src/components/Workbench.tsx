@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { UserRound } from 'lucide-react'
 import { getLocale, t } from '../../../shared/i18n'
 import type { GanttRow, TriageQueueItem } from '../../../shared/types'
 import {
@@ -11,14 +10,12 @@ import {
   type ReviewSubmitResult,
   type WorkSnapshot
 } from '../../../shared/workbench'
-import { computeBarGeometry } from '../utils/gantt-math'
 import { resolveTriageEntryKey } from '../utils/task-card-lifecycle'
 import { connectChatStates, useChatAttention } from '../stores/chat-state'
 import type { ProjectGroup } from '../utils/gantt-math'
 import type { TriageDockBinding } from './TriageDockHeader'
 
 type Panel = 'main' | 'review'
-export const ALL_REVIEWS = 'all-reviews'
 type Toast = (message: string, type?: 'info' | 'success' | 'error') => void
 export type Workbench = ReturnType<typeof useWorkbench>
 
@@ -33,15 +30,13 @@ export function useWorkbench(
 ) {
   useEffect(() => connectChatStates(window.api), [])
   const chats = useChatAttention()
-  const [snapshot, setSnapshot] = useState<WorkSnapshot>({ tasks: [], tags: [], events: [] })
-  const [windowId, setWindowId] = useState('')
+  const [snapshot, setSnapshot] = useState<WorkSnapshot>({ tasks: [], tags: [] })
   const [entryId, setEntryId] = useState('')
   const [triageExpanded, setTriageExpanded] = useState(true)
   const [triageTagId, setTriageTagId] = useState<string | null>(null)
   const open = useCallback(
-    (next: Panel, id?: string, key?: string) => {
+    (next: Panel, key?: string) => {
       if (next === 'review') {
-        if (id) setWindowId(id)
         if (key !== undefined) setEntryId(key)
         setTriageTagId(null)
         setTriageExpanded(true)
@@ -51,8 +46,7 @@ export function useWorkbench(
     [show]
   )
   const openTriage = useCallback(
-    (options?: { tagId?: string | null; itemKey?: string | null; windowId?: string | null }) => {
-      if (options?.windowId) setWindowId(options.windowId)
+    (options?: { tagId?: string | null; itemKey?: string | null }) => {
       if (options?.itemKey !== undefined) setEntryId(options.itemKey ?? '')
       setTriageTagId(options?.tagId ?? null)
       setTriageExpanded(true)
@@ -76,14 +70,10 @@ export function useWorkbench(
   }, [revision, tick, toast])
   const agenda = useMemo(() => buildReviewAgenda(snapshot, items, now, chats), [snapshot, items, now, chats])
   const index = useMemo(() => indexAttention(agenda.attention, rows), [agenda, rows])
-  const all = windowId === ALL_REVIEWS || !agenda.windows.length
-  const slot = agenda.windows.find((w) => w.eventId === windowId) ?? agenda.windows[0]
-  const entries: ReviewEntry[] = all ? agenda.attention : slot.entries
+  const entries: ReviewEntry[] = agenda.attention
   const selected =
-    entries.find((e) => e.key === entryId) ??
-    (entryId ? agenda.attention.find((e) => e.key === entryId) : undefined) ??
-    entries[0] ??
-    agenda.attention[0]
+    (entryId ? entries.find((e) => e.key === entryId) : undefined) ??
+    entries[0]
   const affected = useMemo(
     () =>
       new Set(
@@ -93,21 +83,6 @@ export function useWorkbench(
       ),
     [snapshot, selected, triageExpanded]
   )
-  const marks = useMemo(
-    () =>
-      new Map(
-        agenda.windows.flatMap((w) => w.entries.map((e) => [e.key, { ...e, windowId: w.eventId }] as const))
-      ),
-    [agenda]
-  )
-  const reminded = useRef(new Set<string>())
-  useEffect(() => {
-    for (const w of agenda.windows) {
-      if (w.startAt > now || !w.entries.length || reminded.current.has(w.eventId)) continue
-      reminded.current.add(w.eventId)
-      toast(t('集中验收已开始，共 {0} 项', w.entries.length), 'info')
-    }
-  }, [agenda, now, toast])
   const advanceAfterReceipt = useCallback(
     (resolvedKey: string, action: string, result: ReviewSubmitResult) => {
       const remaining = entries.filter((entry) => entry.key !== resolvedKey)
@@ -134,18 +109,14 @@ export function useWorkbench(
       triageTagId,
       setTriageTagId,
       agenda,
-      all,
       entries,
       index,
       count: agenda.attention.length,
-      window: slot,
       entryId,
       selected,
-      setWindowId,
       setEntryId,
       advanceAfterReceipt,
       affected,
-      marks,
       byRow: index.byRow,
       toast
     }),
@@ -156,15 +127,12 @@ export function useWorkbench(
       triageExpanded,
       triageTagId,
       agenda,
-      all,
       entries,
       index,
-      slot,
       entryId,
       selected,
       advanceAfterReceipt,
       affected,
-      marks,
       toast
     ]
   )
@@ -182,7 +150,6 @@ export function useTriageDockBinding(
         etrByItemId.set(entry.item.itemId, `${entry.range.minMinutes}–${entry.range.maxMinutes}m`)
       }
     }
-    const slot = workbench.agenda.windows[0]
     const filterTagName = workbench.triageTagId
       ? workbench.snapshot.tags.find((tag) => tag.id === workbench.triageTagId)?.name ?? null
       : null
@@ -197,7 +164,6 @@ export function useTriageDockBinding(
         workbench.setEntryId(resolveTriageEntryKey(item))
         onSelectTriageItem?.(item)
       },
-      reviewWindowLabel: slot ? clockTime(slot.startAt) : null,
       etrByItemId,
       onResolved: (item, action, receipt) => {
         const resolvedKey = item.eventId ?? item.rowId ?? item.itemId
@@ -224,16 +190,14 @@ export function AttentionChips({ entries, work, compact = false }: {
     <div className="flex gap-1.5 min-w-0 items-center overflow-x-auto [scrollbar-width:thin]">
       {entries.map(entry => {
         const label = entry.chat && compact ? t('主会话') : entry.title
-        const when = entry.at ? `${shortDate(entry.at)} ${clockTime(entry.at)}` : t('待安排')
         const reason = reviewReason(entry)
         return (
           <button key={entry.key} type="button"
-            title={`${entry.title} · ${reason} · ${when}`}
-            onClick={() => work.open('review', entry.windowId ?? ALL_REVIEWS, entry.key)}
+            title={`${entry.title} · ${reason}`}
+            onClick={() => work.open('review', entry.key)}
             className="flex items-center shrink-0 gap-1 rounded-md px-2 py-1 text-[11px] border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-900 cursor-pointer">
             <strong className="truncate max-w-36">{label}</strong>
             <span className="text-amber-700">{reason}</span>
-            {entry.at && <span className="text-violet-700 tabular-nums">{clockTime(entry.at)}</span>}
           </button>
         )
       })}
@@ -243,84 +207,3 @@ export function AttentionChips({ entries, work, compact = false }: {
 
 export const clockTime = (time: number) =>
   new Date(time).toLocaleTimeString(getLocale(), { hour: '2-digit', minute: '2-digit', hour12: false })
-export const shortDate = (time: number) =>
-  new Date(time).toLocaleDateString(getLocale(), { month: 'numeric', day: 'numeric' })
-export function MyTime({
-  work,
-  left,
-  scroll,
-  width,
-  start,
-  end,
-  onEvent
-}: {
-  work: Workbench
-  left: number
-  scroll: number
-  width: number
-  start: number
-  end: number
-  onEvent: (time: number, id: string) => void
-}) {
-  const windows = work.agenda.windows.filter((w) => w.startAt < end && w.endAt > start)
-  const used = windows.reduce((sum, w) => sum + w.used, 0)
-  const total = windows.reduce((sum, w) => sum + w.capacity, 0)
-  const events = useMemo(
-    () =>
-      work.snapshot.events
-        .filter((e) => e.startAt < end && e.endAt > start)
-        .sort((a, b) => Number(!!a.reviewScope) - Number(!!b.reviewScope)),
-    [work.snapshot, start, end]
-  )
-  return (
-    <div className="flex shrink-0 h-14 border-b border-[#DEE0E3] bg-white">
-      <button
-        onClick={() => work.open('review')}
-        style={{ width: left + 5 }}
-        className="flex gap-2 items-center px-3 text-left text-xs border-r border-[#DEE0E3] cursor-pointer hover:bg-[#F6F8FC]"
-      >
-        <UserRound size={16} />
-        {left > 50 && (
-          <span className="font-semibold">
-            {t('我的时间')}
-            <span className="block font-normal text-text-secondary">
-              {total ? t('验收 {0} / {1} 分', used, total) : t('集中验收')}
-            </span>
-          </span>
-        )}
-      </button>
-      <div className="flex-1 overflow-hidden">
-        <div className="relative h-full" style={{ width, transform: `translateX(-${scroll}px)` }}>
-          {events.map((e) => {
-            const g = computeBarGeometry(e.startAt, e.endAt, start, end, width)
-            if (!g.visible || g.left + g.width < scroll - 100 || g.left > scroll + 3000) return null
-            const slot = windows.find((w) => w.eventId === e.eventId)
-            return (
-              <button
-                type="button"
-                key={e.eventId}
-                title={`${clockTime(e.startAt)} – ${clockTime(e.endAt)} · ${e.title}`}
-                style={{ left: g.left + 1, width: Math.max(3, g.width - 2) }}
-                onClick={() => (slot ? work.open('review', e.eventId) : onEvent(e.startAt, e.eventId))}
-                className={`absolute inset-y-2 rounded-md text-xs truncate font-medium px-0.5 cursor-pointer hover:brightness-95 ${e.reviewScope ? 'bg-[#F0EBFF] text-[#7246CE]' : 'bg-[#E9EDF4] text-[#59677D]'}`}
-              >
-                <span className="block truncate">{e.title}</span>
-                {g.width > 90 && (
-                  <span className="block text-[10px]">
-                    {clockTime(e.startAt)} – {clockTime(e.endAt)}
-                  </span>
-                )}
-                {!!slot?.capacity && (
-                  <span
-                    className="absolute bottom-0 left-0 h-1 bg-[#B7A2ED]"
-                    style={{ width: `${(100 * slot.used) / slot.capacity}%` }}
-                  />
-                )}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-    </div>
-  )
-}

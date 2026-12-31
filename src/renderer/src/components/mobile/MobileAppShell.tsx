@@ -212,9 +212,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const { taskEvents, eventById } = useMemo(() => {
     const eventById = new Map(calendarEvents.map((event) => [event.eventId, event]))
     const slots = new Map<string, CalendarEventItem>()
-    for (const ev of calendarEvents) {
-      if (ev.reviewScope) slots.set(ev.eventId, ev)
-    }
     for (const row of rows) {
       for (const { eventId, startAt, endAt, calendarName } of row.plannedBlocks) {
         if (!eventId || !Number.isFinite(startAt) || !Number.isFinite(endAt)) continue
@@ -1048,7 +1045,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
               const ids = new Set(visible.flatMap((row) => row.plannedBlocks.map((b) => b.eventId)))
               return tasksSubView === 'calendar' ? (
                 <MobileCalendarView
-                  events={taskEvents.filter((e) => Boolean(e.reviewScope) || ids.has(e.eventId))}
+                  events={taskEvents.filter((e) => ids.has(e.eventId))}
                   rows={visible}
                   nowMs={nowMs}
                   isReadOnly={isReadOnly}

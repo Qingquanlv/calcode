@@ -10,27 +10,14 @@ export function settledChatState(cache: AppCacheDb, key: string): TaskChatState 
     : 'idle'
 }
 
-export function validScope(cache: AppCacheDb, scope: string) {
-  return (
-    typeof scope === 'string' &&
-    !!(scope.startsWith('tag:')
-      ? cache.getTag(scope.slice(4))
-      : scope.startsWith('project:') && cache.getProjectById(scope.slice(8)))
-  )
-}
-
 export function workSnapshot(cache: AppCacheDb): WorkSnapshot {
   const tags = cache.listTags()
   const projects = cache.listProjects().map(({ id, name }) => ({ id, name }))
-  const events: WorkSnapshot['events'] = []
   const tasks: WorkSnapshot['tasks'] = []
   const byId = new Map(cache.listCalendarAutomations().map((a) => [a.eventId, a]))
-  for (const { eventId, title, startAt, endAt, reviewScope, allDay } of cache.getEffectiveCalendarEvents()) {
+  for (const { eventId, title, endAt } of cache.getEffectiveCalendarEvents()) {
     const task = byId.get(eventId)
-    if (!task) {
-      if (!allDay) events.push({ eventId, title, startAt, endAt, reviewScope })
-      continue
-    }
+    if (!task) continue
     const {
       projectId,
       tagId,
@@ -60,5 +47,5 @@ export function workSnapshot(cache: AppCacheDb): WorkSnapshot {
     })
   }
   const completedManualEventIds = [...cache.listCompletedManualEventIds()]
-  return { tags, projects, events, tasks, completedManualEventIds }
+  return { tags, projects, tasks, completedManualEventIds }
 }

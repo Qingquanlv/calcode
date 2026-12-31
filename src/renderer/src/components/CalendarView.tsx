@@ -77,11 +77,8 @@ import {
   scrolledMonthSlot, type CalendarPeriod, type CalendarRange, type CalendarViewMode
 } from '../utils/calendar-range'
 import { CALENDAR_HOUR_HEIGHT } from '../utils/calendar-layout'
-import type { ReviewWindow } from '../../../shared/workbench'
 
 export interface CalendarViewProps {
-  reviewWindows?: readonly ReviewWindow[]
-  onReviewWindow?: (id: string, entry?: string) => void
   sidebar: HTMLDivElement | null
   nowMs: number
   refreshTick?: number
@@ -146,7 +143,7 @@ export const CalendarView = memo(function CalendarView({
   liveRowStatusByEventId,
   autoAttachOnClick = false,
   onAttachEventToChat,
-  createOnOpen, onCreateOpened, reviewWindows, onReviewWindow,
+  createOnOpen, onCreateOpened,
   focusTarget,
   onFocusTargetHandled,
   onSyncTaskCardForEvent,
@@ -1087,7 +1084,6 @@ export const CalendarView = memo(function CalendarView({
                     kind: 'create',
                     tempId: op.tempId,
                     input: {
-                      reviewScope: input.reviewScope === undefined ? op.input.reviewScope : input.reviewScope,
                       projectName: input.projectName,
                       title: input.title,
                       startAt: input.startAt,
@@ -1103,10 +1099,6 @@ export const CalendarView = memo(function CalendarView({
           const filtered = prev.filter(
             (op) => !(op.kind === 'update' && op.eventId === input.eventId)
           )
-          const prior = prev.find(op => op.kind === 'update' && op.eventId === input.eventId)
-          if (input.reviewScope === undefined && prior?.kind === 'update') {
-            input = { ...input, reviewScope: prior.input.reviewScope }
-          }
           return [...filtered, { kind: 'update', eventId: input.eventId, input }]
         },
         () => t('修改「{0}」', input.title),
@@ -1398,7 +1390,6 @@ export const CalendarView = memo(function CalendarView({
       if (plans.length === 0) return
 
       const inputs: CreateCalendarEventInput[] = plans.map(({ source, startAt, endAt, allDay }) => ({
-        ...(source.reviewScope && !allDay && {reviewScope:source.reviewScope}),
         projectName: source.projectName ?? '',
         title: source.title,
         startAt,
@@ -1439,7 +1430,6 @@ export const CalendarView = memo(function CalendarView({
         const startAt = ev.allDay ? addDays(startOfDay(ev.startAt), 1).getTime() : ev.endAt
         const endAt = ev.allDay ? endOfDay(startAt).getTime() : startAt + durationMs
         return {
-          ...(ev.reviewScope && {reviewScope:ev.reviewScope}),
           projectName: ev.projectName ?? '',
           title: ev.title,
           startAt,
@@ -1526,7 +1516,6 @@ export const CalendarView = memo(function CalendarView({
           baseEventId: ev.baseEventId,
           occurrenceAt: ev.occurrenceAt,
           span: 'thisEvent',
-          ...(ev.reviewScope && {reviewScope:ev.reviewScope}),
           projectName: ev.projectName ?? '',
           title: ev.title,
           startAt,
@@ -1632,10 +1621,8 @@ export const CalendarView = memo(function CalendarView({
     }
   })
 
-  const reviews = useMemo(() => new Map(reviewWindows?.map(slot => [slot.eventId, slot])), [reviewWindows])
   const recentAutoAttachedRef = useRef<{ eventId: string; at: number } | null>(null)
   function syncChatAttachmentForEventClick(ev: CalendarEventItem, additive: boolean, wasSelected: boolean) {
-    if (!additive && reviews.has(ev.eventId) && onReviewWindow) return onReviewWindow(ev.eventId)
     if (!autoAttachOnClick) {
       if (!additive) onSyncTaskCardForEvent?.(ev, automationsMap[ev.eventId] ?? null)
       return
@@ -1675,10 +1662,6 @@ export const CalendarView = memo(function CalendarView({
   }
 
   function renderCompactEventLabel(event: CalendarEventItem, selected: boolean, accentColor: string) {
-    const slot = reviews.get(event.eventId)
-    if (slot) return <span className={`truncate text-[11px] ${selected ? 'text-white' : 'text-violet-700'}`}>
-      {event.title} · {t('{0} 项', slot.entries.length)} · {t('{0} 分', slot.used)}
-    </span>
     const automation = automationsMap[event.eventId]
     const liveRowStatus = liveRowStatusByEventId?.get(event.eventId)
     const taskStatus = resolveCalendarTaskStatus(
@@ -1753,10 +1736,6 @@ export const CalendarView = memo(function CalendarView({
   }
 
   const openSubsessionForEvent = useCallback((event: CalendarEventItem) => {
-    if (reviews.has(event.eventId) && onReviewWindow) {
-      onReviewWindow(event.eventId)
-      return
-    }
     const auto = automationsMap[event.eventId] ?? null
     const hasSubsessionLink = Boolean(event.projectName || auto)
     if (hasSubsessionLink && onOpenSubsession) {
@@ -1764,7 +1743,7 @@ export const CalendarView = memo(function CalendarView({
       return
     }
     setModalState({ isOpen: true, mode: 'edit', event })
-  }, [automationsMap, onOpenSubsession, onReviewWindow, reviews])
+  }, [automationsMap, onOpenSubsession])
 
   const eventHandlers = useCallback((event: CalendarEventItem) => {
     return {
@@ -2017,8 +1996,6 @@ export const CalendarView = memo(function CalendarView({
         ) : (
           /* Day / Week Time Grid */
           <CalendarTimeGrid
-            reviews={reviews}
-            onReviewWindow={onReviewWindow}
             days={days}
             range={range}
             viewMode={viewMode}

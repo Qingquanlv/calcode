@@ -137,12 +137,10 @@ export const registerCalendarAndProjectsIpc: IpcRegistrar = ({ deps, handle }) =
       return await syncCalendar(() => pushCalendarChanges(cache, ops, async (op) => {
         // An unnamed draft follows macOS, never a preference changed after creation.
         if (op.kind === 'create') {
-          const { reviewScope: _local, ...input } = op.input
-          return createCalendarEvent(helperPath, input)
+          return createCalendarEvent(helperPath, op.input)
         }
         if (op.kind === 'update') {
-          const { reviewScope: _local, ...input } = op.input
-          return updateCalendarEvent(helperPath, input)
+          return updateCalendarEvent(helperPath, op.input)
         }
         await deleteCalendarEvent(helperPath, op.input)
         return null

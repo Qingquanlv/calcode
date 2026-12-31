@@ -150,7 +150,6 @@ export function TriageInboxPanel({
     onClearTagFilter,
     focusItemKey,
     onSelectItem,
-    reviewWindowLabel,
     etrByItemId,
     onResolved
   } = dock ?? {}
@@ -960,7 +959,6 @@ export function TriageInboxPanel({
           firstVisibleTagName={visibleItems[0]?.tagName}
           onClearTagFilter={onClearTagFilter}
           hasAnyBounceError={hasAnyBounceError}
-          reviewWindowLabel={reviewWindowLabel}
           showQueueList={showQueueList}
           onToggleQueueList={() => setShowQueueList((v) => !v)}
           onStep={stepSelection}

@@ -187,9 +187,7 @@ export async function pushCalendarChanges(
     const removed = op.kind === 'delete' ? calendarDeleteIds(cache.events, op.input) : new Set([id])
     const events = cache.events.filter(ev => !removed.has(ev.eventId) && ev.eventId !== saved?.eventId)
     if (saved && op.kind !== 'delete') {
-      const scope = op.input.reviewScope === undefined
-        ? cache.events.find(ev => ev.eventId === id)?.reviewScope : op.input.reviewScope
-      events.push(scope && !saved.allDay ? { ...saved, reviewScope: scope } : saved)
+      events.push(saved)
     }
 
     // A chat edit or undo made during the write follows the real event ID.

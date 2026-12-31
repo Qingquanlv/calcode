@@ -779,34 +779,6 @@ describe('Android workspace', () => {
       tagGroupBtn!.click()
     })
     expect(host.querySelector('[data-mobile-tag-rollup="waiting_reply"]')).toBeTruthy()
-
-    // MobileCalendarView highlights reviewScope windows in purple (#7246CE)
-    const day = new Date(2026, 11, 28).getTime()
-    await act(async () =>
-      root.render(
-        createElement(MobileCalendarView, {
-          day,
-          nowMs: day,
-          events: [
-            {
-              eventId: 'rev-1',
-              title: '集中验收',
-              reviewScope: 'all',
-              allDay: false,
-              startAt: new Date(2026, 11, 28, 11).getTime(),
-              endAt: new Date(2026, 11, 28, 12).getTime()
-            }
-          ],
-          rows: [],
-          onSelectEvent: vi.fn(),
-          isReadOnly: true,
-          onDayChange: vi.fn(),
-          onCreateAtSlot: vi.fn(),
-          onRescheduleEvent: vi.fn()
-        })
-      )
-    )
-    expect(host.innerHTML).toMatch(/#7246CE|rgb\(114,\s*70,\s*206\)/i)
   })
 
   it('transitions MobileAppShell cleanly from unpaired to paired without a React hook-order error', async () => {
