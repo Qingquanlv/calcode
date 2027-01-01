@@ -76,4 +76,23 @@ describe('static site and GitHub Pages deployment', () => {
     expect(scriptMatch, `${rel} should have inline script`).not.toBeNull()
     expect(() => new Function(scriptMatch![1])).not.toThrow()
   })
+
+  it.each(SITE_PAGES)('publishes v1.0.0-preview.2 multi-platform download links in %s page', ({ rel }) => {
+    const html = readFileSync(resolve(root, rel), 'utf8')
+    const base = 'https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2'
+
+    expect(html).toContain('https://github.com/Qingquanlv/calcode/releases/tag/v1.0.0-preview.2')
+    for (const asset of [
+      'CalCode-1.0.0-arm64.dmg',
+      'CalCode-Setup-1.0.0-win-x64.exe',
+      'CalCode-Setup-1.0.0-win-arm64.exe',
+      'CalCode-Portable-1.0.0-win-x64.exe',
+      'CalCode-1.0.0-android-debug.apk',
+      'SHA256SUMS.txt'
+    ]) {
+      expect(html, `${rel} should link ${asset}`).toContain(`${base}/${asset}`)
+    }
+    expect(html).not.toContain('Windows 源码运行')
+    expect(html).not.toContain('Windows from source')
+  })
 })

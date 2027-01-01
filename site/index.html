@@ -60,10 +60,10 @@
         Break goals into plans, orchestrate coding agents, and steer them to done.
       </p>
       <div class="mt-8 flex flex-wrap items-center justify-center gap-4">
-        <a href="#compare" class="px-6 py-3 rounded-full bg-[#0071E3] text-white text-[17px] hover:bg-[#0077ED] transition">Download for macOS</a>
-        <a href="#compare" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20 transition">Windows &amp; Android ›</a>
+        <a href="#compare" class="px-6 py-3 rounded-full bg-[#0071E3] text-white text-[17px] hover:bg-[#0077ED] transition">Download v1.0.0-preview.2</a>
+        <a href="https://github.com/Qingquanlv/calcode/releases/tag/v1.0.0-preview.2" target="_blank" rel="noopener noreferrer" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20 transition">Release notes ›</a>
       </div>
-      <p class="mt-6 text-[12px] text-white/75">macOS 14+ Apple Silicon · Windows from source · Android companion · MIT Open Source</p>
+      <p class="mt-6 text-[12px] text-white/75">macOS 14+ Apple Silicon · Windows x64 / ARM64 installers &amp; portable · Android APK · MIT Open Source</p>
     </div>
 
     <!-- Product Showcase -->
@@ -319,7 +319,7 @@
     <div class="max-w-[980px] mx-auto px-5">
       <div class="flex items-end justify-between mb-14">
         <h2 class="text-[34px] sm:text-[48px] font-semibold tighter leading-tight">Which CalCode is right for you?</h2>
-        <a href="#ecosystem" class="hidden sm:inline text-[17px] text-[#0066CC] hover:underline shrink-0 ml-6">See integrations ›</a>
+        <a href="https://github.com/Qingquanlv/calcode/releases/tag/v1.0.0-preview.2" target="_blank" rel="noopener noreferrer" class="hidden sm:inline text-[17px] text-[#0066CC] hover:underline shrink-0 ml-6">v1.0.0-preview.2 release assets ›</a>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-3 gap-10 md:gap-6 text-center">
@@ -371,7 +371,12 @@
           <p class="mt-4 text-[12px] font-semibold text-[#BF4800]">Full experience</p>
           <h3 class="mt-1 text-[28px] font-semibold tight">macOS</h3>
           <p class="mt-1 text-[14px] text-[#6E6E73]">macOS 14+ · Apple Silicon</p>
-          <a href="https://github.com/Qingquanlv/calcode/releases" target="_blank" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full bg-[#0071E3] text-white text-[14px] hover:bg-[#0077ED]">Download DMG</a>
+          <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-1.0.0-arm64.dmg" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full bg-[#0071E3] text-white text-[14px] hover:bg-[#0077ED] transition">Download DMG</a>
+          <div class="mt-3 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[#6E6E73]">
+            <span>v1.0.0-preview.2</span>
+            <span class="text-[#86868B]" aria-hidden="true">·</span>
+            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer" class="text-[#0066CC] hover:underline">SHA-256</a>
+          </div>
         </div>
         <!-- Windows -->
         <div class="flex flex-col items-center">
@@ -419,8 +424,13 @@
           </svg>
           <p class="mt-4 text-[12px] font-semibold text-[#6E6E73]">Local host</p>
           <h3 class="mt-1 text-[28px] font-semibold tight">Windows</h3>
-          <p class="mt-1 text-[14px] text-[#6E6E73]">Run from source · Node.js 24+</p>
-          <a href="#quick-cmd" class="mt-5 px-5 py-2 rounded-full border border-[#0071E3] text-[#0071E3] text-[14px] hover:bg-[#0071E3]/5">See setup</a>
+          <p class="mt-1 text-[14px] text-[#6E6E73]">Windows 10 / 11 · x64 &amp; ARM64</p>
+          <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-Setup-1.0.0-win-x64.exe" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full bg-[#0071E3] text-white text-[14px] hover:bg-[#0077ED] transition">Download Setup (x64)</a>
+          <div class="mt-3 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[#0066CC]">
+            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-Portable-1.0.0-win-x64.exe" rel="noopener noreferrer" class="hover:underline">Portable</a>
+            <span class="text-[#86868B]" aria-hidden="true">·</span>
+            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-Setup-1.0.0-win-arm64.exe" rel="noopener noreferrer" class="hover:underline">ARM64 Setup</a>
+          </div>
         </div>
         <!-- Android -->
         <div class="flex flex-col items-center">
@@ -459,7 +469,12 @@
           <p class="mt-4 text-[12px] font-semibold text-[#6E6E73]">Pocket companion</p>
           <h3 class="mt-1 text-[28px] font-semibold tight">Android</h3>
           <p class="mt-1 text-[14px] text-[#6E6E73]">Connects to your Mac or Windows</p>
-          <a href="https://github.com/Qingquanlv/calcode/blob/main/android/REMOTE_ACCESS.md" target="_blank" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full border border-[#0071E3] text-[#0071E3] text-[14px] hover:bg-[#0071E3]/5">Pairing guide</a>
+          <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-1.0.0-android-debug.apk" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full bg-[#0071E3] text-white text-[14px] hover:bg-[#0077ED] transition">Download APK</a>
+          <div class="mt-3 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[#6E6E73]">
+            <span>Debug preview</span>
+            <span class="text-[#86868B]" aria-hidden="true">·</span>
+            <a href="https://github.com/Qingquanlv/calcode/blob/main/android/REMOTE_ACCESS.md" target="_blank" rel="noopener noreferrer" class="text-[#0066CC] hover:underline">Pairing guide ›</a>
+          </div>
         </div>
       </div>
 
@@ -491,6 +506,12 @@
           <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
           <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
         </div>
+        <div class="grid grid-cols-3 gap-6 py-6 border-b border-black/10 text-center text-[14px] items-center">
+          <div class="col-span-3 text-[12px] text-[#86868B] -mb-2">Insights · Execution report &amp; task completion</div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+          <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
+        </div>
         <div class="grid grid-cols-3 gap-6 py-6 text-center text-[14px] items-center">
           <div class="col-span-3 text-[12px] text-[#86868B] -mb-2">GitHub &amp; GitLab workflows</div>
           <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
@@ -500,7 +521,7 @@
       </div>
 
       <div id="quick-cmd" class="mt-10 rounded-[18px] bg-white px-6 py-5 flex flex-wrap items-center justify-between gap-4 text-[13px]">
-        <p class="text-[#6E6E73]">Windows or developers — run from source:</p>
+        <p class="text-[#6E6E73]">Developers — run from source (Node.js 24+):</p>
         <div class="inline-flex items-center gap-3 font-mono text-[12px] max-w-full overflow-x-auto">
           <code id="clone-cmd" class="whitespace-nowrap text-[#1D1D1F]">git clone https://github.com/Qingquanlv/calcode.git &amp;&amp; npm ci &amp;&amp; npm run dev</code>
           <button onclick="copyCmd(this)" class="shrink-0 text-[#0066CC] font-sans text-[13px] hover:underline">Copy</button>
@@ -593,8 +614,8 @@
       <h2 class="text-[36px] sm:text-[60px] font-semibold tighter leading-[1.08]">The plan is set.<br />Let agents drive it home.</h2>
       <p class="mt-5 text-[17px] sm:text-[21px] text-white/80">Step in when a decision matters. Keep the rest of your day for deep work.</p>
       <div class="mt-9 flex flex-wrap items-center justify-center gap-4">
-        <a href="#compare" class="px-6 py-3 rounded-full bg-white text-[#1D1D1F] text-[17px] hover:bg-white/90">Download for macOS</a>
-        <a href="#compare" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20">Windows &amp; Android ›</a>
+        <a href="#compare" class="px-6 py-3 rounded-full bg-white text-[#1D1D1F] text-[17px] hover:bg-white/90 transition">Download v1.0.0-preview.2</a>
+        <a href="https://github.com/Qingquanlv/calcode/releases/tag/v1.0.0-preview.2" target="_blank" rel="noopener noreferrer" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20 transition">Release notes ›</a>
       </div>
     </div>
   </section>
@@ -735,8 +756,8 @@
         eyebrow: 'Insights',
         title: 'See where time went. Run smoother tomorrow.',
         paras: [
-          'Deliveries, parallelism, waiting time, and rework are computed locally—browsing Insights never triggers a model call.',
-          'When you want a deeper diagnosis, generate a yesterday, today, or 7-day AI review with two or three measurable experiments, then send them straight to Main chat to tune tomorrow’s plan.'
+          'Deliveries, parallelism, waiting time, and rework are computed locally with custom date-range filters—browsing Insights never triggers a model call.',
+          'When you want a deeper diagnosis, generate a yesterday, today, or 7-day AI execution report with two or three measurable experiments, then send them straight to Main chat to tune tomorrow’s plan.'
         ],
         img: 'review'
       },
@@ -744,7 +765,7 @@
         eyebrow: 'Android Companion',
         title: 'Step away from your desk. Stay in the loop.',
         paras: [
-          'Leave your desktop running at home or the office. Open Android on the go to check progress, answer blocked agents, or use voice to reshape tomorrow’s schedule in Main chat.',
+          'Leave your desktop running at home or the office. Open Android on the go to check the aligned Insights dashboard and AI execution reports, answer blocked agents, mark tasks completed in one tap, or use voice to reshape tomorrow’s schedule in Main chat.',
           'Traffic goes directly over your own encrypted address—such as Tailscale, Cloudflare Tunnel, or your own domain—with no CalCode relay server. Lose a phone? Revoke it from desktop in one click.'
         ],
         img: null
