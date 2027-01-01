@@ -3,6 +3,7 @@ import type { HTMLButtonElement, HTMLDivElement, HTMLInputElement, HTMLSelectEle
 import { act, createElement, type ComponentType } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { formatTokensCompact } from '../src/shared/format'
 import { IPC_REQUESTS } from '../src/shared/ipc'
 
 declare const window: Window
@@ -847,5 +848,19 @@ describe('Android dashboard Mac parity & Strategy-1 task completion', () => {
     await click('[data-mobile-detail-complete]')
     expect(onToggleEventCompletion).toHaveBeenCalledWith(standaloneEvent, null)
     expect(onClose).toHaveBeenCalledTimes(2)
+  })
+
+  it('rolls over compact token formatting cleanly from K to M and from M to B', () => {
+    expect(formatTokensCompact(0)).toBe('0')
+    expect(formatTokensCompact(999)).toBe('999')
+    expect(formatTokensCompact(1_000)).toBe('1K')
+    expect(formatTokensCompact(999_499)).toBe('999K')
+    expect(formatTokensCompact(999_500)).toBe('1.0M')
+    expect(formatTokensCompact(1_000_000)).toBe('1.0M')
+    expect(formatTokensCompact(999_949_999)).toBe('999.9M')
+    expect(formatTokensCompact(999_950_000)).toBe('1.00B')
+    expect(formatTokensCompact(1_000_000_000)).toBe('1.00B')
+    expect(formatTokensCompact(2_171_500_000)).toBe('2.17B')
+    expect(formatTokensCompact(2_126_400_000)).toBe('2.13B')
   })
 })
