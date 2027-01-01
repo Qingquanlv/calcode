@@ -5,7 +5,6 @@ import {
   CalendarRange,
   Check,
   ChevronDown,
-  ChevronRight,
   Loader2,
   RefreshCw,
   Tag,
@@ -20,7 +19,6 @@ import type {
   DashboardSnapshot,
   DashboardSubtaskRow,
   DashboardTaskRow,
-  DeterministicBriefing,
   GanttRow,
   ToolType
 } from '../../../../shared/types'
@@ -55,26 +53,15 @@ import { toDateValue } from '../../utils/local-datetime'
 import { customTimeWindow, draftFor, parseDraft, type TimeRange } from '../../utils/time-range'
 import { STATUS_META } from '../../utils/ui-tokens'
 import { TaskMetaBadges } from '../TaskMetaBadges'
-import type { BriefingPeriod } from '../../hooks/useChiefOfStaff'
-import { BriefingControls } from '../BriefingCard'
 import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileDashboardReview } from './MobileDashboardReview'
 import { taskStyles } from './mobile-tasks'
-
-export type MobileDashboardSection = 'overview' | 'briefing'
 
 export interface MobileDashboardViewProps {
   toolbar?: ReactNode
   refreshNonce?: number
   nowMs?: number
   boardRows?: GanttRow[]
-  briefing?: DeterministicBriefing | null
-  briefingPeriod?: BriefingPeriod
-  onBriefingPeriodChange?: (period: BriefingPeriod) => void
-  briefingOpen?: boolean
-  onToggleBriefing?: () => void
-  onOpenMemoryGovernance?: () => void
-  memoryPendingCount?: number
   renderHeader?: (heading?: ReactNode) => ReactNode
   onBack?: () => void
   onOpenMainChat?: (draftText?: string) => void
@@ -139,66 +126,6 @@ function MobileKpiCard({
   )
 }
 
-function DashboardBriefing({
-  briefing,
-  briefingPeriod = 'morning',
-  onBriefingPeriodChange,
-  briefingOpen,
-  onToggleBriefing,
-  onOpenMainChat,
-  onOpenMemoryGovernance,
-  memoryPendingCount = 0
-}: MobileDashboardViewProps) {
-  if (!briefing) return null
-  const { waitingCount, activeConcurrency } = briefing.metrics
-  return (
-    <section className="sectionwrap briefing" data-mobile-cos-briefing="">
-      <h2>
-        <button type="button" className="briefing-toggle" onClick={onToggleBriefing} aria-expanded={briefingOpen}>
-          {briefing.kind === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}
-          {!briefingOpen && <small>{t('{0} 项待处理', waitingCount)}</small>}
-          <ChevronDown size={16} />
-        </button>
-      </h2>
-      {briefingOpen && (
-        <>
-          <div className="briefing-metrics">
-            {onBriefingPeriodChange && (
-              <BriefingControls briefing={briefing} period={briefingPeriod} onChange={onBriefingPeriodChange} />
-            )}
-            <span>{t('并发 {0}', activeConcurrency)}</span>
-          </div>
-          <p className="briefing-headline">{briefing.headline}</p>
-          {briefing.topActions.length > 0 && (
-            <ol className="briefing-list">
-              {briefing.topActions.slice(0, 3).map((action) => (
-                <li key={action.targetKey}>
-                  <div>{action.title}</div>
-                  <div>{action.reason}</div>
-                </li>
-              ))}
-            </ol>
-          )}
-          <div className="briefing-actions">
-            {onOpenMainChat && (
-              <button type="button" data-mobile-briefing-chat="" className="link" onClick={() => onOpenMainChat()}>
-                {t('进入主会话')}
-                <ChevronRight size={14} />
-              </button>
-            )}
-            {onOpenMemoryGovernance && (
-              <button type="button" data-mobile-briefing-memory="" className="more" onClick={onOpenMemoryGovernance}>
-                {t('记忆治理')}
-                {memoryPendingCount > 0 ? ` · ${memoryPendingCount}` : ''}
-              </button>
-            )}
-          </div>
-        </>
-      )}
-    </section>
-  )
-}
-
 export function MobileDashboardView(props: MobileDashboardViewProps) {
   const {
     toolbar,
@@ -232,6 +159,15 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
   const [error, setError] = useState<string | null>(null)
   const requestId = useRef(0)
   const lastRefreshNonce = useRef(refreshNonce)
+  const dimensionsRef = useRef<HTMLElement | null>(null)
+
+  const inspectTasks = useCallback((filter: DashboardSubtaskStatusFilter) => {
+    setDim('subtask')
+    setStatusFilter(filter)
+    requestAnimationFrame(() => {
+      dimensionsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }, [])
 
   const loadSnapshot = useCallback(async () => {
     const id = ++requestId.current
@@ -490,8 +426,6 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
             </button>
           </div>
         )}
-        {/* The briefing covers the whole workspace, independent of KPI filters and loading. */}
-        <DashboardBriefing {...props} />
         <div className="md-controls">
           <div className="views" data-mobile-dashboard-range="">
             {(
@@ -627,6 +561,17 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
                 now={nowMs ?? snapshot.generatedAt}
                 boardRows={boardRows}
                 isReadOnly={isReadOnly}
+                onInspect={inspectTasks}
+                onJumpToSubtask={onSelectSubtask}
+                onClearFilters={
+                  selectedTaskGroup !== null || toolFilter !== 'all'
+                    ? () => {
+                        setSelectedTaskGroup(null)
+                        setToolFilter('all')
+                        setStatusFilter('open')
+                      }
+                    : undefined
+                }
                 onSelectRow={onSelectRow}
                 onOpenMainChat={onOpenMainChat}
               />
@@ -708,7 +653,7 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
             </section>
 
             <div className="divider mt-3" />
-            <section className="sectionwrap pt-2">
+            <section ref={dimensionsRef} className="sectionwrap pt-2">
               <div className="views" data-mobile-dashboard-dim="">
                 {(
                   [

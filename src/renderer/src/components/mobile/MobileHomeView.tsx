@@ -37,12 +37,10 @@ import {
   setAndroidNotificationsEnabled,
   type AndroidNotificationSettings
 } from '../../platform/decision-notifications'
-import type { MobileDashboardSection } from './MobileDashboardView'
 import { MobileQuotaButton } from './MobileQuotaSection'
 import { MobileToday, type ProgressFilter } from './MobileToday'
 import type {
   CalendarEventAutomation,
-  DeterministicBriefing,
   GanttRow,
   QuotaSnapshot,
   TriageQueueItem,
@@ -52,7 +50,7 @@ import type {
 
 export interface MobileHomeViewProps {
   hostId?: string
-  onOpenDashboard?: (section: MobileDashboardSection) => void
+  onOpenDashboard?: () => void
   toolbar?: ReactNode
   rows: GanttRow[]
   progressFilter: ProgressFilter | null
@@ -75,7 +73,6 @@ export interface MobileHomeViewProps {
   onToggleCompletion?: (row: GanttRow) => Promise<boolean> | void
   pendingCompletionId?: string | null
   onRefreshWorkspace?: () => void
-  briefing?: DeterministicBriefing | null
   quotaSnapshot?: QuotaSnapshot | null
   quotaBusy?: boolean
   onRefreshQuota?: () => void
@@ -1123,46 +1120,22 @@ function FocusedTriageCard({
 }
 
 function HomeStatusStrip({
-  hostId,
-  briefing,
   onOpenDashboard,
   quotaSnapshot,
   quotaBusy,
   nowMs,
   onRefreshQuota
 }: {
-  hostId?: string
-  briefing?: DeterministicBriefing | null
-  onOpenDashboard?: (section: MobileDashboardSection) => void
+  onOpenDashboard?: () => void
   quotaSnapshot?: QuotaSnapshot | null
   quotaBusy?: boolean
   nowMs: number
   onRefreshQuota?: () => void
 }) {
-  // A refresh or switching the report period must not bring back today's notice.
-  const storageKey = hostId && `calcode:mobile:briefing:dismissed:${hostId}`
-  const [dismissed, setDismissed] = useState(() => {
-    try {
-      return !!storageKey && !!briefing && localStorage.getItem(storageKey) === briefing.dayBucket
-    } catch {
-      return false
-    }
-  })
-
-  const showBriefing = Boolean(briefing && onOpenDashboard && !dismissed)
   const showQuota = Boolean(quotaSnapshot && onRefreshQuota)
-  const showDashboardFallback = Boolean(onOpenDashboard && !showBriefing)
+  const showDashboard = Boolean(onOpenDashboard)
 
-  if (!showQuota && !showBriefing && !showDashboardFallback) return null
-
-  const dismiss = () => {
-    setDismissed(true)
-    try {
-      if (storageKey && briefing) localStorage.setItem(storageKey, briefing.dayBucket)
-    } catch {
-      // Still allow dismissal in WebViews with storage disabled.
-    }
-  }
+  if (!showQuota && !showDashboard) return null
 
   return (
     <div className="sectionwrap home-status-strip">
@@ -1176,40 +1149,16 @@ function HomeStatusStrip({
         />
       )}
 
-      {showBriefing && briefing && onOpenDashboard ? (
-        <aside className="briefing-inline" data-mobile-briefing-notice="">
-          <button
-            type="button"
-            className="briefing-link"
-            data-mobile-open-briefing=""
-            onClick={() => onOpenDashboard('briefing')}
-          >
-            <span>{briefing.kind === 'weekly' ? t('幕僚长周报') : t('幕僚长今日简报')}</span>
-            <ChevronRight size={14} />
-          </button>
-          <button
-            type="button"
-            className="briefing-dismiss"
-            data-mobile-briefing-dismiss=""
-            aria-label={t('关闭今日简报提醒')}
-            onClick={dismiss}
-          >
-            <X size={14} />
-          </button>
-        </aside>
-      ) : (
-        showDashboardFallback &&
-        onOpenDashboard && (
-          <button
-            type="button"
-            className="more"
-            data-mobile-open-dashboard=""
-            onClick={() => onOpenDashboard('overview')}
-          >
-            {t('效能看板')}
-            <ChevronRight size={14} />
-          </button>
-        )
+      {showDashboard && onOpenDashboard && (
+        <button
+          type="button"
+          className="more"
+          data-mobile-open-dashboard=""
+          onClick={() => onOpenDashboard()}
+        >
+          {t('效能看板')}
+          <ChevronRight size={14} />
+        </button>
       )}
     </div>
   )
@@ -1356,9 +1305,6 @@ export function MobileHomeView(props: MobileHomeViewProps) {
       {props.toolbar}
       <MobileToday {...props}>
         <HomeStatusStrip
-          key={`${props.hostId}:${props.briefing?.dayBucket ?? 'none'}`}
-          hostId={props.hostId}
-          briefing={props.briefing}
           onOpenDashboard={props.onOpenDashboard}
           quotaSnapshot={props.quotaSnapshot}
           quotaBusy={props.quotaBusy}

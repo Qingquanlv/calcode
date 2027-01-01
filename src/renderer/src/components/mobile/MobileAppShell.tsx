@@ -60,7 +60,7 @@ import {
 import { closeTopMobileSheet, MobileBottomSheet } from './MobileBottomSheet'
 import { MobileCalendarView } from './MobileCalendarView'
 import { MobileChatView } from './MobileChatView'
-import { MobileDashboardView, type MobileDashboardSection } from './MobileDashboardView'
+import { MobileDashboardView } from './MobileDashboardView'
 import {
   findDashboardJumpRow,
   resolveSubtaskDisplay,
@@ -74,7 +74,6 @@ import {
 import { formatDateTimeShort, rowProjectName } from '../../utils/gantt-math'
 import { formatIpcError } from '../../utils/ipc-error'
 import { useHomeAction } from './useHomeAction'
-import { useBriefing } from '../../hooks/useChiefOfStaff'
 import { buildHomeOverview, MobileHomeView } from './MobileHomeView'
 import { MobileOnboardingView } from './MobileOnboardingView'
 import { MobileProfileView } from './MobileProfileView'
@@ -157,14 +156,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [focusId, setFocusId] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState(0)
   const [mainChat, setMainChat] = useState(false)
-  const [dashboardBriefingOpen, setDashboardBriefingOpen] = useState(false)
   const [dashboardRefreshNonce, setDashboardRefreshNonce] = useState(0)
   const [chatDraft, setChatDraft] = useState<{ text: string; nonce: number } | null>(null)
-  const { briefing, period, setPeriod } = useBriefing(
-    snapshot.status === 'connected' && (activeTab === 'home' || activeTab === 'dashboard')
-      ? snapshot.activeHost?.id ?? null
-      : null
-  )
   const [memoryMeta, setMemoryMeta] = useState<MemoryEntryMeta[]>([])
   const [memorySheetOpen, setMemorySheetOpen] = useState(false)
   const quota = useQuotaSnapshot({
@@ -310,7 +303,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         setMemorySheetOpen(false)
         setQuickCreateOpen(false)
         setScheduling(null)
-        setDashboardBriefingOpen(false)
         setActiveTab('home')
         if (
           decisionTarget.hostId &&
@@ -393,7 +385,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setAttachedRows([])
     setAttachedEvents([])
     setMainChat(false)
-    setDashboardBriefingOpen(false)
     setChatDraft(null)
     setUnscheduledSheetKey(0)
     setMemoryMeta([])
@@ -563,7 +554,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         setPairPrefill(undefined)
         setMainChat(false)
         setSelectedSessionRowId(null)
-        setDashboardBriefingOpen(false)
         setActiveTab('home')
         showToast(t('已成功连接桌面端 CalCode'), 'success')
       }}
@@ -936,7 +926,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setDetailKey(null)
     setMainChat(false)
     setSelectedSessionRowId(null)
-    setDashboardBriefingOpen(false)
     setActiveTab('tasks')
   }
 
@@ -949,7 +938,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     })
     setMainChat(false)
     setSelectedSessionRowId(null)
-    setDashboardBriefingOpen(false)
     setActiveTab('tasks')
     setDetailKey(null)
     setFocusId(rowId)
@@ -1098,17 +1086,15 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setSelectedSessionRowId(rowId)
   }
 
-  const openDashboard = (section: MobileDashboardSection = 'overview') => {
+  const openDashboard = () => {
     setMainChat(false)
     setSelectedSessionRowId(null)
-    setDashboardBriefingOpen(section === 'briefing')
     setActiveTab('dashboard')
   }
 
   const openCalendar = (ms: number) => {
     setMainChat(false)
     setSelectedSessionRowId(null)
-    setDashboardBriefingOpen(false)
     setFilters(emptyFilters)
     setFocusId(null)
     setCalendarJumpDateMs(ms)
@@ -1393,7 +1379,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             pendingCompletionId={pendingCompletionKey}
             onRefreshWorkspace={() => void loadWorkspaceData()}
             hostId={snapshot.activeHost?.id}
-            briefing={briefing}
             onOpenDashboard={openDashboard}
             quotaSnapshot={quota.snapshot ?? null}
             quotaBusy={quota.busy}
@@ -1465,13 +1450,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             refreshNonce={dashboardRefreshNonce}
             nowMs={nowMs}
             boardRows={rows}
-            briefing={briefing}
-            briefingPeriod={period}
-            onBriefingPeriodChange={setPeriod}
-            briefingOpen={dashboardBriefingOpen}
-            onToggleBriefing={() => setDashboardBriefingOpen((open) => !open)}
-            memoryPendingCount={memoryPendingCount}
-            onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
             onOpenMainChat={(draftText) => openMainChat({ draftText })}
             onSelectRow={(row) =>
               setDetailKey({
@@ -1587,10 +1565,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
               label={t('效能')}
               icon={BarChart3}
               active={activeTab === 'dashboard'}
-              onClick={() => {
-                setDashboardBriefingOpen(false)
-                setActiveTab('dashboard')
-              }}
+              onClick={() => setActiveTab('dashboard')}
             />
             <NavButton
               id="profile"
