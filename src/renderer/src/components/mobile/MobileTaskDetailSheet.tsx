@@ -10,6 +10,7 @@ import {
   Loader2,
   MessageSquare,
   Play,
+  RotateCcw,
   Send,
   Sparkles,
   Square,
@@ -25,6 +26,10 @@ import type {
   SubtaskDeliverySnapshot,
   TaskPriority
 } from '../../../../shared/types'
+import {
+  resolveCalendarEventCompletionControl,
+  resolveRowCompletionControl
+} from '../../utils/gantt-completion'
 import { canLaunchTask, clock, localDay, taskStyles, toLocalInput } from './mobile-tasks'
 import type { MobileTasksSubView } from './MobileAppShell'
 import { TaskViewButtons } from './MobileTaskListView'
@@ -48,7 +53,13 @@ export interface MobileTaskDetailSheetProps {
   onOpenSession: (rowId: string) => void
   onTriggerNow: (eventId: string) => Promise<boolean>
   onStopTask: (eventId: string) => Promise<void>
-  onAcceptTask: (row: GanttRow, eventId: string | null) => Promise<boolean>
+  onAcceptTask?: (row: GanttRow, eventId: string | null) => Promise<boolean>
+  onToggleCompletion?: (row: GanttRow) => Promise<boolean>
+  onToggleEventCompletion?: (
+    event: CalendarEventItem,
+    automation?: CalendarEventAutomation | null
+  ) => Promise<boolean>
+  pendingCompletionKey?: string | null
   onRescheduleEvent: (
     event: CalendarEventItem,
     startAt: number,
@@ -113,6 +124,9 @@ export function MobileTaskDetailSheet({
   onTriggerNow,
   onStopTask,
   onAcceptTask,
+  onToggleCompletion,
+  onToggleEventCompletion,
+  pendingCompletionKey = null,
   onRescheduleEvent,
   onDeleteAutomation,
   onSendFollowup
@@ -235,11 +249,57 @@ export function MobileTaskDetailSheet({
   const appendNotes = !hasSession && !automation?.createdSessionId
   const canAttach = row && automation && singlePlannedBlock(row)?.eventId === automation.eventId &&
     !isSubtaskClosed(automation) && automation.runState !== 'stopping' && !(appendNotes && event?.isReadOnly)
+  const rowCompletionControl = row ? resolveRowCompletionControl(row) : null
+  const eventCompletionControl =
+    !row && event ? resolveCalendarEventCompletionControl({ event, automation }) : null
+  const isCompletionPending = Boolean(
+    busyAction === 'accept' ||
+      (pendingCompletionKey !== null &&
+        ((row && pendingCompletionKey === row.rowId) ||
+          (event && pendingCompletionKey === event.eventId)))
+  )
   const canTrigger = !!eventId && canLaunchTask(automation) && !isRunning && !isCompleted && !isReadOnly
   const canStop = !!eventId && !!automation?.agentTool && isRunning && !isReadOnly
-  const canAccept = !!row && !isCompleted && !isRunning && !isReadOnly && row.bindingSource !== 'unavailable'
-  const hasActions = !!row?.sessionId || canTrigger || canStop || canAccept
   const failed = row?.status === 'error' || automation?.status === 'failed'
+  const completionAction: {
+    completed: boolean
+    reopen: boolean
+    solid: boolean
+    run: () => Promise<boolean>
+  } | null = !isReadOnly
+    ? row &&
+      onToggleCompletion &&
+      rowCompletionControl &&
+      !rowCompletionControl.disabled &&
+      (rowCompletionControl.canCompleteLocally || rowCompletionControl.canReopenLocally)
+      ? {
+          completed: rowCompletionControl.completed,
+          reopen: rowCompletionControl.canReopenLocally,
+          solid: !rowCompletionControl.canReopenLocally && !(failed && eventId),
+          run: () => onToggleCompletion(row)
+        }
+      : !row && event && onToggleEventCompletion && eventCompletionControl?.visible
+        ? {
+            completed: eventCompletionControl.completed,
+            reopen: eventCompletionControl.completed,
+            solid: !eventCompletionControl.completed,
+            run: () => onToggleEventCompletion(event, automation)
+          }
+        : !onToggleCompletion &&
+            onAcceptTask &&
+            row &&
+            !isCompleted &&
+            !isRunning &&
+            row.bindingSource !== 'unavailable'
+          ? {
+              completed: false,
+              reopen: false,
+              solid: !(failed && eventId),
+              run: () => onAcceptTask(row, eventId)
+            }
+          : null
+    : null
+  const hasActions = !!row?.sessionId || canTrigger || canStop || Boolean(completionAction)
   return (
     <MobileBottomSheet
       isOpen={Boolean(target)}
@@ -265,7 +325,7 @@ export function MobileTaskDetailSheet({
             {canTrigger && (
               <button
                 type="button"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || isCompletionPending}
                 onClick={async () => {
                   setBusyAction('trigger')
                   try {
@@ -288,7 +348,7 @@ export function MobileTaskDetailSheet({
             {canStop && (
               <button
                 type="button"
-                disabled={busyAction !== null}
+                disabled={busyAction !== null || isCompletionPending}
                 onClick={async () => {
                   setBusyAction('stop')
                   try {
@@ -304,26 +364,31 @@ export function MobileTaskDetailSheet({
               </button>
             )}
 
-            {canAccept && (
+            {completionAction && (
               <button
                 type="button"
-                disabled={busyAction !== null}
+                data-mobile-detail-complete=""
+                aria-pressed={completionAction.completed}
+                disabled={busyAction !== null || isCompletionPending}
                 onClick={async () => {
                   setBusyAction('accept')
                   try {
-                    if (await onAcceptTask(row, eventId)) onClose()
+                    const ok = await completionAction.run()
+                    if (ok && !completionAction.reopen) onClose()
                   } finally {
                     setBusyAction(null)
                   }
                 }}
-                className={failed && eventId ? undefined : 'solid'}
+                className={completionAction.solid ? 'solid' : undefined}
               >
-                {busyAction === 'accept' ? (
+                {isCompletionPending ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
+                ) : completionAction.reopen ? (
+                  <RotateCcw className="w-4 h-4" />
                 ) : (
                   <CheckCircle2 className="w-4 h-4" />
                 )}
-                <span>{t('确认验收')}</span>
+                <span>{completionAction.reopen ? t('重新打开任务') : t('标记完成')}</span>
               </button>
             )}
           </div>
@@ -492,6 +557,11 @@ export function MobileTaskDetailSheet({
           <div className="mw detail-jump">
             <TaskViewButtons view={view} onView={onShowInView} />
           </div>
+        )}
+        {rowCompletionControl?.mode === 'native_archived' && (
+          <p className="text-mobile-meta text-[var(--m-text-secondary)]">
+            {t('请在原生客户端恢复该会话后刷新')}
+          </p>
         )}
         {row?.dependencyState && (
           <div className="flex gap-2 items-center text-sm text-[var(--m-warn)]">

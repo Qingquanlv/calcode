@@ -17,7 +17,9 @@ import {
 } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
 import type { CalendarEventItem, GanttRow, PlannedBlock } from '../../../../shared/types'
+import { resolveRowCompletionControl } from '../../utils/gantt-completion'
 import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileCompleteButton } from './MobileCompleteButton'
 import type { MobileTasksSubView } from './MobileAppShell'
 import {
   clock,
@@ -62,6 +64,8 @@ interface MobileTaskListViewProps {
   onSchedule?: (row: GanttRow) => void
   onSelectRow: (row: GanttRow, eventId?: string) => void
   onOpenSession: (rowId: string) => void
+  onToggleCompletion?: (row: GanttRow) => Promise<boolean> | void
+  pendingCompletionId?: string | null
   renderAdvanced: (rows: GanttRow[]) => ReactNode
 }
 
@@ -106,6 +110,8 @@ export function MobileTaskListView({
   onSchedule,
   onSelectRow,
   onOpenSession,
+  onToggleCompletion,
+  pendingCompletionId = null,
   renderAdvanced,
   focusId,
   openUnscheduledKey,
@@ -208,14 +214,31 @@ export function MobileTaskListView({
       </button>
     )
   const focus = (row: GanttRow) => (row.rowId === focusId ? ' focusrow' : '')
+  const completionButton = (row: GanttRow) => {
+    if (isReadOnly || !onToggleCompletion) return null
+    const control = resolveRowCompletionControl(row)
+    return (
+      <MobileCompleteButton
+        dataAttr="task"
+        dataValue={row.rowId}
+        ariaLabel={control.ariaLabel}
+        completed={control.completed}
+        pending={pendingCompletionId === row.rowId}
+        disabled={control.disabled || pendingCompletionId !== null}
+        onClick={() => void onToggleCompletion(row)}
+      />
+    )
+  }
   const listItem = (row: GanttRow) => {
     const { tone, icon: Icon, label } = taskStyles[row.status]
+    const isCompleted = Boolean(row.completion || row.status === 'completed')
     return (
       <div key={row.rowId} className={'task' + focus(row)} data-tone={tone}>
+        {completionButton(row)}
         <button className="row" onClick={() => open(row)}>
-          <Icon size={18} />
+          {!onToggleCompletion || isReadOnly ? <Icon size={18} /> : null}
           <span className="lines">
-            <b>{row.taskTitle}</b>
+            <b className={isCompleted ? 'is-completed-title' : undefined}>{row.taskTitle}</b>
             <small>
               <em>{label()}</em>
               {[toolLabel(row), t('未排期')].filter(Boolean).join(' · ')}
@@ -261,7 +284,13 @@ export function MobileTaskListView({
         ].join(' ')}
         onClick={() => open(row, block)}
       >
-        <span className="gtitle">{row.taskTitle}</span>
+        <span
+          className={
+            'gtitle' + (row.completion || row.status === 'completed' ? ' is-completed-title' : '')
+          }
+        >
+          {row.taskTitle}
+        </span>
         {hourGantt ? (
           <span
             className={'axis is-hour' + (nowHour >= 0 ? ' has-now' : '')}
@@ -560,9 +589,18 @@ export function MobileTaskListView({
                           </time>
                           <span className="rail" />
                           <div className="slotcard">
+                            {completionButton(row)}
                             <button className="mainline" onClick={() => open(row, block)}>
                               <span className="lines">
-                                <b>{row.taskTitle}</b>
+                                <b
+                                  className={
+                                    row.completion || row.status === 'completed'
+                                      ? 'is-completed-title'
+                                      : undefined
+                                  }
+                                >
+                                  {row.taskTitle}
+                                </b>
                                 <small>
                                   <em>{state.label()}</em>
                                   {[projectLabel(row), toolLabel(row)].filter(Boolean).join(' · ')}

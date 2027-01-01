@@ -28,6 +28,7 @@ import { useQuotaSnapshot } from '../../hooks/useQuotaSnapshot'
 import { dispatchSessionChatFollowup } from '../SessionDetailDrawer'
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
 import { applyPendingOpsToEvents } from '../../../../shared/calendar-cache'
+import { TOOL_LABELS } from '../../../../shared/agents'
 import { getLanguagePreference, subscribeLanguage, t } from '../../../../shared/i18n'
 import { IPC_REQUESTS } from '../../../../shared/ipc'
 import type {
@@ -35,6 +36,8 @@ import type {
   AttachedCalendarEventRef,
   CalendarEventAutomation,
   CalendarEventItem,
+  DashboardSubtaskRow,
+  GanttCompletionInput,
   GanttRow,
   MemoryEntryMeta,
   ProjectRecord,
@@ -57,10 +60,20 @@ import {
 import { closeTopMobileSheet, MobileBottomSheet } from './MobileBottomSheet'
 import { MobileCalendarView } from './MobileCalendarView'
 import { MobileChatView } from './MobileChatView'
-import { MobileDashboardView, type MobileDashboardSection } from './MobileDashboardView'
-import { findDashboardJumpRow } from '../../utils/dashboard-subtasks'
+import { MobileDashboardView } from './MobileDashboardView'
+import {
+  findDashboardJumpRow,
+  resolveSubtaskDisplay,
+  type DashboardSubtaskStatusFilter
+} from '../../utils/dashboard-subtasks'
+import {
+  applyLocalCompletionToRow,
+  resolveCalendarEventCompletionControl,
+  resolveRowCompletionControl
+} from '../../utils/gantt-completion'
+import { formatDateTimeShort, rowProjectName } from '../../utils/gantt-math'
+import { formatIpcError } from '../../utils/ipc-error'
 import { useHomeAction } from './useHomeAction'
-import { useBriefing } from '../../hooks/useChiefOfStaff'
 import { buildHomeOverview, MobileHomeView } from './MobileHomeView'
 import { MobileOnboardingView } from './MobileOnboardingView'
 import { MobileProfileView } from './MobileProfileView'
@@ -143,14 +156,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [focusId, setFocusId] = useState<string | null>(null)
   const [focusKey, setFocusKey] = useState(0)
   const [mainChat, setMainChat] = useState(false)
-  const [dashboardBriefingOpen, setDashboardBriefingOpen] = useState(false)
   const [dashboardRefreshNonce, setDashboardRefreshNonce] = useState(0)
   const [chatDraft, setChatDraft] = useState<{ text: string; nonce: number } | null>(null)
-  const { briefing, period, setPeriod } = useBriefing(
-    snapshot.status === 'connected' && (activeTab === 'home' || activeTab === 'dashboard')
-      ? snapshot.activeHost?.id ?? null
-      : null
-  )
   const [memoryMeta, setMemoryMeta] = useState<MemoryEntryMeta[]>([])
   const [memorySheetOpen, setMemorySheetOpen] = useState(false)
   const quota = useQuotaSnapshot({
@@ -188,6 +195,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
   const [scheduling, setScheduling] = useState<GanttRow | null>(null)
   const [detailKey, setDetailKey] = useState<{ rowId?: string | null; eventId?: string | null } | null>(null)
   const [selectedSessionRowId, setSelectedSessionRowId] = useState<string | null>(null)
+  const [pendingCompletionKey, setPendingCompletionKey] = useState<string | null>(null)
+  const completingRef = useRef(false)
+  const bypassGanttCompletionConfirmRef = useRef(false)
   const [attachedRows, setAttachedRows] = useState<GanttRow[]>([])
   const [attachedEvents, setAttachedEvents] = useState<AttachedCalendarEventRef[]>([])
   const [toast, setToast] = useState<{
@@ -220,7 +230,13 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     new Promise<boolean>(resolve => setPendingConfirm({ message, resolve })), [])
 
   useEffect(() => {
-    controller.setConfirmSensitiveHandler((channel) => {
+    controller.setConfirmSensitiveHandler((channel, args) => {
+      if (channel === IPC_REQUESTS.setGanttCompletion) {
+        if (bypassGanttCompletionConfirmRef.current) return true
+        const input = args?.[0] as GanttCompletionInput | undefined
+        const label = input?.previous === 'local' ? '重新打开任务' : '将这条任务标记为完成？'
+        return askForConfirmation(t(label as Parameters<typeof t>[0]))
+      }
       return askForConfirmation(t((SENSITIVE_LABELS[channel] || '确认执行此敏感操作？') as Parameters<typeof t>[0]))
     })
     return () => controller.setConfirmSensitiveHandler(undefined)
@@ -287,7 +303,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         setMemorySheetOpen(false)
         setQuickCreateOpen(false)
         setScheduling(null)
-        setDashboardBriefingOpen(false)
         setActiveTab('home')
         if (
           decisionTarget.hostId &&
@@ -370,13 +385,15 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setAttachedRows([])
     setAttachedEvents([])
     setMainChat(false)
-    setDashboardBriefingOpen(false)
     setChatDraft(null)
     setUnscheduledSheetKey(0)
     setMemoryMeta([])
     setMemorySheetOpen(false)
     setSelectedSessionRowId(null)
     setDetailKey(null)
+    setPendingCompletionKey(null)
+    completingRef.current = false
+    bypassGanttCompletionConfirmRef.current = false
     setFilters(emptyFilters)
     setCalendarJumpDateMs(null)
     setFocusId(null)
@@ -537,7 +554,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         setPairPrefill(undefined)
         setMainChat(false)
         setSelectedSessionRowId(null)
-        setDashboardBriefingOpen(false)
         setActiveTab('home')
         showToast(t('已成功连接桌面端 CalCode'), 'success')
       }}
@@ -619,12 +635,227 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     try {
       await acceptMobileTask(window.api, row, eventId, automations)
       showToast(t('已人工验收完成'), 'success')
+      setDashboardRefreshNonce((n) => n + 1)
       await loadWorkspaceData()
       return true
     } catch (err) {
       showToast(err instanceof Error ? err.message : t('验收失败'), 'error')
     }
     return false
+  }
+
+  const buildQuestioningConfirm = (lines: Array<string | null | undefined>) =>
+    [t('将这条任务标记为完成？'), ...lines, t('智能体正在等待你的答复。')]
+      .filter(Boolean)
+      .join('\n')
+
+  const applyOptimisticAutomation = (eventId: string, completed: boolean) => {
+    const now = Date.now()
+    setAutomations((prev) =>
+      prev.map((a) =>
+        a.eventId === eventId
+          ? completed
+            ? { ...a, runState: 'completed', closedAt: a.closedAt ?? now }
+            : { ...a, runState: a.createdSessionId ? 'in_review' : null, closedAt: null, closedReason: null }
+          : a
+      )
+    )
+  }
+
+  const runCompletionMutation = async (
+    key: string,
+    execute: (isCurrentHost: () => boolean) => Promise<boolean>
+  ): Promise<boolean> => {
+    if (completingRef.current) return false
+    const hostIdAtStart = activeHostIdRef.current
+    const isCurrentHost = () => hostIdAtStart === activeHostIdRef.current
+    completingRef.current = true
+    setPendingCompletionKey(key)
+    try {
+      return await execute(isCurrentHost)
+    } catch (err) {
+      if (!isCurrentHost()) return false
+      showToast(formatIpcError(err, t('任务状态更新失败')), 'error')
+      void loadWorkspaceData()
+      return false
+    } finally {
+      completingRef.current = false
+      setPendingCompletionKey(null)
+    }
+  }
+
+  const runSubtaskCompletion = (opts: {
+    pendingKey: string
+    payload: Parameters<typeof window.api.setSubtaskCompletion>[0]
+    taskKey?: string
+    eventId?: string
+    completed: boolean
+  }) =>
+    runCompletionMutation(opts.pendingKey, async (isCurrentHost) => {
+      const res = await window.api.setSubtaskCompletion(opts.payload)
+      if (!isCurrentHost()) return false
+      if (!res.ok) {
+        showToast(res.error || t('任务状态更新失败'), res.status === 'running' ? 'info' : 'error')
+        return false
+      }
+      if (!opts.completed || res.status === 'completed') {
+        if (opts.taskKey) {
+          setRows((items) =>
+            items.map((item) =>
+              item.taskKey === opts.taskKey ? applyLocalCompletionToRow(item, opts.completed) : item
+            )
+          )
+        }
+        if (opts.eventId) applyOptimisticAutomation(opts.eventId, opts.completed)
+      }
+      showToast(
+        opts.completed
+          ? res.status === 'partial'
+            ? t('部分会话已标记完成，仍有运行中或未完成会话')
+            : t('已标记完成')
+          : t('已重新打开任务'),
+        res.status === 'partial' ? 'info' : 'success'
+      )
+      setDashboardRefreshNonce((n) => n + 1)
+      void loadWorkspaceData()
+      return true
+    })
+
+  const handleToggleRowCompletion = async (row: GanttRow): Promise<boolean> => {
+    if (isReadOnly || completingRef.current) return false
+    const control = resolveRowCompletionControl(row)
+    if (control.blockedToastMessage !== null) {
+      showToast(control.blockedToastMessage, 'info')
+      return false
+    }
+
+    const completing = control.canCompleteLocally
+    const block = singlePlannedBlock(row)
+    const needsConfirm = completing && row.status === 'questioning'
+    if (needsConfirm) {
+      const message = buildQuestioningConfirm([
+        row.tool && row.sessionId ? `${TOOL_LABELS[row.tool]} · ${row.sessionId}` : null,
+        [rowProjectName(row), block && formatDateTimeShort(block.startAt)].filter(Boolean).join(' · '),
+        `「${row.taskTitle.replace(/\s+/g, ' ').slice(0, 90)}」`,
+        row.sessionTitle?.replace(/\s+/g, ' ').slice(0, 120)
+      ])
+      if (!(await askForConfirmation(message))) return false
+    }
+
+    return runCompletionMutation(row.rowId, async (isCurrentHost) => {
+      bypassGanttCompletionConfirmRef.current = true
+      let result: { synced: boolean; message: string }
+      try {
+        result = await window.api.setGanttCompletion({
+          taskKey: row.taskKey,
+          tool: row.tool,
+          sessionId: row.sessionId,
+          bindingSource: row.bindingSource,
+          lastMessageTs: row.lastMessageTs ?? null,
+          eventId: block?.eventId ?? null,
+          previous: row.completion ?? null,
+          confirmed: needsConfirm
+        })
+      } finally {
+        bypassGanttCompletionConfirmRef.current = false
+      }
+      if (!isCurrentHost()) return false
+      setRows((items) =>
+        items.map((item) =>
+          item.rowId === row.rowId &&
+          item.sessionId === row.sessionId &&
+          item.tool === row.tool &&
+          item.taskKey === row.taskKey
+            ? applyLocalCompletionToRow(item, completing)
+            : item
+        )
+      )
+      if (block?.eventId && (!completing || !row.multipleSessions)) {
+        applyOptimisticAutomation(block.eventId, completing)
+      }
+      showToast(result.message, 'success')
+      setDashboardRefreshNonce((n) => n + 1)
+      void loadWorkspaceData()
+      return true
+    })
+  }
+
+  const handleToggleEventCompletion = async (
+    event: CalendarEventItem,
+    automation?: CalendarEventAutomation | null
+  ): Promise<boolean> => {
+    if (isReadOnly) return false
+    const matchedRows = rows.filter((r) =>
+      r.plannedBlocks.some((block) => block.eventId === event.eventId)
+    )
+    const control = resolveCalendarEventCompletionControl({ event, automation, matchedRows })
+    if (!control.visible) return false
+    if (control.matchedSingleRow) return handleToggleRowCompletion(control.matchedSingleRow)
+    if (completingRef.current) return false
+
+    const nextCompleted = !control.completed
+    if (nextCompleted && control.needsQuestioningConfirm) {
+      const message = buildQuestioningConfirm([
+        [event.projectName, formatDateTimeShort(event.startAt)].filter(Boolean).join(' · '),
+        `「${event.title.replace(/\s+/g, ' ').slice(0, 90)}」`
+      ])
+      if (!(await askForConfirmation(message))) return false
+    }
+
+    const taskKey = matchedRows[0]?.taskKey
+    return runSubtaskCompletion({
+      pendingKey: event.eventId,
+      payload: { ...(taskKey ? { taskKey } : {}), eventId: event.eventId, completed: nextCompleted },
+      taskKey,
+      eventId: event.eventId,
+      completed: nextCompleted
+    })
+  }
+
+  const handleToggleSubtaskCompletion = async (
+    subtask: DashboardSubtaskRow,
+    statusFilter: DashboardSubtaskStatusFilter
+  ): Promise<boolean> => {
+    if (isReadOnly) return false
+    const display = resolveSubtaskDisplay(subtask, statusFilter)
+    const matched = findDashboardJumpRow(rows, display.jumpTarget)
+    if (matched) return handleToggleRowCompletion(matched)
+    if (completingRef.current) return false
+
+    const primary = display.primary
+    if (primary.bindingSource === 'unavailable' && primary.status === 'unlinked') {
+      showToast(t('已绑定的会话暂不可用，请启用对应智能体或刷新会话'), 'info')
+      return false
+    }
+    if (primary.status === 'answering') {
+      showToast(t('会话还在回答中，请等待结束后再标记完成'), 'info')
+      return false
+    }
+    const isCompleted = primary.status === 'completed'
+    if (isCompleted && !subtask.isManuallyCompleted) {
+      showToast(t('请在原生客户端恢复该会话后刷新'), 'info')
+      return false
+    }
+
+    const nextCompleted = !isCompleted
+    if (nextCompleted && primary.status === 'questioning') {
+      const message = buildQuestioningConfirm([
+        primary.tool && primary.sessionId ? `${TOOL_LABELS[primary.tool]} · ${primary.sessionId}` : null,
+        `「${subtask.title.replace(/\s+/g, ' ').slice(0, 90)}」`
+      ])
+      if (!(await askForConfirmation(message))) return false
+    }
+
+    return runSubtaskCompletion({
+      pendingKey: subtask.taskKey,
+      payload: {
+        taskKey: subtask.taskKey,
+        ...(display.isMultiSession ? { tool: primary.tool, sessionId: primary.sessionId } : {}),
+        completed: nextCompleted
+      },
+      taskKey: subtask.taskKey,
+      completed: nextCompleted
+    })
   }
 
   const focusTask = (row: GanttRow, view: MobileTasksSubView, startAt: number) => {
@@ -642,7 +873,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setDetailKey(null)
     setMainChat(false)
     setSelectedSessionRowId(null)
-    setDashboardBriefingOpen(false)
     setActiveTab('tasks')
   }
 
@@ -655,7 +885,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     })
     setMainChat(false)
     setSelectedSessionRowId(null)
-    setDashboardBriefingOpen(false)
     setActiveTab('tasks')
     setDetailKey(null)
     setFocusId(rowId)
@@ -804,17 +1033,15 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     setSelectedSessionRowId(rowId)
   }
 
-  const openDashboard = (section: MobileDashboardSection = 'overview') => {
+  const openDashboard = () => {
     setMainChat(false)
     setSelectedSessionRowId(null)
-    setDashboardBriefingOpen(section === 'briefing')
     setActiveTab('dashboard')
   }
 
   const openCalendar = (ms: number) => {
     setMainChat(false)
     setSelectedSessionRowId(null)
-    setDashboardBriefingOpen(false)
     setFilters(emptyFilters)
     setFocusId(null)
     setCalendarJumpDateMs(ms)
@@ -1095,9 +1322,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             onRetryTask={handleRetryTask}
             onStopTask={handleStopTask}
             onAcceptTask={handleAcceptTask}
+            onToggleCompletion={handleToggleRowCompletion}
+            pendingCompletionId={pendingCompletionKey}
             onRefreshWorkspace={() => void loadWorkspaceData()}
             hostId={snapshot.activeHost?.id}
-            briefing={briefing}
             onOpenDashboard={openDashboard}
             quotaSnapshot={quota.snapshot ?? null}
             quotaBusy={quota.busy}
@@ -1137,6 +1365,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             }}
             onSelectRow={(row, eventId) => setDetailKey({ rowId: row.rowId, eventId })}
             onOpenSession={openSessionForRow}
+            onToggleCompletion={handleToggleRowCompletion}
+            pendingCompletionId={pendingCompletionKey}
             renderAdvanced={(visible) => {
               const ids = new Set(visible.flatMap((row) => row.plannedBlocks.map((b) => b.eventId)))
               return (
@@ -1165,14 +1395,17 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             key={snapshot.activeHost?.id}
             toolbar={toolbar}
             refreshNonce={dashboardRefreshNonce}
-            briefing={briefing}
-            briefingPeriod={period}
-            onBriefingPeriodChange={setPeriod}
-            briefingOpen={dashboardBriefingOpen}
-            onToggleBriefing={() => setDashboardBriefingOpen((open) => !open)}
-            memoryPendingCount={memoryPendingCount}
-            onOpenMemoryGovernance={() => setMemorySheetOpen(true)}
+            nowMs={nowMs}
+            boardRows={rows}
             onOpenMainChat={(draftText) => openMainChat({ draftText })}
+            onSelectRow={(row) =>
+              setDetailKey({
+                rowId: row.rowId,
+                eventId: row.plannedBlocks[0]?.eventId ?? null
+              })
+            }
+            onToggleSubtaskCompletion={handleToggleSubtaskCompletion}
+            pendingCompletionKey={pendingCompletionKey}
             onSelectSubtask={(subtask) => {
               const matched = findDashboardJumpRow(rows, subtask)
               if (matched) {
@@ -1279,10 +1512,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
               label={t('效能')}
               icon={BarChart3}
               active={activeTab === 'dashboard'}
-              onClick={() => {
-                setDashboardBriefingOpen(false)
-                setActiveTab('dashboard')
-              }}
+              onClick={() => setActiveTab('dashboard')}
             />
             <NavButton
               id="profile"
@@ -1337,6 +1567,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         onTriggerNow={handleRetryTask}
         onStopTask={handleStopTask}
         onAcceptTask={handleAcceptTask}
+        onToggleCompletion={handleToggleRowCompletion}
+        onToggleEventCompletion={handleToggleEventCompletion}
+        pendingCompletionKey={pendingCompletionKey}
         onRescheduleEvent={handleRescheduleEvent}
         onDeleteAutomation={handleDeleteAutomation}
         onSendFollowup={handleSendFollowup}
@@ -1485,7 +1718,9 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         <div className="flex items-start gap-3 py-2">
           <ShieldAlert className="w-6 h-6 shrink-0 mt-0.5" style={{ color: 'var(--m-warn)' }} />
           <div className="space-y-1">
-            <p className="text-mobile-body font-medium leading-relaxed">{pendingConfirm?.message}</p>
+            <p className="text-mobile-body font-medium leading-relaxed whitespace-pre-line">
+              {pendingConfirm?.message}
+            </p>
             <p className="text-mobile-meta" style={{ color: 'var(--m-text-secondary)' }}>
               {t('该操作会远程变更桌面端任务或代码状态，已记录至桌面端审计日志。')}
             </p>

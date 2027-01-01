@@ -75,7 +75,7 @@ it.each(['light', 'dark'])('inherits readable text through the task question wra
   }
 })
 
-it.each(['light', 'dark'])('keeps the briefing prompt and high usage readable in %s mode', (theme) => {
+it.each(['light', 'dark'])('keeps high usage readable in %s mode', (theme) => {
   document.documentElement.dataset.theme = theme
   try {
     document.body.innerHTML = `
@@ -84,14 +84,8 @@ it.each(['light', 'dark'])('keeps the briefing prompt and high usage readable in
           <div class="home-tools">
             <button class="quota-entry"><span class="quota-preview" data-high>89%</span></button>
           </div>
-          <aside class="sectionwrap briefing-notice">
-            <button class="briefing-link">Briefing <span>View</span></button>
-            <button class="briefing-dismiss">×</button>
-          </aside>
         </div>
       </div>`
-    checkText('.briefing-link span', '.briefing-notice')
-    checkText('.briefing-dismiss', '.briefing-notice')
     checkText('.quota-preview', '.mobile-root')
   } finally {
     document.documentElement.dataset.theme = 'dark'
@@ -113,4 +107,33 @@ it('keeps sheet actions and the selected task view readable', () => {
   save.disabled = false
   expect(window.getComputedStyle(save).backgroundColor).not.toBe(disabledFill)
   checkText('.solid')
+})
+
+it('keeps mobile dashboard review markdown, handoff, and custom range controls readable in dark mode', () => {
+  document.body.innerHTML = `
+    <div class="mobile-root" data-mobile-shell>
+      <div class="mw mobile-dashboard">
+        <button class="md-custom-pill"><span>2026/12/26 – 2026/12/30</span></button>
+        <section class="md-review-card">
+          <div class="md-review-body">
+            <div class="md-review-markdown markdown-body">
+              <div class="chat-markdown">
+                <h2>Review</h2><p>Summary</p>
+                <table><thead><tr><th>Task</th></tr></thead><tbody><tr><td>Done</td></tr></tbody></table>
+              </div>
+            </div>
+            <button class="md-review-gen-btn">Generate</button>
+            <button class="md-review-handoff-btn">Send</button>
+          </div>
+        </section>
+      </div>
+    </div>`
+  checkText('.md-custom-pill')
+  expect(window.getComputedStyle(document.querySelector('.md-custom-pill')!).display).toBe('flex')
+  checkText('.md-review-markdown h2', '.md-review-markdown')
+  checkText('.md-review-markdown p', '.md-review-markdown')
+  checkText('.md-review-markdown th')
+  checkText('.md-review-markdown td')
+  checkText('.md-review-gen-btn')
+  checkText('.md-review-handoff-btn')
 })

@@ -2,6 +2,8 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { ChevronRight, MessageSquare, Square } from 'lucide-react'
 import { getLocale, t } from '../../../../shared/i18n'
 import type { GanttRow } from '../../../../shared/types'
+import { resolveRowCompletionControl } from '../../utils/gantt-completion'
+import { MobileCompleteButton } from './MobileCompleteButton'
 import { MobileMast } from './MobileMast'
 import { localDay } from './mobile-tasks'
 import { MobileBottomSheet } from './MobileBottomSheet'
@@ -24,6 +26,8 @@ type TodayProps = Pick<
   | 'isReadOnly'
   | 'onOpenSession'
   | 'onStopTask'
+  | 'onToggleCompletion'
+  | 'pendingCompletionId'
 > & { children: ReactNode }
 
 function dayRange(now: number) {
@@ -61,7 +65,9 @@ export function MobileToday({
   onOpenTaskDetail,
   onOpenSession,
   isReadOnly,
-  onStopTask
+  onStopTask,
+  onToggleCompletion,
+  pendingCompletionId = null
 }: TodayProps) {
   const [stopping, setStopping] = useState(false)
   const { start, end } = dayRange(nowMs)
@@ -145,8 +151,20 @@ export function MobileToday({
               item?.eventId ??
               row.plannedBlocks.find((block) => block.startAt < end && block.endAt > start)?.eventId ??
               null
+            const completionControl = resolveRowCompletionControl(row)
             return (
               <div key={row.rowId} className="flex items-center gap-2 py-2">
+                {!isReadOnly && onToggleCompletion && (
+                  <MobileCompleteButton
+                    dataAttr="today"
+                    dataValue={row.rowId}
+                    ariaLabel={completionControl.ariaLabel}
+                    completed={completionControl.completed}
+                    pending={pendingCompletionId === row.rowId}
+                    disabled={completionControl.disabled || pendingCompletionId !== null}
+                    onClick={() => void onToggleCompletion(row)}
+                  />
+                )}
                 <button
                   type="button"
                   className="flex-1 min-w-0 text-left"

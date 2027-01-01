@@ -243,13 +243,10 @@ describe('Android workspace', () => {
     }
   })
 
-  it('separates usage and briefing while keeping long home titles and actions readable', () => {
+  it('keeps home usage strip, long home titles and touch targets readable', () => {
     host.innerHTML = `
       <div class="mw mobile-home">
         <section class="sectionwrap home-tools"><button class="quota-entry" data-mobile-quota-strip>Usage</button></section>
-        <aside class="sectionwrap briefing-notice">
-          <button class="briefing-link">Report</button><button class="briefing-dismiss">Close</button>
-        </aside>
         <section class="sectionwrap">
           <h2>Queue</h2>
           <div class="item"><span class="lines"><b>Decision</b></span><button class="action"></button></div>
@@ -257,9 +254,7 @@ describe('Android workspace', () => {
         </section>
       </div>`
     mountStyles()
-    expect(parseFloat(css('.briefing-notice').marginTop)).toBeGreaterThanOrEqual(8)
-    expect(parseFloat(css('.briefing-dismiss').minWidth)).toBeGreaterThanOrEqual(44)
-    for (const selector of ['.briefing-link', '.briefing-dismiss', '[data-mobile-quota-strip]', '.action', '.inlineactions button']) {
+    for (const selector of ['[data-mobile-quota-strip]', '.action', '.inlineactions button']) {
       expect(parseFloat(css(selector).minHeight), selector).toBeGreaterThanOrEqual(44)
     }
     expect(css('.item b').whiteSpace).toBe('normal')
@@ -613,69 +608,26 @@ describe('Android workspace', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('dismisses just the home notice for this host and day, leaving the dashboard available', async () => {
-    const stored = new Map<string, string>()
-    vi.stubGlobal('localStorage', {
-      getItem: (key: string) => stored.get(key) ?? null,
-      setItem: (key: string, value: string) => stored.set(key, value),
-      removeItem: (key: string) => stored.delete(key)
-    })
+  it('opens the dashboard directly from the home status strip without rendering a chief-of-staff briefing notice', async () => {
     const onOpenDashboard = vi.fn()
-    const show = async (hostId = 'one', dayBucket = '2026-12-29', kind = 'morning', generatedAt = 100) =>
-      act(async () =>
-        root.render(
-          createElement(MobileHomeView, {
-            hostId,
-            overview: buildHomeOverview([], [], []),
-            nowMs: generatedAt,
-            onRangeChange: vi.fn(),
-            onOpenDashboard,
-            briefing: {
-              kind,
-              dayBucket,
-              generatedAt,
-              headline: 'Report for today',
-              metrics: { waitingCount: 1, activeConcurrency: 1, pendingMemories: 0 },
-              topActions: []
-            }
-          })
-        )
+    await act(async () =>
+      root.render(
+        createElement(MobileHomeView, {
+          hostId: 'one',
+          overview: buildHomeOverview([], [], []),
+          nowMs: 100,
+          onRangeChange: vi.fn(),
+          onOpenDashboard
+        })
       )
-    const notice = '[data-mobile-briefing-notice]'
-    const dismiss = '[data-mobile-briefing-dismiss]'
-    await show()
-    expect(host.querySelector(notice)?.textContent).toContain('幕僚长今日简报')
-    expect(host.textContent).not.toContain('Report for today')
-    expect(host.querySelector(dismiss)?.getAttribute('aria-label')).toBe('关闭今日简报提醒')
-    await click(dismiss)
-    expect(host.querySelector(notice)).toBeNull()
-    expect([...stored.values()]).toEqual(['2026-12-29'])
-    expect(onOpenDashboard).not.toHaveBeenCalled()
+    )
+    expect(host.querySelector('[data-mobile-briefing-notice]')).toBeNull()
+    expect(host.textContent).not.toContain('幕僚长今日简报')
     await click('[data-mobile-open-dashboard]')
-    expect(onOpenDashboard).toHaveBeenCalledWith('overview')
-    await act(async () => root.render(null))
-    await show('one', '2026-12-29', 'morning', 200)
-    expect(host.querySelector(notice)).toBeNull()
-    await show('one', '2026-12-29', 'evening')
-    expect(host.querySelector(notice)).toBeNull()
-    await show('two')
-    expect(host.querySelector(notice)).toBeTruthy()
-    await show('one', '2026-12-30', 'weekly')
-    expect(host.querySelector(notice)?.textContent).toContain('幕僚长周报')
-    await click('[data-mobile-open-briefing]')
-    expect(onOpenDashboard).toHaveBeenLastCalledWith('briefing')
-    await show()
-    expect(host.querySelector(notice)).toBeNull()
-
-    const denied = () => { throw new Error('Storage unavailable') }
-    vi.stubGlobal('localStorage', { getItem: denied, setItem: denied })
-    await show('blocked')
-    await click(dismiss)
-    expect(host.querySelector(notice)).toBeNull()
-    expect(host.querySelector('[data-mobile-open-dashboard]')).toBeTruthy()
+    expect(onOpenDashboard).toHaveBeenCalledTimes(1)
   })
 
-  it('shows the briefing, estimates, pending plan labels and calendar review windows on mobile', async () => {
+  it('shows estimates, pending plan labels and calendar review windows on mobile without legacy tag chat', async () => {
 
     const onOpenMemory = vi.fn()
     await act(async () =>
@@ -696,31 +648,13 @@ describe('Android workspace', () => {
           onOpenTaskDetail: vi.fn(),
           isLoading: false,
           isReadOnly: false,
-          briefing: {
-            kind: 'morning',
-            dayBucket: '2026-12-29',
-            generatedAt: 100,
-            headline: '当前有 3 项待处理，优先处理最高杠杆阻塞项',
-            metrics: {
-              waitingCount: 3,
-              windowUsedMin: 20,
-              windowTotalMin: 60,
-              flowEfficiencyPct: 72,
-              activeConcurrency: 2,
-              pendingMemories: 2
-            },
-            topActions: [
-              { rank: 1, kind: 'unblock', title: '确认品牌名替换范围', reason: '拍板后立即解锁 2 项下游任务', targetKey: 'ev-1' }
-            ],
-            degradedWithoutLlm: true
-          },
           onOpenDashboard: vi.fn()
         })
       )
     )
-    expect(host.querySelector('[data-mobile-briefing-notice]')).toBeTruthy()
-    expect(host.textContent).toContain('幕僚长今日简报')
-    expect(host.textContent).not.toContain('确认品牌名替换范围')
+    expect(host.querySelector('[data-mobile-briefing-notice]')).toBeNull()
+    expect(host.querySelector('[data-mobile-open-dashboard]')).toBeTruthy()
+    expect(host.textContent).not.toContain('幕僚长今日简报')
     expect(host.textContent).not.toContain('记忆治理')
     expect(host.querySelector('select[aria-label="简报类型"]')).toBeNull()
     expect(host.textContent).toMatch(/\d+–\d+m/)
@@ -1087,31 +1021,18 @@ describe('Android workspace', () => {
     expect(host.querySelector('[role="radiogroup"]')).toBeTruthy()
   })
 
-  it('shows the briefing while metrics are pending or unavailable, with each action reason below its title', async () => {
+  it('shows loading status and error alerts in MobileDashboardView without a chief-of-staff briefing block', async () => {
     let reject!: (error: Error) => void
     const pending = new Promise((_, rejectRequest) => { reject = rejectRequest })
     vi.stubGlobal('api', { getDashboardSnapshot: vi.fn(() => pending) })
-    const title = 'Long title '.repeat(12).trim()
     await act(async () => root.render(createElement(MobileDashboardView, {
-      onBack: vi.fn(),
-      briefingOpen: true,
-      onToggleBriefing: vi.fn(),
-      briefing: {
-        kind: 'morning', headline: 'Daily summary',
-        metrics: { waitingCount: 1, activeConcurrency: 2, pendingMemories: 3 },
-        topActions: [{ title, reason: 'Review', targetKey: 'one' }]
-      },
-      memoryPendingCount: 3,
-      onOpenMemoryGovernance: vi.fn()
+      onBack: vi.fn()
     })))
     expect(host.querySelector('[role="status"]')).toBeTruthy()
-    const action = host.querySelector('.briefing-list li')!
-    expect(action.children[0].textContent).toBe(title)
-    expect(action.children[1].textContent).toBe('Review')
-    expect(host.querySelector('[data-mobile-briefing-memory]')?.textContent).toBe('记忆治理 · 3')
+    expect(host.querySelector('[data-mobile-cos-briefing]')).toBeNull()
     await act(async () => reject(new Error('Metrics unavailable')))
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('Metrics unavailable')
-    expect(host.querySelector('[data-mobile-cos-briefing]')?.textContent).toContain('Daily summary')
+    expect(host.querySelector('[data-mobile-cos-briefing]')).toBeNull()
   })
 
   it('renders MobileDashboardView metrics, switches periods/dimensions, diagnoses via Main Chat, and retries errors', async () => {
@@ -1441,24 +1362,18 @@ describe('Android workspace', () => {
     // Home keeps the mast illustration
     expect(host.querySelector('[data-mast-scene="calcode"]')).toBeTruthy()
 
-    // The home prompt switches to the Dashboard tab with briefing expanded and bottom nav kept visible.
-    expect(host.textContent).not.toContain('Long briefing task')
-    await click('[data-mobile-open-briefing]')
-    expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
-    expect(host.querySelector('[data-mobile-nav-tab="dashboard"]')?.getAttribute('aria-current')).toBe('page')
-    expect(host.querySelector('[data-mobile-cos-briefing]')?.textContent).toContain('Long briefing task')
-    expect(host.querySelector('.briefing-list li')?.textContent).toContain('Awaiting review')
-    await click('[data-mobile-briefing-chat]')
-    expect(host.querySelector('[data-mobile-nav]')).toBeNull()
-    expect(host.textContent).toContain('主会话助手')
+    // The home status strip opens the Dashboard tab directly without Chief-of-Staff briefing chrome.
     const back = () => act(async () => {
       expect((window as unknown as { __calcodeHandleAndroidBack: () => boolean }).__calcodeHandleAndroidBack()).toBe(true)
     })
-    await back()
+    expect(host.querySelector('[data-mobile-briefing-notice]')).toBeNull()
+    await click('[data-mobile-open-dashboard]')
     expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
-    expect(host.querySelector('.briefing-toggle')?.getAttribute('aria-expanded')).toBe('true')
+    expect(host.querySelector('[data-mobile-nav-tab="dashboard"]')?.getAttribute('aria-current')).toBe('page')
+    expect(host.querySelector('[data-mobile-cos-briefing]')).toBeNull()
+    expect(host.querySelector('[data-mobile-dashboard-review]')).toBeTruthy()
     await back()
-    expect(host.querySelector('[data-mobile-briefing-notice]')).toBeTruthy()
+    expect(host.querySelector('[data-mobile-open-dashboard]')).toBeTruthy()
 
     // Tapping center Main Chat CTA jumps straight into Main Chat and hides bottom nav
     await click('[data-mobile-main-chat-cta]')
@@ -1492,21 +1407,8 @@ describe('Android workspace', () => {
     await click('[data-mobile-nav-tab="dashboard"]')
     expect(host.querySelector('.mast')).toBeNull()
     expect(host.querySelector('[data-mobile-dashboard]')).toBeTruthy()
+    expect(host.querySelector('[data-mobile-cos-briefing]')).toBeNull()
     expect(host.querySelector('[data-mobile-nav-tab="dashboard"]')?.getAttribute('aria-current')).toBe('page')
-    await click('.briefing-toggle[aria-expanded="false"]')
-    const period = host.querySelector('select[aria-label="简报类型"]')!
-    await act(async () => {
-      Object.assign(period, { value: 'weekly' })
-      period.dispatchEvent(new window.Event('change', { bubbles: true }))
-    })
-    expect(mockApi.getChiefOfStaffBriefing).toHaveBeenLastCalledWith({ kind: 'weekly' })
-    expect(host.textContent).toContain('Summary weekly')
-    await click('[data-mobile-briefing-memory]')
-    expect(host.querySelector('[role="dialog"]')).toBeTruthy()
-    await back()
-    await click('.briefing-toggle[aria-expanded="true"]')
-    expect(host.querySelector('.briefing-list')).toBeNull()
-    expect(host.querySelector('[data-mobile-nav]')).toBeTruthy()
     await click('[data-mobile-dashboard-diagnose]')
     expect(host.querySelector('[data-mobile-dashboard]')).toBeNull()
     expect(host.querySelector('[data-mobile-nav]')).toBeNull()

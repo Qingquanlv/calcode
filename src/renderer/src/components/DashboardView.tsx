@@ -250,9 +250,6 @@ export function DashboardView({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const requestId = useRef(0)
-  const topBar = useRef<HTMLDivElement>(null)
-  const dimensions = useRef<HTMLDivElement>(null)
-  const activeFilter = useRef<HTMLDivElement>(null)
 
   const loadSnapshot = useCallback(async () => {
     const id = ++requestId.current
@@ -305,18 +302,6 @@ export function DashboardView({
     snapshot && dim === 'subtask' ? filterDashboardSubtasks(snapshot, statusFilter) : [],
     [dim, snapshot, statusFilter])
 
-  function inspectTasks(filter: DashboardSubtaskStatusFilter) {
-    setDim('subtask')
-    setStatusFilter(filter)
-    requestAnimationFrame(() => {
-      const anchor = dimensions.current
-      if (!anchor || !topBar.current) return
-      anchor.style.scrollMarginTop = (topBar.current.offsetHeight + 12) + 'px'
-      anchor.scrollIntoView({ block: 'start' })
-      activeFilter.current?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true })
-    })
-  }
-
   const distribution = useMemo(
     () => (dim === 'subtask' ? buildDashboardStatusDistribution(snapshot?.subtasks) : []),
     [dim, snapshot, locale]
@@ -331,7 +316,7 @@ export function DashboardView({
 
   return (
     <div className="dashboard-view @container flex-1 min-w-0 h-full overflow-y-auto bg-[#F8F9FA] rounded-tl-xl border-t border-l border-[#E2E4E8]">
-      <div ref={topBar} data-guide-dashboard className="dashboard-top-bar">
+      <div data-guide-dashboard className="dashboard-top-bar">
         <header className="dashboard-top">
           <div className="flex items-center gap-3 flex-wrap">
             <h1 className="text-[15px] tracking-tight font-semibold text-text-primary">{t('效能看板')}</h1>
@@ -424,14 +409,6 @@ export function DashboardView({
               snapshot={snapshot}
               now={nowMs ?? snapshot.generatedAt}
               boardRows={boardRows}
-              onInspect={inspectTasks}
-              onJumpToSubtask={onJumpToSubtask}
-              onClearFilters={selectedTaskGroup !== null || toolFilter !== 'all' ? () => {
-                setSelectedTaskGroup(null)
-                setToolFilter('all')
-                setRisksOnly(false)
-                setStatusFilter('open')
-              } : undefined}
               onSelectRow={onSelectRow}
               onOpenSettings={onOpenSettings}
               onSendToMainChat={onSendToMainChat}
@@ -442,7 +419,7 @@ export function DashboardView({
               onTargetsUpdated={() => void loadSnapshot()}
               onToast={onToast}
             />
-            <div ref={dimensions} className="dashboard-dimensions">
+            <div className="dashboard-dimensions">
               <div onKeyDown={e => moveMenuFocus(e, 'horizontal')?.click()} className="dashboard-dim-tabs">
                 {([
                   ['subtask', t('任务'), snapshot.subtasks.length],
@@ -482,7 +459,7 @@ export function DashboardView({
             )}
             {dim === 'subtask' && (
               <div className="space-y-3.5">
-                <div ref={activeFilter} className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-text-secondary">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-text-secondary">
                   <button type="button" aria-pressed={statusFilter === 'all'} onClick={() => setStatusFilter('all')}
                     className="cursor-pointer aria-pressed:font-semibold aria-pressed:text-primary">
                     {t('全部')} {snapshot.subtasks.length}

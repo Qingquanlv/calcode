@@ -8,7 +8,6 @@ import { BoardOrchestrator } from '../src/main/services/board-orchestrator'
 import { SettingsStore } from '../src/main/services/settings-store'
 import { buildTokenUsage } from '../src/main/services/token-pricing'
 import { formatHours } from '../src/renderer/src/utils/dashboard-format'
-import { dashboardOverview } from '../src/renderer/src/utils/dashboard-review'
 import { setLanguagePreference } from '../src/shared/i18n'
 import type {
   GanttRow,
@@ -763,7 +762,6 @@ describe('Dashboard data accuracy regressions', () => {
 
         const [
           { DashboardMetrics },
-          { DashboardDecisions },
           { DashboardMetricChart },
           { DashboardTasks },
           { DashboardSubtaskTable }
@@ -771,9 +769,6 @@ describe('Dashboard data accuracy regressions', () => {
           vi.importActual<{
             DashboardMetrics: ComponentType<Record<string, unknown>>
           }>('../src/renderer/src/components/DashboardMetrics'),
-          vi.importActual<{ DashboardDecisions: ComponentType<Record<string, unknown>> }>(
-            '../src/renderer/src/components/DashboardDecisions'
-          ),
           vi.importActual<{ DashboardMetricChart: ComponentType<Record<string, unknown>> }>(
             '../src/renderer/src/components/DashboardMetricChart'
           ),
@@ -819,12 +814,6 @@ describe('Dashboard data accuracy regressions', () => {
         expect(metricsSrc).toContain("detail.id === 'avg_tokens_per_task'")
         expect(metricsSrc).not.toContain('TokenToolModelBreakdown')
         expect(metricsSrc).not.toContain('costBudgetUsd')
-
-        const decisionsHtml = renderToStaticMarkup(
-          createElement(DashboardDecisions, { snapshot: snap, local: dashboardOverview(snap) })
-        )
-        expect(decisionsHtml).toContain(`data-cost-estimate-tip="true"`)
-        expect(decisionsHtml).toContain(expectedTip)
 
         const chartHtml = renderToStaticMarkup(
           createElement(DashboardMetricChart, {
