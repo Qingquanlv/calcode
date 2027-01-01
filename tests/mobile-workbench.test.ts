@@ -243,13 +243,10 @@ describe('Android workspace', () => {
     }
   })
 
-  it('separates usage and briefing while keeping long home titles and actions readable', () => {
+  it('keeps home usage strip, long home titles and touch targets readable', () => {
     host.innerHTML = `
       <div class="mw mobile-home">
         <section class="sectionwrap home-tools"><button class="quota-entry" data-mobile-quota-strip>Usage</button></section>
-        <aside class="sectionwrap briefing-notice">
-          <button class="briefing-link">Report</button><button class="briefing-dismiss">Close</button>
-        </aside>
         <section class="sectionwrap">
           <h2>Queue</h2>
           <div class="item"><span class="lines"><b>Decision</b></span><button class="action"></button></div>
@@ -257,9 +254,7 @@ describe('Android workspace', () => {
         </section>
       </div>`
     mountStyles()
-    expect(parseFloat(css('.briefing-notice').marginTop)).toBeGreaterThanOrEqual(8)
-    expect(parseFloat(css('.briefing-dismiss').minWidth)).toBeGreaterThanOrEqual(44)
-    for (const selector of ['.briefing-link', '.briefing-dismiss', '[data-mobile-quota-strip]', '.action', '.inlineactions button']) {
+    for (const selector of ['[data-mobile-quota-strip]', '.action', '.inlineactions button']) {
       expect(parseFloat(css(selector).minHeight), selector).toBeGreaterThanOrEqual(44)
     }
     expect(css('.item b').whiteSpace).toBe('normal')

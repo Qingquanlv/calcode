@@ -19,6 +19,7 @@ import { getLocale, t } from '../../../../shared/i18n'
 import type { CalendarEventItem, GanttRow, PlannedBlock } from '../../../../shared/types'
 import { resolveRowCompletionControl } from '../../utils/gantt-completion'
 import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileCompleteButton } from './MobileCompleteButton'
 import type { MobileTasksSubView } from './MobileAppShell'
 import {
   clock,
@@ -216,29 +217,16 @@ export function MobileTaskListView({
   const completionButton = (row: GanttRow) => {
     if (isReadOnly || !onToggleCompletion) return null
     const control = resolveRowCompletionControl(row)
-    const pending = pendingCompletionId === row.rowId
     return (
-      <button
-        type="button"
-        data-mobile-task-complete={row.rowId}
-        aria-label={control.ariaLabel}
-        aria-pressed={control.completed}
-        aria-busy={pending}
+      <MobileCompleteButton
+        dataAttr="task"
+        dataValue={row.rowId}
+        ariaLabel={control.ariaLabel}
+        completed={control.completed}
+        pending={pendingCompletionId === row.rowId}
         disabled={control.disabled || pendingCompletionId !== null}
-        onClick={(e) => {
-          e.stopPropagation()
-          void onToggleCompletion(row)
-        }}
-        className="mobile-complete-btn"
-      >
-        {pending ? (
-          <Loader2 size={16} className="animate-spin text-[var(--brand)]" />
-        ) : (
-          <span className={'mobile-complete-circle' + (control.completed ? ' is-done' : '')}>
-            <Check size={12} strokeWidth={3} />
-          </span>
-        )}
-      </button>
+        onClick={() => void onToggleCompletion(row)}
+      />
     )
   }
   const listItem = (row: GanttRow) => {

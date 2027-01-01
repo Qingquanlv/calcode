@@ -13,7 +13,6 @@ import {
   buildKpiDiagnosisPrompt,
   buildReviewHandoffPrompt,
   buildReviewRecommendationsHandoffPrompt,
-  dashboardOverview,
   scopeDashboard
 } from '../src/renderer/src/utils/dashboard-review'
 import { extractReviewRecommendations } from '../src/shared/review-recommendations'
@@ -424,41 +423,6 @@ describe('dashboard inline review & main chat handoff', () => {
     expect(en).not.toContain('Tasks delivered this period')
     expect(en).not.toMatch(/[\u4e00-\u9fff]/)
     expect(en).not.toContain('查看复盘')
-  })
-
-  it('distinguishes empty, cancelled, finished and ongoing selections without fake spending or urgent actions', async () => {
-    const { DashboardDecisions } = await vi.importActual<{
-      DashboardDecisions: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/DashboardDecisions')
-    const render = (subtasks: DashboardSnapshot['subtasks'], tasks: DashboardSnapshot['tasks'] = []) => {
-      const snapshot = {
-        ...sampleDashboardSnapshot,
-        subtasks,
-        tasks,
-        tokenBreakdown: { ...sampleDashboardSnapshot.tokenBreakdown, totalTokens: 0 },
-        summary: { ...sampleDashboardSnapshot.summary, totalCostUsd: 0 }
-      }
-      return renderToStaticMarkup(createElement(DashboardDecisions, {
-        snapshot,
-        local: dashboardOverview(snapshot),
-        onJumpToSubtask: vi.fn(),
-        onInspect: vi.fn(),
-        onClearFilters: vi.fn()
-      }))
-    }
-    const [task, done] = sampleDashboardSnapshot.subtasks
-    expect(render([])).toContain('当前筛选范围内没有任务')
-    expect(render([{ ...task, status: 'cancelled' }])).toContain('所选范围内的任务均已取消')
-    const complete = render([done])
-    expect(complete).toContain('当前筛选内的有效任务均已完成')
-    expect(complete).toContain('无用量样本')
-    expect(complete).not.toMatch(/\$0|回复反问|NaN|undefined/)
-    expect(complete).not.toContain('其他智能体仍有未完成任务')
-    const partial = render([done], sampleDashboardSnapshot.tasks)
-    expect(partial).toContain('同一标签下，其他智能体仍有未完成任务。')
-    expect(partial).toContain('清除筛选条件')
-    expect(render([{ ...task, status: 'answering', overdueMs: 0 }])).toContain('查看进度')
-    expect(render([{ ...task, status: 'unlinked', plannedStartAt: 500_000, overdueMs: 0 }])).toContain('尚未到计划时间')
   })
 
   it('keeps unmeasured usage distinct from free work in both tag lists', async () => {

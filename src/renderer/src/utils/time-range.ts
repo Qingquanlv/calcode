@@ -1,5 +1,5 @@
 import { localMidnight } from '../../../shared/day-range'
-import { getLocale } from '../../../shared/i18n'
+import { getLocale, t } from '../../../shared/i18n'
 import { parseDateTimeLocal, toDateTimeLocalValue, toDateValue } from './local-datetime'
 
 export interface TimeRange {
@@ -49,6 +49,36 @@ export function parseDraft(draft: ReturnType<typeof draftFor>, selection: TimeRa
   const start = draft.exact ? `${draft.start}T${draft.from}` : draft.start
   const end = draft.exact ? `${draft.end}T${draft.to}` : draft.end
   return { start, end, range: parseTimeRange(start, end, selection) }
+}
+
+export function getDashboardRangePresets(): ReadonlyArray<{ label: string; days: number }> {
+  return [
+    { label: t('近 3 天'), days: 3 },
+    { label: t('近 7 天'), days: 7 },
+    { label: t('近 14 天'), days: 14 },
+    { label: t('近 30 天'), days: 30 }
+  ]
+}
+
+export function validateTimeRangeDraft(
+  draft: ReturnType<typeof draftFor>,
+  selection: TimeRange,
+  options?: { maxDays?: number; maxEndDate?: string }
+) {
+  const { start, end, range } = parseDraft(draft, selection)
+  const days = range ? Math.round((range.rangeEnd - range.rangeStart) / 86_400_000) : 0
+  let error: string | null = null
+  if (!range) {
+    const incomplete = !draft.start || !draft.end || (draft.exact && (!draft.from || !draft.to))
+    if (!incomplete && draft.start > draft.end) error = t('结束日期不能早于开始日期')
+    else if (!incomplete && draft.exact && start >= end) error = t('结束时间必须晚于开始时间')
+    else error = t('请输入有效的日期和时间')
+  } else if (options?.maxDays && days > options.maxDays) {
+    error = t('时间跨度最长支持 1 个月（{0} 天）', options.maxDays)
+  } else if (options?.maxEndDate && draft.end > options.maxEndDate) {
+    error = t('统计日期不能晚于今天')
+  }
+  return { start, end, range, days, error }
 }
 
 export function replaceDraftDates(base: ReturnType<typeof draftFor>, dates: TimeRange) {

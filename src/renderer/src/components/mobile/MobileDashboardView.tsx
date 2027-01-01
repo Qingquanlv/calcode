@@ -3,9 +3,7 @@ import {
   ArrowLeft,
   BarChart3,
   CalendarRange,
-  Check,
   ChevronDown,
-  Loader2,
   RefreshCw,
   Tag,
   X
@@ -50,10 +48,17 @@ import {
 } from '../../utils/dashboard-view-model'
 import { formatDateTimeShort } from '../../utils/gantt-math'
 import { toDateValue } from '../../utils/local-datetime'
-import { customTimeWindow, draftFor, parseDraft, type TimeRange } from '../../utils/time-range'
+import {
+  customTimeWindow,
+  draftFor,
+  getDashboardRangePresets,
+  validateTimeRangeDraft,
+  type TimeRange
+} from '../../utils/time-range'
 import { STATUS_META } from '../../utils/ui-tokens'
 import { TaskMetaBadges } from '../TaskMetaBadges'
 import { MobileBottomSheet } from './MobileBottomSheet'
+import { MobileCompleteButton } from './MobileCompleteButton'
 import { MobileDashboardReview } from './MobileDashboardReview'
 import { taskStyles } from './mobile-tasks'
 
@@ -76,13 +81,6 @@ export interface MobileDashboardViewProps {
 }
 
 type MobileDashboardDim = 'task' | 'subtask' | 'ai'
-
-const CUSTOM_RANGE_PRESETS = [
-  { label: () => t('近 3 天'), days: 3 },
-  { label: () => t('近 7 天'), days: 7 },
-  { label: () => t('近 14 天'), days: 14 },
-  { label: () => t('近 30 天'), days: 30 }
-] as const
 
 function MobileKpiCard({
   title,
@@ -147,9 +145,7 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
     rollingDays(7, -6, nowMs ?? Date.now())
   )
   const [customSheetOpen, setCustomSheetOpen] = useState(false)
-  const [customDraft, setCustomDraft] = useState(() =>
-    draftFor(rollingDays(7, -6, nowMs ?? Date.now()))
-  )
+  const [customDraft, setCustomDraft] = useState(() => draftFor(customRange))
   const [dim, setDim] = useState<MobileDashboardDim>('task')
   const [statusFilter, setStatusFilter] = useState<DashboardSubtaskStatusFilter>('open')
   const [selectedTaskGroup, setSelectedTaskGroup] = useState<string | null>(null)
@@ -208,23 +204,14 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
   }
 
   const todayDateStr = toDateValue(nowMs ?? Date.now())
-  const parsedCustom = parseDraft(customDraft, customRange)
-  const customDays = parsedCustom.range
-    ? Math.round((parsedCustom.range.rangeEnd - parsedCustom.range.rangeStart) / 86_400_000)
-    : 0
-  let customRangeError: string | null = null
-  if (!parsedCustom.range) {
-    const incomplete = !customDraft.start || !customDraft.end
-    if (!incomplete && customDraft.start > customDraft.end) {
-      customRangeError = t('结束日期不能早于开始日期')
-    } else {
-      customRangeError = t('请输入有效的日期和时间')
-    }
-  } else if (customDays > MAX_CUSTOM_RANGE_DAYS) {
-    customRangeError = t('时间跨度最长支持 1 个月（{0} 天）', MAX_CUSTOM_RANGE_DAYS)
-  } else if (customDraft.end > todayDateStr) {
-    customRangeError = t('统计日期不能晚于今天')
-  }
+  const {
+    range: parsedCustomRange,
+    days: customDays,
+    error: customRangeError
+  } = validateTimeRangeDraft(customDraft, customRange, {
+    maxDays: MAX_CUSTOM_RANGE_DAYS,
+    maxEndDate: todayDateStr
+  })
   const customLabel = useMemo(() => customTimeWindow(customRange).label, [customRange, locale])
 
   // Clear stale snapshot on filter/range changes while preserving data on manual refresh.
@@ -751,31 +738,15 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
                         return (
                           <div key={s.taskKey} className="md-card md-subtask-card">
                             {!isReadOnly && onToggleSubtaskCompletion && (
-                              <button
-                                type="button"
-                                data-mobile-subtask-complete={s.taskKey}
-                                aria-label={completeAriaLabel}
-                                aria-pressed={isCompleted}
-                                aria-busy={isPendingComplete}
+                              <MobileCompleteButton
+                                dataAttr="subtask"
+                                dataValue={s.taskKey}
+                                ariaLabel={completeAriaLabel}
+                                completed={isCompleted}
+                                pending={isPendingComplete}
                                 disabled={isUnavailable || pendingCompletionKey !== null}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  void onToggleSubtaskCompletion(s, statusFilter)
-                                }}
-                                className="mobile-complete-btn"
-                              >
-                                {isPendingComplete ? (
-                                  <Loader2 size={16} className="animate-spin text-[var(--brand)]" />
-                                ) : (
-                                  <span
-                                    className={
-                                      'mobile-complete-circle' + (isCompleted ? ' is-done' : '')
-                                    }
-                                  >
-                                    <Check size={12} strokeWidth={3} />
-                                  </span>
-                                )}
-                              </button>
+                                onClick={() => void onToggleSubtaskCompletion(s, statusFilter)}
+                              />
                             )}
                             <button
                               type="button"
@@ -788,9 +759,9 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
                                   <TaskMetaBadges priority={s.priority} showSource={false} size="xs" />
                                   <span
                                     className={`font-medium text-[15px] min-w-0 break-words ${
-                                      isCompleted ? 'line-through opacity-70' : ''
+                                      isCompleted ? 'is-completed-title' : ''
                                     }`}
-                                    style={{ color: isCompleted ? 'var(--sub)' : 'var(--ink)' }}
+                                    style={isCompleted ? undefined : { color: 'var(--ink)' }}
                                   >
                                     {s.title}
                                   </span>
@@ -953,8 +924,8 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
               disabled={Boolean(customRangeError)}
               className="solid"
               onClick={() => {
-                if (parsedCustom.range && !customRangeError) {
-                  applyCustomRange(parsedCustom.range)
+                if (parsedCustomRange && !customRangeError) {
+                  applyCustomRange(parsedCustomRange)
                 }
               }}
             >
@@ -965,14 +936,14 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
       >
         <div className="mobile-form">
           <div className="md-range-presets">
-            {CUSTOM_RANGE_PRESETS.map((preset) => (
+            {getDashboardRangePresets().map((preset) => (
               <button
                 key={preset.days}
                 type="button"
                 data-mobile-custom-preset={preset.days}
                 onClick={() => applyCustomRange(rollingDays(preset.days, 1 - preset.days, nowMs ?? Date.now()))}
               >
-                {preset.label()}
+                {preset.label}
               </button>
             ))}
           </div>

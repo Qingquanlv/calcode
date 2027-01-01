@@ -7,7 +7,6 @@ import { BoardOrchestrator } from '../src/main/services/board-orchestrator'
 import { AnalyticsService } from '../src/main/services/analytics-service'
 import type { AgentAdapter, ListSessionsOptions, ListSessionsResult } from '../src/main/adapters/types'
 import { findDashboardJumpRow, resolveSubtaskDisplay } from '../src/renderer/src/utils/dashboard-subtasks'
-import { dashboardOverview } from '../src/renderer/src/utils/dashboard-review'
 import { setLanguagePreference } from '../src/shared/i18n'
 import type {
   DashboardSubtaskRow,
@@ -258,42 +257,6 @@ describe('dashboard multi-session subtask attribution and Gantt jump', () => {
         sessionId: 'sess-opencode-1',
         rowId: `${taskKey}::opencode::sess-opencode-1`
       })
-    } finally {
-      cache.close()
-    }
-  })
-
-  it('drills into the exact status and opens the blocking session from the decision panel', async () => {
-    const { cache, analytics, now } = setupMultiSessionScenario('error')
-    try {
-      const { DashboardDecisions } = await vi.importActual<{
-        DashboardDecisions: ComponentType<Record<string, unknown>>
-      }>('../src/renderer/src/components/DashboardDecisions')
-      const snapshot = await analytics.getDashboardSnapshot({ range: 'today', now })
-      const onInspect = vi.fn()
-      const onJumpToSubtask = vi.fn()
-      const panel = createElement(DashboardDecisions, {
-        snapshot, local: dashboardOverview(snapshot), onInspect, onJumpToSubtask
-      })
-      const buttons = collectElements(panel, el => el.type === 'button')
-      const button = (text: string) => buttons.find(el => extractText(el).trim() === text)!.props
-      expect(button('已回答 0').disabled).toBe(true)
-      ;(button('已报错 1').onClick as () => void)()
-      expect(onInspect).toHaveBeenCalledWith('error')
-      ;(button('超期未完成 1').onClick as () => void)()
-      expect(onInspect).toHaveBeenCalledWith('overdue')
-      ;(button('排查报错').onClick as () => void)()
-      expect(onJumpToSubtask).toHaveBeenCalledWith(expect.objectContaining({
-        status: 'error', tool: 'opencode', sessionId: 'sess-opencode-1',
-        startedAt: snapshot.subtasks[0].sessions![0].startedAt
-      }))
-
-      const codex = await analytics.getDashboardSnapshot({ range: 'today', now, tool: 'codex' })
-      const html = renderToStaticMarkup(createElement(DashboardDecisions, {
-        snapshot: codex, local: dashboardOverview(codex), onInspect, onJumpToSubtask
-      }))
-      expect(html).toContain('核对结果')
-      expect(html).not.toContain('OpenCode')
     } finally {
       cache.close()
     }

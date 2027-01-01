@@ -252,26 +252,6 @@ export function MobileTaskDetailSheet({
   const rowCompletionControl = row ? resolveRowCompletionControl(row) : null
   const eventCompletionControl =
     !row && event ? resolveCalendarEventCompletionControl({ event, automation }) : null
-  const canToggleRowCompletion = Boolean(
-    row &&
-      !isReadOnly &&
-      onToggleCompletion &&
-      rowCompletionControl &&
-      !rowCompletionControl.disabled &&
-      (rowCompletionControl.canCompleteLocally || rowCompletionControl.canReopenLocally)
-  )
-  const canToggleEventOnlyCompletion = Boolean(
-    !row && event && !isReadOnly && onToggleEventCompletion && eventCompletionControl?.visible
-  )
-  const canLegacyAccept = Boolean(
-    !onToggleCompletion &&
-      onAcceptTask &&
-      row &&
-      !isCompleted &&
-      !isRunning &&
-      !isReadOnly &&
-      row.bindingSource !== 'unavailable'
-  )
   const isCompletionPending = Boolean(
     busyAction === 'accept' ||
       (pendingCompletionKey !== null &&
@@ -280,14 +260,46 @@ export function MobileTaskDetailSheet({
   )
   const canTrigger = !!eventId && canLaunchTask(automation) && !isRunning && !isCompleted && !isReadOnly
   const canStop = !!eventId && !!automation?.agentTool && isRunning && !isReadOnly
-  const hasActions =
-    !!row?.sessionId ||
-    canTrigger ||
-    canStop ||
-    canToggleRowCompletion ||
-    canToggleEventOnlyCompletion ||
-    canLegacyAccept
   const failed = row?.status === 'error' || automation?.status === 'failed'
+  const completionAction: {
+    completed: boolean
+    reopen: boolean
+    solid: boolean
+    run: () => Promise<boolean>
+  } | null = !isReadOnly
+    ? row &&
+      onToggleCompletion &&
+      rowCompletionControl &&
+      !rowCompletionControl.disabled &&
+      (rowCompletionControl.canCompleteLocally || rowCompletionControl.canReopenLocally)
+      ? {
+          completed: rowCompletionControl.completed,
+          reopen: rowCompletionControl.canReopenLocally,
+          solid: !rowCompletionControl.canReopenLocally && !(failed && eventId),
+          run: () => onToggleCompletion(row)
+        }
+      : !row && event && onToggleEventCompletion && eventCompletionControl?.visible
+        ? {
+            completed: eventCompletionControl.completed,
+            reopen: eventCompletionControl.completed,
+            solid: !eventCompletionControl.completed,
+            run: () => onToggleEventCompletion(event, automation)
+          }
+        : !onToggleCompletion &&
+            onAcceptTask &&
+            row &&
+            !isCompleted &&
+            !isRunning &&
+            row.bindingSource !== 'unavailable'
+          ? {
+              completed: false,
+              reopen: false,
+              solid: !(failed && eventId),
+              run: () => onAcceptTask(row, eventId)
+            }
+          : null
+    : null
+  const hasActions = !!row?.sessionId || canTrigger || canStop || Boolean(completionAction)
   return (
     <MobileBottomSheet
       isOpen={Boolean(target)}
@@ -352,96 +364,31 @@ export function MobileTaskDetailSheet({
               </button>
             )}
 
-            {canToggleRowCompletion && row && rowCompletionControl && onToggleCompletion && (
+            {completionAction && (
               <button
                 type="button"
                 data-mobile-detail-complete=""
-                aria-pressed={rowCompletionControl.completed}
+                aria-pressed={completionAction.completed}
                 disabled={busyAction !== null || isCompletionPending}
                 onClick={async () => {
                   setBusyAction('accept')
                   try {
-                    const ok = await onToggleCompletion(row)
-                    if (ok && rowCompletionControl.canCompleteLocally) onClose()
+                    const ok = await completionAction.run()
+                    if (ok && !completionAction.reopen) onClose()
                   } finally {
                     setBusyAction(null)
                   }
                 }}
-                className={
-                  rowCompletionControl.canReopenLocally
-                    ? undefined
-                    : failed && eventId
-                      ? undefined
-                      : 'solid'
-                }
+                className={completionAction.solid ? 'solid' : undefined}
               >
                 {isCompletionPending ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
-                ) : rowCompletionControl.canReopenLocally ? (
+                ) : completionAction.reopen ? (
                   <RotateCcw className="w-4 h-4" />
                 ) : (
                   <CheckCircle2 className="w-4 h-4" />
                 )}
-                <span>
-                  {rowCompletionControl.canReopenLocally ? t('重新打开任务') : t('标记完成')}
-                </span>
-              </button>
-            )}
-
-            {canToggleEventOnlyCompletion &&
-              event &&
-              eventCompletionControl &&
-              onToggleEventCompletion && (
-                <button
-                  type="button"
-                  data-mobile-detail-complete=""
-                  aria-pressed={eventCompletionControl.completed}
-                  disabled={busyAction !== null || isCompletionPending}
-                  onClick={async () => {
-                    setBusyAction('accept')
-                    try {
-                      const ok = await onToggleEventCompletion(event, automation)
-                      if (ok && !eventCompletionControl.completed) onClose()
-                    } finally {
-                      setBusyAction(null)
-                    }
-                  }}
-                  className={eventCompletionControl.completed ? undefined : 'solid'}
-                >
-                  {isCompletionPending ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : eventCompletionControl.completed ? (
-                    <RotateCcw className="w-4 h-4" />
-                  ) : (
-                    <CheckCircle2 className="w-4 h-4" />
-                  )}
-                  <span>
-                    {eventCompletionControl.completed ? t('重新打开任务') : t('标记完成')}
-                  </span>
-                </button>
-              )}
-
-            {canLegacyAccept && row && onAcceptTask && (
-              <button
-                type="button"
-                data-mobile-detail-complete=""
-                disabled={busyAction !== null}
-                onClick={async () => {
-                  setBusyAction('accept')
-                  try {
-                    if (await onAcceptTask(row, eventId)) onClose()
-                  } finally {
-                    setBusyAction(null)
-                  }
-                }}
-                className={failed && eventId ? undefined : 'solid'}
-              >
-                {busyAction === 'accept' ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <CheckCircle2 className="w-4 h-4" />
-                )}
-                <span>{t('标记完成')}</span>
+                <span>{completionAction.reopen ? t('重新打开任务') : t('标记完成')}</span>
               </button>
             )}
           </div>

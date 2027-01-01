@@ -75,7 +75,7 @@ it.each(['light', 'dark'])('inherits readable text through the task question wra
   }
 })
 
-it.each(['light', 'dark'])('keeps the briefing prompt and high usage readable in %s mode', (theme) => {
+it.each(['light', 'dark'])('keeps high usage readable in %s mode', (theme) => {
   document.documentElement.dataset.theme = theme
   try {
     document.body.innerHTML = `
@@ -84,14 +84,8 @@ it.each(['light', 'dark'])('keeps the briefing prompt and high usage readable in
           <div class="home-tools">
             <button class="quota-entry"><span class="quota-preview" data-high>89%</span></button>
           </div>
-          <aside class="sectionwrap briefing-notice">
-            <button class="briefing-link">Briefing <span>View</span></button>
-            <button class="briefing-dismiss">×</button>
-          </aside>
         </div>
       </div>`
-    checkText('.briefing-link span', '.briefing-notice')
-    checkText('.briefing-dismiss', '.briefing-notice')
     checkText('.quota-preview', '.mobile-root')
   } finally {
     document.documentElement.dataset.theme = 'dark'

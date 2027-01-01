@@ -7,8 +7,8 @@ import { CalendarDays, ChevronDown } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import type { DashboardRange } from '../../../shared/types'
 import {
-  applyPickedDates, draftFor, parseDraft, preserveExactOnDayOpen, reconcilePreservedExact,
-  type PreservedExactRange, type TimeRange
+  applyPickedDates, draftFor, getDashboardRangePresets, preserveExactOnDayOpen,
+  reconcilePreservedExact, validateTimeRangeDraft, type PreservedExactRange, type TimeRange
 } from '../utils/time-range'
 import { toDateValue } from '../utils/local-datetime'
 
@@ -43,19 +43,11 @@ export function TimeRangePicker({ range: selection, label, custom, variant = 'ga
   const title = dashboard ? t('统计周期') : t('选择时间范围')
   const today = dashboard ? toDateValue(Date.now()) : undefined
   const [draft, setDraft] = useState(() => draftFor(selection))
-  const { start, end, range } = parseDraft(draft, selection)
-  const days = range ? Math.round((range.rangeEnd - range.rangeStart) / 86_400_000) : 0
-  let error: string | null = null
-  if (!range) {
-    const incomplete = !draft.start || !draft.end || (draft.exact && (!draft.from || !draft.to))
-    if (!incomplete && draft.start > draft.end) error = t('结束日期不能早于开始日期')
-    else if (!incomplete && draft.exact && start >= end) error = t('结束时间必须晚于开始时间')
-    else error = t('请输入有效的日期和时间')
-  } else if (dashboard && days > MAX_CUSTOM_RANGE_DAYS) {
-    error = t('时间跨度最长支持 1 个月（{0} 天）', MAX_CUSTOM_RANGE_DAYS)
-  } else if (today && draft.end > today) {
-    error = t('统计日期不能晚于今天')
-  }
+  const { range, days, error } = validateTimeRangeDraft(
+    draft,
+    selection,
+    dashboard ? { maxDays: MAX_CUSTOM_RANGE_DAYS, maxEndDate: today } : undefined
+  )
 
   function fillDates(dates: TimeRange) {
     const { draft: next, applied } = applyPickedDates({
@@ -106,13 +98,8 @@ export function TimeRangePicker({ range: selection, label, custom, variant = 'ga
     />
   )
 
-  const presets = dashboard
-    ? [
-        { label: t('近 3 天'), days: 3 },
-        { label: t('近 7 天'), days: 7 },
-        { label: t('近 14 天'), days: 14 },
-        { label: t('近 30 天'), days: 30 }
-      ]
+  const presets: ReadonlyArray<{ label: string; days: number; offset?: number }> = dashboard
+    ? getDashboardRangePresets()
     : [
         { label: t('近 7 天'), days: 7 },
         { label: t('近 30 天'), days: 30 },
