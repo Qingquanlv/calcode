@@ -1,3 +1,4 @@
+import { formatCodexActiveWriterError, isCodexActiveWriterConflict } from './agents'
 import { t } from './i18n'
 import type { HandoffOptionAction, TriageQueueItem } from './types'
 
@@ -36,8 +37,17 @@ function isMissingDiff(item: TriageQueueItem) {
   )
 }
 
+export function isCodexWriterLockedTriageItem(item: TriageQueueItem): boolean {
+  return (
+    item.tool === 'codex' &&
+    (isCodexActiveWriterConflict(item.automation?.lastError) ||
+      isCodexActiveWriterConflict(item.lastReplyError))
+  )
+}
+
 export function shouldAutoAnalyzeTriageItem(item: TriageQueueItem): boolean {
   if (!item.hasSession || item.tool === 'event') return false
+  if (isCodexWriterLockedTriageItem(item)) return false
   return (
     item.category === 'questioning' ||
     item.category === 'error' ||
@@ -98,6 +108,10 @@ function buildReadyReviewCloseOptions(item: TriageQueueItem): HandoffOptionCardI
  * Resolves the concise AGY/Cursor-style decision question shown directly above A/B/C options.
  */
 export function resolveTriageDecisionQuestion(item: TriageQueueItem): string {
+  if (isCodexWriterLockedTriageItem(item)) {
+    return formatCodexActiveWriterError()
+  }
+
   const analyzedSummary = item.analysis?.blockerSummary?.trim()
   if (analyzedSummary) return analyzedSummary
 
@@ -163,6 +177,29 @@ export function buildTriageHandoffOptions(item: TriageQueueItem): HandoffOptionC
       action: 'stop_subtask'
     })
     return assignKeys(list)
+  }
+
+  // 1.5 Codex thread locked by another active writer (e.g. Codex desktop app):
+  // Never bait the user into resending/retrying into the same locked thread.
+  if (isCodexWriterLockedTriageItem(item)) {
+    return assignKeys([
+      {
+        label: t('打开 Codex 原客户端处理'),
+        description: t('前往占用该线程的 Codex 窗口继续操作，或关闭原窗口释放写锁'),
+        action: 'open_native',
+        recommended: true
+      },
+      {
+        label: t('30 分钟后再提醒'),
+        description: t('先延后提醒，待原客户端关闭后再从 CalCode 续跑'),
+        action: 'snooze'
+      },
+      {
+        label: t('暂不自动处理，保留现场'),
+        description: t('忽略本轮提醒，保留当前改动与子会话待人工接管'),
+        action: 'dismiss'
+      }
+    ])
   }
 
   // 2. Ready for acceptance / review (AI contextual options when analyzed, deterministic fallback otherwise)

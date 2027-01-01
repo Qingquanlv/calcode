@@ -45,6 +45,7 @@ const REMOTE_WHITELIST_ENTRIES: readonly RemoteChannelPolicy[] = [
   { method: 'getAutomationObservingCount', scope: 'read' },
   { method: 'getAutomationSnapshot', scope: 'read' },
   { method: 'getTaskChatHistory', scope: 'read' },
+  { method: 'getTaskChatStates', scope: 'read' },
   { method: 'getTaskChatImageDataUrl', scope: 'read' },
   { method: 'getTaskChatMemoryStatus', scope: 'read' },
   { method: 'listMemoryEntriesMeta', scope: 'read' },

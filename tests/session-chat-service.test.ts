@@ -772,4 +772,108 @@ describe('SessionChatService', () => {
       vi.useRealTimers()
     }
   })
+
+  it('surfaces a dedicated writer-lock message when Codex thread/resume hits an active writer conflict', async () => {
+    const stderrConflict =
+      'ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread sess-locked-demo already has an active writer\n' +
+      'Error: thread/resume: thread/resume failed: thread sess-locked-demo already has an active writer (code -32600)\n'
+    const fakeCodexPath = writeFakeNodeCli(
+      tempDir,
+      'fake-codex-writer-lock',
+      [
+        `process.stderr.write(${JSON.stringify(stderrConflict)}, () => process.exit(1));`
+      ].join('\n')
+    )
+    settingsStore.saveSettings({ agentCommands: { codex: fakeCodexPath } })
+
+    const directEvents: SessionChatStreamEvent[] = []
+    let resolveDirect!: () => void
+    const directDone = new Promise<void>((resolve) => { resolveDirect = resolve })
+    const directService = new SessionChatService({
+      cache,
+      settingsStore,
+      onStream: (ev) => {
+        directEvents.push(ev)
+        if (ev.done) resolveDirect()
+      }
+    })
+    expect(
+      directService.sendMessage({ tool: 'codex', sessionId: 'sess-locked-demo', text: 'continue' })
+    ).toEqual({ ok: true })
+    await directDone
+    expect(directEvents.at(-1)).toEqual({
+      tool: 'codex',
+      sessionId: 'sess-locked-demo',
+      done: true,
+      error: '会话正在 Codex 原客户端打开中，请先关闭原窗口或切换会话'
+    })
+
+    // Detached runner path must also translate the same stderr conflict cleanly.
+    const emitStderr: Array<(chunk: string) => void> = []
+    let resolveMeta!: (meta: DetachedRunMeta) => void
+    const detachedRunner = new DetachedCliRunner({ runsDir: join(tempDir, 'detached-lock-runs') })
+    vi.spyOn(detachedRunner, 'startRun').mockImplementation((input) => ({
+      runId: 'run-lock-1',
+      meta: {
+        runId: 'run-lock-1',
+        purpose: input.purpose,
+        tool: input.tool,
+        origin: input.origin ?? 'manual_chat',
+        eventId: input.eventId ?? null,
+        sessionId: input.sessionId ?? null,
+        runnerPid: 123,
+        childPid: 456,
+        cwd: input.cwd,
+        startedAt: Date.now(),
+        finishedAt: null,
+        exitCode: null,
+        signal: null,
+        lockToken: 'tok-lock-1'
+      },
+      done: new Promise<DetachedRunMeta>((resolve) => { resolveMeta = resolve }),
+      onStdoutLine: () => () => {},
+      onStdoutChunk: () => () => {},
+      onStderrChunk: (listener) => {
+        emitStderr.push(listener)
+        return () => {}
+      },
+      disconnect: () => {},
+      stop: () => ({ ok: true })
+    }))
+
+    const detachedEvents: SessionChatStreamEvent[] = []
+    const detachedService = new SessionChatService({
+      cache,
+      settingsStore,
+      detachedRunner,
+      onStream: (ev) => detachedEvents.push(ev)
+    })
+    expect(
+      detachedService.sendMessage({ tool: 'codex', sessionId: 'sess-locked-detached', text: 'continue', cwd: tempDir })
+    ).toEqual({ ok: true })
+    for (const listener of emitStderr) listener(stderrConflict)
+    resolveMeta({
+      runId: 'run-lock-1',
+      purpose: 'resume',
+      tool: 'codex',
+      origin: 'manual_chat',
+      eventId: null,
+      sessionId: 'sess-locked-detached',
+      runnerPid: 123,
+      childPid: 456,
+      cwd: tempDir,
+      startedAt: Date.now(),
+      finishedAt: Date.now(),
+      exitCode: 1,
+      signal: null,
+      lockToken: 'tok-lock-1'
+    })
+    await detachedService.waitForSendDone('codex', 'sess-locked-detached')
+    expect(detachedEvents.at(-1)).toEqual({
+      tool: 'codex',
+      sessionId: 'sess-locked-detached',
+      done: true,
+      error: '会话正在 Codex 原客户端打开中，请先关闭原窗口或切换会话'
+    })
+  })
 })

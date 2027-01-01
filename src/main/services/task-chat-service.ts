@@ -968,7 +968,7 @@ export class TaskChatService {
     if (this.manualTurns.has(key)) throw new Error(t('上一条消息正在处理，请稍候'))
     const turn = new AbortController()
     this.manualTurns.set(key, turn)
-    if (this.pendingWork) this.setState(key, 'queued')
+    this.setState(key, this.pendingWork ? 'queued' : 'thinking')
     const cancelledWhileWaiting = new Promise<never>((_, reject) => {
       turn.signal.onabort = () => reject(turn.signal.reason)
     })

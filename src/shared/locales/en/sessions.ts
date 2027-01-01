@@ -340,5 +340,16 @@ export default {
   '通过官方 Sidecar 桥接在桌面端创建会话（首次需在 Automations 启用）':
     'Creates desktop sessions via the official Sidecar bridge (enable once in Automations)',
   '首次在该项目使用 AGY Client 时，请先在 AGY Client「Automations」中启用一次对应的 CalCode 桥接项。':
-    'On first use in a project, enable the matching CalCode bridge once under AGY Client → Automations.'
+    'On first use in a project, enable the matching CalCode bridge once under AGY Client → Automations.',
+  '会话正在 Codex 原客户端打开中，请先关闭原窗口或切换会话':
+    'This session is currently open in the Codex app. Close the original window or switch sessions first.',
+  '打开 Codex 原客户端处理': 'Open in Codex app',
+  '前往占用该线程的 Codex 窗口继续操作，或关闭原窗口释放写锁':
+    'Switch to the Codex window holding this thread to continue, or close it to release the writer lock.',
+  '30 分钟后再提醒': 'Remind in 30 min',
+  '先延后提醒，待原客户端关闭后再从 CalCode 续跑':
+    'Snooze for now and resume from CalCode after closing the original Codex window.',
+  '确认 {0}（打开 {1} 原客户端）': 'Confirm {0} (Open {1} app)',
+  '请先在电脑端关闭 Codex 原窗口或切换会话后再续跑':
+    'Close the original Codex window or switch sessions on desktop before resuming.'
 } as const

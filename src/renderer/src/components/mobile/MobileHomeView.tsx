@@ -25,6 +25,7 @@ import { formatCliToolLabel } from '../../../../shared/agents'
 import { estimateHumanReviewRange } from '../../../../shared/workbench'
 import {
   buildTriageHandoffOptions,
+  isCodexWriterLockedTriageItem,
   resolveTriageDecisionQuestion,
   shouldAutoAnalyzeTriageItem,
   type HandoffOptionCardItem
@@ -305,6 +306,7 @@ function buildMobileOptions(card: DecisionCard): HandoffOptionCardItem[] {
     card.bucket === 'error' &&
     card.canRetry &&
     card.eventId &&
+    !isCodexWriterLockedTriageItem(triage) &&
     !base.some((opt) => opt.action === 'trigger_start' || opt.action === 'send_error')
   ) {
     const merged: Array<Omit<HandoffOptionCardItem, 'key'>> = [
@@ -508,6 +510,12 @@ function FocusedTriageCard({
     ) {
       return {
         label: t('确认 {0} 并带回 {1} 执行', chosenOption.key, toolShort),
+        tone: 'brand' as const
+      }
+    }
+    if (chosenOption.action === 'open_native') {
+      return {
+        label: t('确认 {0}（打开 {1} 原客户端）', chosenOption.key, toolShort),
         tone: 'brand' as const
       }
     }
@@ -780,6 +788,10 @@ function FocusedTriageCard({
           await onStopTask(targetEventId)
           return true
         })
+        return
+      }
+      case 'open_native': {
+        onToast?.(t('请先在电脑端关闭 Codex 原窗口或切换会话后再续跑'), 'info')
         return
       }
       case 'snooze': {

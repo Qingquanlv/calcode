@@ -11,6 +11,7 @@ import {
   Square,
   Upload
 } from 'lucide-react'
+import { isCodexActiveWriterConflict } from '../../../shared/agents'
 import { isSubtaskClosed } from '../../../shared/calendar-events'
 import { getLanguagePreference, subscribeLanguage, t } from '../../../shared/i18n'
 import type { StopSubtaskResult, SubtaskDeliverySnapshot } from '../../../shared/types'
@@ -222,6 +223,7 @@ export const SubtaskDeliveryBar = memo(function SubtaskDeliveryBar({
       !isRunning &&
       !isStopping &&
       automation.lastError &&
+      !isCodexActiveWriterConflict(automation.lastError) &&
       automation.createdSessionId
   )
 

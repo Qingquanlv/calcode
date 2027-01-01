@@ -1,5 +1,9 @@
 import { t } from '../../shared/i18n'
-import { TOOL_LABELS } from '../../shared/agents'
+import {
+  formatCodexActiveWriterError,
+  isCodexActiveWriterConflict,
+  TOOL_LABELS
+} from '../../shared/agents'
 import { isSubtaskClosed } from '../../shared/calendar-events'
 import { outboxTarget } from '../../shared/outbox-policy'
 import { resolveEffectiveWorkerId } from '../../shared/remote-worker-session'
@@ -250,6 +254,12 @@ export class TaskDeliveryVerifier {
     }
 
     const detail = extractCliFailureDetail(outcome.stderrTail ?? '', outcome.stdoutTail ?? '')
+    if (
+      automation.agentTool === 'codex' &&
+      (detail?.isActiveWriterConflict || isCodexActiveWriterConflict(outcome.stderrTail ?? ''))
+    ) {
+      return formatCodexActiveWriterError()
+    }
     if (detail?.isAuthError) {
       const toolLabel = automation.agentTool ? TOOL_LABELS[automation.agentTool] : 'CLI'
       return t('{0} 登录态已失效或认证失败，请在终端重新登录后重试（{1}）', toolLabel, detail.summary)

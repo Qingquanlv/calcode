@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import calcodeIcon from '../../assets/calcode.svg'
 import { applySessionUpdate } from '../../utils/session-update'
+import { connectChatStates } from '../../stores/chat-state'
 import { useQuotaSnapshot } from '../../hooks/useQuotaSnapshot'
 import { dispatchSessionChatFollowup } from '../SessionDetailDrawer'
 import { singlePlannedBlock } from '../../../../shared/calendar-events'
@@ -495,6 +496,15 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       }, 150)
     }
     const unsubBoard = controller.api.onBoardUpdated(refresh)
+    let detachChatStates: (() => void) | null =
+      snapshot.status === 'connected' ? connectChatStates(controller.api) : null
+    const resyncWithChatState = () => {
+      refresh()
+      if (snapshot.status === 'connected') {
+        detachChatStates?.()
+        detachChatStates = connectChatStates(controller.api)
+      }
+    }
     const unsubTriage = controller.api.onTriageUpdated(() => {
       const hostAtStart = controller.getActiveHost?.() ?? snapshot.activeHost
       void window.api
@@ -508,20 +518,21 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     })
 
     const unsubAuto = controller.api.onCalendarAutomationUpdated(refresh)
-    const unsubResync = controller.onResyncRequired(refresh)
+    const unsubResync = controller.onResyncRequired(resyncWithChatState)
     const unsubSession = controller.api.onSessionUpdated((state) => {
       if (state.archived || state.status === 'completed') refresh()
       setRows(prev => applySessionUpdate(prev, state))
     })
     return () => {
       clearTimeout(refreshTimer)
+      detachChatStates?.()
       unsubBoard()
       unsubTriage()
       unsubAuto()
       unsubResync()
       unsubSession()
     }
-  }, [controller, loadWorkspaceData])
+  }, [controller, loadWorkspaceData, snapshot.status, snapshot.activeHost?.id])
 
   const overview = useMemo(
     () => buildHomeOverview(rows, triageItems, automations, nowMs),
