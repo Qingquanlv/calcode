@@ -1,38 +1,67 @@
-# CalCode 远程访问、HTTPS 反向代理与网络隧道配置指南
+# 用 Android 连接 CalCode 桌面端
 
-## 1. 架构与安全原则
+[English](REMOTE_ACCESS.en.md) · [返回官网](https://qingquanlv.github.io/calcode/zh-CN/#remote-access) · [下载安装包](https://github.com/Qingquanlv/calcode/releases) · [故障排查](#help)
 
-CalCode 采用**纯私有自托管远程访问架构**：
+手机可以查看进度、回复 Agent 和验收任务。任务仍在电脑上执行，请保持电脑联网、唤醒并运行 CalCode。远程访问默认关闭，无需 CalCode 云账号或官方中继。
 
-- 你的 macOS / Windows 电脑运行 CalCode 桌面端，内置轻量化远程访问服务（`RemoteAccessService`）。
-- **默认关闭**，开启后**默认仅监听本机回环地址 `127.0.0.1:18420`**，不直接暴露到公网。
-- CalCode **不建设**官方云服务器、账号体系、中继服务或域名分配服务。你通过自己拥有的域名、反向代理（Nginx / Caddy）或私有隧道（Cloudflare Tunnel / Tailscale / FRP）为本机提供 **HTTPS** 加密入口。桌面端 `RemoteAccessService` **仅提供 `/api/*` 纯接口服务**（`/api/health`、`/api/pair/*`、`/api/rpc/*`、`/api/events`、`/api/auth/*`），不托管任何网页静态资源。
-- **传输协议策略**：所有公网域名与公网 IP **强制要求 HTTPS**（桌面端校验、移动端 `validateRemoteUrl` 及 Android 原生 `MainActivity.kt` 均会硬性拦截公网 HTTP）；仅回环地址（`localhost`、`127.0.0.1`、`::1`、`10.0.2.2`）、RFC1918 局域网段（`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`）以及 Tailscale CGNAT 网段（`100.64.0.0/10`）允许使用 HTTP 直连，且手机端连接页与顶部状态栏会持续展示明显的 **「未启用 HTTPS」** 安全提示。
-- Android 手机客户端通过**手动输入一次性 6 位短期配对码**（主流程）或**粘贴 `calcode://pair` 链接**发起配对，不依赖相机扫码 SDK；经桌面端人工确认后获取**每设备独立凭证**，所有远程接口均受严格业务白名单、权限范围、限流、审计日志与敏感操作二次确认保护。
-- **主控 + 多 SSH 工作机（Workers）拓扑**：当你有多台开发/编译机器（Linux / macOS / OpenSSH Windows）时，只需在主控电脑的「设置 → 远程工作机」中通过 SSH 挂载这些工作机（主控会自动部署单文件轻量 Worker，无需在远端安装 CalCode 桌面端）。Android 手机端只需连接这 **1 台主控电脑**，即可统一查看、调度、续聊并验收分布在所有工作机上的任务。
+**准备好两端。** 在 Mac 或 Windows 上安装桌面端，在运行 Android 8.0 或更高版本的手机上安装同一预览版的 APK。已有可用的 HTTPS 地址？直接跳到[配对手机](#pair)。
 
----
+## 1. 在电脑上启用服务
 
-## 2. 桌面端开启与配对流程
+打开 **设置 → 远程访问**，开启 **Android 远程访问服务**。保留 **新设备需桌面确认**，点击 **应用远程服务配置**，确认状态为「运行中」。
 
-1. 打开桌面端 CalCode → 点击左下角 **设置** → 进入 **远程访问** 标签页。
-2. 打开 **启用远程访问服务** 开关，确认监听地址为 `127.0.0.1`、端口为 `18420`（可自定义）。
-3. 配置好下方任意一种 HTTPS 反向代理或隧道后，将你的外部地址（如 `https://calcode.example.com`）填入 **外部访问地址**，点击 **测试连接** 确认返回协议版本与延迟正常。
-4. 保持 **新设备需在桌面端确认**（推荐开启），点击 **生成一次性配对码**（有效期 5 分钟，同时生成 `calcode://pair` 配对链接与二维码供复制）。
-5. 打开 Android 端 CalCode：
-   - 填写你的 HTTPS 地址（或受信任私有网段 HTTP 地址）并点击 **测试连接**；
-   - 输入桌面端生成的 6 位配对码（或点击「粘贴配对链接」填入 `calcode://pair?...`）发起配对；
-   - 在桌面端设置页点击 **批准该设备**，手机即可自动获取独立设备凭证并进入工作台。
+| 地址 | 填在哪里 |
+| --- | --- |
+| `127.0.0.1:18420` | 电脑的默认监听地址。同机代理或隧道转发到 `http://127.0.0.1:18420`。 |
+| `https://calcode.example.com` | 示例地址。请换成下一步获得的真实 HTTPS 地址，填入电脑和手机两端。 |
 
----
+手机上的 `127.0.0.1` 指向手机自己。请勿将电脑的 HTTP 端口直接开放到公网。
 
-## 3. 反向代理与隧道配置示例（含 HTTPS & SSE 关键参数）
+## 2. 选择一种连接方式
 
-CalCode 移动端通过 **HTTP JSON-RPC (`/api/rpc/*`)** 与 **SSE 实时事件流 (`/api/events`)** 与桌面端通信。配置代理时务必注意：
-- **必须关闭响应缓冲（Buffering）**，否则流式对话与任务状态推送会被代理缓存卡住；
-- **必须调大读超时（Read Timeout）**，避免 SSE 长连接在空闲时被代理提前断开（服务端每 20 秒会发送一次 `: ping` 心跳）。
+| 使用场景 | 配置 |
+| --- | --- |
+| 只让自己私有网络内的设备连接 | [Tailscale Serve](#tailscale) |
+| 有域名，想自动申请证书 | [Caddy](#caddy) |
+| 已运行 Nginx 并备好证书 | [Nginx](#nginx) |
+| 没有公网 IP，已有 Cloudflare 域名 | [Cloudflare Tunnel](#cloudflare) |
+| 有公网 VPS，需要转发到内网电脑 | [FRP + HTTPS 反向代理](#frp) |
 
-### 方案 A：Nginx（推荐自建服务器 / FRP 落地）
+<a id="tailscale"></a>
+
+### 使用 Tailscale Serve
+
+1. 在电脑和手机上安装 Tailscale，加入同一私有网络，确认访问规则允许手机连接电脑。
+2. 在管理后台启用 MagicDNS 和 HTTPS 证书，在运行 CalCode 的电脑上执行以下命令。若端口已修改，请同步替换。
+
+```sh
+tailscale serve --bg --https=443 http://127.0.0.1:18420
+tailscale serve status
+```
+
+3. 复制输出中以 `https://` 开头的地址。手机连接时保持 Tailscale 在线。详见 [Tailscale Serve 文档](https://tailscale.com/docs/reference/tailscale-cli/serve)。
+
+<a id="pair"></a>
+
+## 3. 配对手机
+
+1. **电脑** · 在「外部 HTTPS 访问地址」填入上一步的地址，应用配置并点击「测试连接」。确认显示协议版本和延迟。
+2. **手机** · 输入相同地址并测试连接。服务只提供 API，无需在浏览器里打开网页。
+3. **电脑** · 选择「授予只读权限」或「授予操作权限」，点击「生成配对码」。只查看进度时选只读。
+4. **手机** · 5 分钟内输入 6 位一次性配对码并发起配对，也可以粘贴电脑复制的 `calcode://pair` 链接。请勿公开分享配对码、链接或二维码。
+5. **电脑** · 核对设备和请求权限后点击「批准」。手机进入工作台即表示配对成功。
+
+如需连接多台开发机，在主控电脑的「设置 → 远程工作机」中添加 SSH 工作机。手机只需与主控电脑配对。
+
+## 4. 其他 HTTPS 配置示例
+
+以下方案任选一种。将示例域名、端口和证书路径换成实际值，完成后[返回配对步骤](#pair)。公网域名和公网 IP 必须使用 HTTPS。
+
+对 `/api/events` 的 SSE 事件流关闭代理缓冲并延长读取超时，以便对话和任务进度实时更新。
+
+<a id="nginx"></a>
+
+### Nginx
 
 ```nginx
 server {
@@ -80,7 +109,9 @@ server {
 }
 ```
 
-### 方案 B：Caddy（自动申请 HTTPS 证书，配置最简）
+<a id="caddy"></a>
+
+### Caddy
 
 ```caddyfile
 calcode.example.com {
@@ -95,7 +126,9 @@ calcode.example.com {
 }
 ```
 
-### 方案 C：Cloudflare Tunnel（无需公网 IP，推荐家庭/办公电脑）
+<a id="cloudflare"></a>
+
+### Cloudflare Tunnel
 
 1. 在 Cloudflare Zero Trust 创建 Tunnel 并安装 `cloudflared`。
 2. 在 `~/.cloudflared/config.yml` 中添加路由：
@@ -108,28 +141,27 @@ ingress:
   - hostname: calcode.example.com
     service: http://127.0.0.1:18420
     originRequest:
-      noTLSVerify: true
       keepAliveTimeout: 90s
       tcpKeepAlive: 30s
   - service: http_status:404
 ```
 
-3. 启动隧道：`cloudflared tunnel run <YOUR-TUNNEL-NAME>`。
-4. 注意：Cloudflare 默认会在约 100 秒无数据时断开空闲 HTTP 流。CalCode 服务端内置 **20 秒 SSE 心跳** 与客户端 **`Last-Event-ID` 自动重连补发机制**，即使隧道切换或短暂中断也能自动恢复且不丢消息。
+3. 将域名路由到该隧道，运行 `cloudflared tunnel run <YOUR-TUNNEL-NAME>`，再从手机测试连接。
 
-### 方案 D：Tailscale Serve（零公网暴露，私有 Mesh 网络 + 自动 HTTPS）
+<a id="frp"></a>
 
-在运行 CalCode 的电脑和手机上均登录你自己的 Tailscale 账号，并在 Tailscale 控制台启用 **MagicDNS + HTTPS Certificates**，随后在电脑执行：
+### FRP + HTTPS 反向代理
 
-```bash
-tailscale serve --bg --https=443 http://127.0.0.1:18420
+在 VPS 上运行专用的 `frps`，通过 [proxyBindAddr](https://gofrp.org/en/docs/reference/server-configures/) 将代理端口限制在回环地址。此项影响该实例的所有代理。将以下配置写入 `frps.toml`，两端使用同一个随机生成的强令牌。
+
+```toml
+bindPort = 7000
+proxyBindAddr = "127.0.0.1"
+auth.method = "token"
+auth.token = "REPLACE_WITH_STRONG_FRP_TOKEN"
 ```
 
-查看生成的地址（形如 `https://<your-machine>.<tailnet>.ts.net`），将其填入 CalCode 桌面端「外部访问地址」和手机端即可。仅你的私有 Tailnet 设备可访问，安全性极高。
-
-### 方案 E：FRP + 反向代理
-
-在公网 VPS 运行 `frps` 与 Nginx/Caddy（如方案 A/B，将 `proxy_pass` 指向 `127.0.0.1:18420` 映射端口），在办公/家用电脑配置 `frpc.toml`：
+在同一台 VPS 上使用上面的 Nginx 或 Caddy 配置，将 HTTPS 请求转发到 `127.0.0.1:18420`。在运行 CalCode 的电脑上配置 `frpc.toml`：
 
 ```toml
 serverAddr = "your-vps.example.com"
@@ -145,16 +177,21 @@ localPort = 18420
 remotePort = 18420
 ```
 
-> **安全提醒**：请务必在 VPS 侧将 `remotePort` 仅绑定到 `127.0.0.1`，再由 Nginx/Caddy 提供 TLS HTTPS 终止，切勿将明文 HTTP 直接暴露在公网！
+<a id="help"></a>
 
----
+## 5. 故障排查与设备管理
 
-## 4. 安全检查清单与故障排查
+| 现象 | 检查方法 |
+| --- | --- |
+| 电脑测试成功，手机连不上 | 核对手机填写的 HTTPS 地址、证书和网络访问权限。使用 Tailscale 时检查两端是否在线。 |
+| 浏览器打开首页返回 404 | 服务只提供 `/api/*` 接口。请用应用内「测试连接」或访问 `/api/health`。 |
+| 提示协议不匹配 | 从[同一版本](https://github.com/Qingquanlv/calcode/releases)安装桌面端和手机端。 |
+| 配对码失效或等待超时 | 重新生成配对码，在电脑上及时批准本次请求。 |
+| 对话结束后才一次性显示 | 检查 `/api/events` 的缓冲、压缩和超时，参照上面的 Nginx 或 Caddy 配置。 |
+| 手机提示电脑离线 | 唤醒电脑，确认服务与隧道仍在运行。 |
 
-- **默认回环监听**：除非仅在受信任私有内网（RFC1918 / Tailscale CGNAT `100.64.0.0/10`）直连测试，否则保持 CalCode 监听 `127.0.0.1` 并前置 HTTPS；桌面端仅暴露 `/api/*` 纯接口，不提供 Web 界面。
-- **手机丢失应急**：在桌面端「设置 → 远程访问 → 已授权设备」点击单个设备的 **撤销/解绑**，或点击 **一键撤销全部（Revoke All）** 一次性断开并吊销所有已授权设备，对应设备的 SSE 连接将立即断开，后续全部请求会立刻返回 `401 DEVICE_REVOKED`。
-- **只读访客设备**：生成配对码时或授权后可将设备权限切换为「仅查看（Read-Only）」，禁止远程触发、停止、验收或删除操作。
-- **常见排查**：
-  1. *测试连接提示协议不匹配*：请将桌面端与 Android 端升级至兼容版本。
-  2. *对话流式输出卡顿、结束后一次性出现*：说明反向代理开启了 buffering/gzip，请按上文关闭 `proxy_buffering` 或设置 `flush_interval -1`。
-  3. *电脑休眠后手机提示离线*：属于正常行为，手机端会自动展示「电脑离线」横幅并在电脑唤醒后自动重连恢复状态。
+在 **设置 → 远程访问 → 已授权设备** 中，可把权限改为「仅查看」。手机丢失时立即点击「解绑」，或用「一键撤销全部」断开所有设备。重新连接需要再次配对。
+
+仅在受信任的私有网络中测试 HTTP 直连。选择 `0.0.0.0` 会在所有 IPv4 接口监听，请用防火墙限制来源，测试后恢复回环地址。手机应填写电脑的实际局域网 IP。HTTP 本身不加密，应用会显示「未启用 HTTPS」提示。
+
+[返回配对步骤](#pair) · [返回官网](https://qingquanlv.github.io/calcode/zh-CN/)

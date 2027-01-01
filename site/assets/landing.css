@@ -1,0 +1,172 @@
+html { scroll-padding-top: 68px; }
+button, summary { cursor: pointer; }
+.pair-nav:hover, .version a:hover, #remote-access a:hover, .modal-pair:hover { text-decoration: underline; }
+.kicker { font-size: 13px; letter-spacing: .09em; font-weight: 600; text-transform: uppercase; }
+.packages { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; }
+.packages a:hover { transform: translateY(-2px); }
+#compare { padding-block: 68px; }
+#compare .version { margin: -40px 0 28px; color: #525961; font-size: 14px; }
+.version a, #quick-cmd button, .modal-pair { color: #0066cc; }
+.modal-pair { display: inline-block; margin-top: 24px; }
+.platforms, .spec-labels, #remote-access ol {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+.platforms > div {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  background: white;
+  border-radius: 22px;
+  padding: 26px 12px;
+  text-align: center;
+}
+.platforms > div:target { outline: 2px solid #2477f2; }
+.platform-info { font-size: 14px; color: #535965; margin: 6px 0 22px; }
+.packages { margin-top: auto; }
+.packages a { border-radius: 40px; font-weight: 550; transition: transform .2s; background: #0067d1; color: white; padding: 10px 16px; font-size: 15px; }
+.specs { margin: 18px auto; padding: 16px; background: white; border-radius: 16px; text-align: center; }
+.specs summary { color: #0066cc; }
+.spec-labels { background: white; position: sticky; top: 52px; padding: 16px 0; }
+#quick-cmd {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 12px;
+  background: white;
+  border-radius: 16px;
+  padding: 20px;
+  font-size: 14px;
+}
+#clone-cmd { grid-column: 1 / -1; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 13px; }
+#remote-access {
+  margin-top: 48px;
+  background: linear-gradient(105deg, #071e40f5, #0a2b51cc), url(./stage-dusk.jpg) center / cover;
+  padding: clamp(24px, 5vw, 52px);
+  color: #e3edff;
+  border-radius: 24px;
+  line-height: 1.65;
+}
+#remote-access h2 { font-size: clamp(32px, 5vw, 46px); font-weight: 600; letter-spacing: -.03em; color: white; }
+#remote-access ol { margin: 28px auto; counter-reset: step; gap: 28px; }
+#remote-access li { font-size: 15px; }
+#remote-access li::before { counter-increment: step; content: counter(step, decimal-leading-zero); color: #9edaff; font-weight: 600; }
+#remote-access strong { display: block; margin: 4px auto; font-size: 18px; color: white; }
+#remote-access a { display: inline-block; margin-right: 20px; padding: 9px 0; color: #ade0ff; font-weight: 600; }
+@media (max-width: 767px) {
+  .platforms, #remote-access ol { grid-template-columns: 1fr; }
+  .platforms > div { padding: 18px; }
+  .platforms svg { height: 76px; }
+  .specs .grid { gap: 10px; font-size: 12px; overflow-wrap: anywhere; }
+  .repo-label { display: none; }
+}
+@media (max-width: 460px) {
+  .pair-nav { display: none; }
+  nav > div { padding-inline: 12px; }
+  nav > div > div { gap: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html.scroll-smooth, #gallery.scroll-smooth { scroll-behavior: auto; }
+  .packages a:hover { transform: none; }
+}
+.platform-info a { color: #0066cc; }
+#quick-cmd { text-align: left; padding: 16px 4px 0; }
+#windows .packages { gap: 6px; }
+#windows .packages a { padding-inline: 10px; font-size: 14px; }
+@media (min-width: 768px) and (max-width: 960px) {
+  #windows .packages { flex-direction: column; }
+}
+
+/* Integrations */
+#tool-picker {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  margin: 32px 0 16px;
+  padding: 5px;
+  background: #f5f5f7;
+  border-radius: 18px;
+}
+#tool-picker button {
+  padding: 12px 4px;
+  border-radius: 14px;
+  color: #55555c;
+  font-size: clamp(14px, 1.5vw, 17px);
+  font-weight: 550;
+}
+#tool-picker button:hover { color: #0066cc; }
+#tool-picker [aria-pressed="true"] {
+  background: white;
+  color: #0066cc;
+  box-shadow: 0 1px 5px #16284420;
+}
+.tool-panel:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 4fr) minmax(0, 5fr);
+  align-items: center;
+  gap: clamp(28px, 5vw, 64px);
+  padding: 32px clamp(30px, 5vw, 64px);
+  min-height: 420px;
+  border-radius: 28px;
+  background: #f5f5f7;
+}
+.tool-copy h3 {
+  font-size: clamp(24px, 2.5vw, 32px);
+  line-height: 1.25;
+  font-weight: 600;
+  letter-spacing: -.025em;
+  text-wrap: balance;
+}
+.tool-copy p {
+  text-wrap: balance;
+  margin-top: 16px;
+  font-size: 17px;
+  color: #56565d;
+  line-height: 1.7;
+}
+.tool-preview {
+  width: 100%;
+  justify-self: center;
+  border-radius: 16px;
+  overflow: hidden;
+  box-shadow: 0 8px 24px #18294012, 0 0 0 1px #1829400d;
+  background: white;
+}
+#preview-0 .tool-preview { max-width: 420px; }
+.tool-preview > div { padding: clamp(16px, 2vw, 26px); overflow-wrap: anywhere; }
+.tool-preview .font-mono { line-height: 2; }
+@media (max-width: 759px) {
+  #ecosystem { padding-block: 56px; }
+  #tool-heading { font-size: clamp(24px, 7vw, 34px); }
+  #tool-picker { grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 22px 0 12px; }
+  .tool-panel:not([hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 26px 18px 20px;
+    gap: 22px;
+    min-height: auto;
+    border-radius: 20px;
+  }
+  .tool-copy p { margin-top: 10px; font-size: 15px; }
+  .tool-preview { border-radius: 12px; }
+}
+@media (max-width: 520px) {
+  .tool-preview .flex { flex-direction: column; gap: 4px; padding: 10px; }
+}
+
+/* Keep the time scale and progress bars readable on narrow screens. */
+@media (max-width: 600px) {
+  #orchestrate .tabular-nums,
+  #orchestrate [id^="trow-"] {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    padding-inline: 16px;
+  }
+  #orchestrate .tabular-nums > div { justify-content: space-between; gap: 0; }
+  #orchestrate [id^="trow-"] > div:first-child { width: 100%; }
+  #orchestrate [id^="trow-"] > div:last-child { flex: none; }
+  #task-card > .flex { flex-wrap: wrap; }
+  #top h1:lang(zh-CN) { font-size: min(44px, 10.6vw); }
+  #orchestrate h2:lang(zh-CN) { font-size: min(34px, 8.6vw); }
+  h2 { text-wrap: balance; }
+}

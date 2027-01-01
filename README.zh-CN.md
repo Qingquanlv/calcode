@@ -16,7 +16,7 @@ CalCode 是一款本地优先的 **多 Agent 编排与目标推进工作台**，
 - **多 Agent 编排与串联**：统一编排 Codex、Claude Code、OpenCode、AGY CLI、AGY Client 与 DeepSeek Harness；各 Agent 在独立 Git 工作树中并行作业并通过标签共享目录交接，配合前置依赖、托管串联、全局并发与日/标签预算守卫稳定推进。
 - **Agent 推进执行，你来关键拍板**：到点或依赖解锁后后台自动启动与续跑，执行中的反问、报错和待验收产出集中汇聚到**待决策**，配合**效能**复盘持续优化下一轮计划。
 
-目前桌面端可在 **macOS** 与 **Windows** 上作为本地工作主机运行，并可配对 **Android** 轻客户端，通过你自己的私有 HTTPS 隧道随时在手机上查看计划、和主会话沟通、处理反问与验收交付。
+目前桌面端可在 **macOS** 与 **Windows** 上作为本地工作主机运行，并可配对 **Android** 手机端，通过你自己的私有 HTTPS 隧道随时在手机上查看计划、和主会话沟通、处理反问与验收交付。
 
 > 把本周的发布目标拆成可并行的 Agent 执行计划，写清前置依赖和验收标准并排进日历；明天 10:45 到 11:00 留给我集中答疑和验收。先给我看排期草案再改日历。
 
@@ -24,9 +24,9 @@ CalCode 是一款本地优先的 **多 Agent 编排与目标推进工作台**，
 
 | 平台 | 定位 | 当前能力说明 |
 | --- | --- | --- |
-| **macOS**（Apple 芯片，macOS 14+） | 完整本地工作主机 | 提供 `arm64` `.dmg` 安装包，支持本地 SQLite 日历与甘特图、系统 Apple 日历（`EventKit`）双向同步、本地/系统语音输入、多智能体 CLI 与 AGY Client Sidecar 编排，以及内置远程访问服务。 |
-| **Windows** | 本地工作主机（源码运行） | 支持本地 SQLite 日历时间盒排期、甘特图追踪、幕僚长主会话、多智能体工作流、GitHub/GitLab 自动化，以及供 Android 手机配对的内置远程访问服务。*（Apple 日历同步与 macOS 语音辅助程序为 macOS 专属；Windows 独立安装包正在规划中。）* |
-| **Android** | 远程轻客户端 | 不依赖官方云端账号或中继服务器，通过你自己的 HTTPS 反向代理或隧道（Nginx、Caddy、Cloudflare Tunnel、Tailscale Serve、FRP）连接 macOS / Windows 桌面端；6 位一次性配对码授权、每设备加密凭证，随时查看日历与甘特图、对话主会话、处理待决策与验收交付。详见[远程访问指南](android/REMOTE_ACCESS.md)。 |
+| **macOS**（Apple 芯片，macOS 14+） | 桌面端 | 提供 `arm64` `.dmg` 安装包，支持本地 SQLite 日历与甘特图、系统 Apple 日历（`EventKit`）双向同步、本地/系统语音输入、多智能体 CLI 与 AGY Client Sidecar 编排，以及内置远程访问服务。 |
+| **Windows** | 桌面端（x64 / ARM64） | 支持本地 SQLite 日历时间盒排期、甘特图追踪、幕僚长主会话、多智能体工作流、GitHub/GitLab 自动化，以及供 Android 手机配对的内置远程访问服务。*（Apple 日历同步与 macOS 语音辅助程序为 macOS 专属。）* |
+| **Android** | 手机端 | 不依赖官方云端账号或中继服务器，通过你自己的 HTTPS 反向代理或隧道（Nginx、Caddy、Cloudflare Tunnel、Tailscale Serve、FRP）连接 macOS / Windows 桌面端；6 位一次性配对码授权、每设备加密凭证，随时查看日历与甘特图、对话主会话、处理待决策与验收交付。详见[远程访问指南](android/REMOTE_ACCESS.md)。 |
 
 ## 安装与运行
 
@@ -60,17 +60,19 @@ npm run dev
 
 Windows 环境可跳过 `npm run build:helper`，直接执行 `npm run dev`——本地 SQLite 日历排期、甘特图、主会话与远程访问服务均可正常使用。
 
-### Android 轻客户端
+### Windows 与 Android 预览版
 
-1. 在 macOS 或 Windows 桌面端打开 **设置 → 远程访问**，开启本地服务（默认 `127.0.0.1:18420`），通过自己的 HTTPS 反代或私有隧道暴露入口，并生成 6 位一次性配对码。
-2. 从 `android/` 目录构建 WebView 资源与 APK（需 JDK 17 与 Gradle / Android SDK），或直接下载 CI 构建的 Debug APK：
+1. 在[下载页](https://qingquanlv.github.io/calcode/zh-CN/#compare)选择 Windows x64 或 ARM64 安装包，并在手机上安装 Android 预览版 APK。使用 Mac 时只需安装上面的 DMG 和手机端 APK。
+2. 打开桌面端 **设置 → 远程访问**，按[配对指南](android/REMOTE_ACCESS.md)配置 HTTPS 地址、生成配对码并批准手机。
+
+当前预览版 APK 使用调试构建。如需自行构建，请先安装 JDK 17、Gradle 8.11.1 和 Android SDK，在仓库根目录执行：
 
 ```sh
+npm ci
 npm run build:android:web
-cd android && ./gradlew assembleDebug
+cd android
+gradle assembleDebug
 ```
-
-3. 在手机端填入 HTTPS 地址与 6 位配对码（或粘贴 `calcode://pair` 链接），在桌面端点击批准即可进入工作台。详细反代与隧道示例见 [android/REMOTE_ACCESS.md](android/REMOTE_ACCESS.md)。
 
 ## 第一次打开，把目标排进日历
 

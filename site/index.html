@@ -14,6 +14,7 @@
   <link rel="alternate" hreflang="en" href="./" />
   <link rel="alternate" hreflang="zh-CN" href="./zh-CN/" />
   <link rel="stylesheet" href="./assets/styles.css" />
+  <link rel="stylesheet" href="./assets/landing.css" />
 </head>
 <body class="m-0 p-0">
 
@@ -34,13 +35,13 @@
       <div class="flex items-center gap-4 sm:gap-6 text-[12px] text-[#1D1D1F]/80">
         <a href="#meet" class="hidden md:inline hover:text-[#1D1D1F]">Overview</a>
         <a href="#orchestrate" class="hidden md:inline hover:text-[#1D1D1F]">Orchestration</a>
-        <a href="#compare" class="hidden md:inline hover:text-[#1D1D1F]">Platforms</a>
+        <a href="#remote-access" class="pair-nav">Pair Android</a>
         <a href="#ecosystem" class="hidden md:inline hover:text-[#1D1D1F]">Integrations</a>
         <span class="hidden md:inline-block h-3.5 w-px bg-black/10" aria-hidden="true"></span>
         <a href="./zh-CN/" class="text-[#1D1D1F]/70 hover:text-[#1D1D1F] transition">中文</a>
         <a href="https://github.com/Qingquanlv/calcode" target="_blank" rel="noopener noreferrer" aria-label="CalCode on GitHub" class="inline-flex items-center gap-1.5 text-[#1D1D1F]/80 hover:text-[#1D1D1F] transition">
           <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2Z"/></svg>
-          <span class="font-medium">GitHub</span>
+          <span class="font-medium repo-label">GitHub</span>
         </a>
         <a href="#compare" class="px-3.5 py-1 rounded-full bg-[#0071E3] text-white text-[12px] font-normal hover:bg-[#0077ED]">Download</a>
       </div>
@@ -57,27 +58,27 @@
         Have a plan.<br />Finish the goal.
       </h1>
       <p class="mt-5 text-[19px] sm:text-[24px] font-normal text-white/85 tight leading-snug max-w-[780px] mx-auto" style="text-wrap:balance;">
-        Break goals into plans, orchestrate coding agents, and steer them to done.
+        Break down plans and orchestrate agents, all in one conversation.
       </p>
       <div class="mt-8 flex flex-wrap items-center justify-center gap-4">
-        <a href="#compare" class="px-6 py-3 rounded-full bg-[#0071E3] text-white text-[17px] hover:bg-[#0077ED] transition">Download v1.0.0-preview.2</a>
-        <a href="https://github.com/Qingquanlv/calcode/releases/tag/v1.0.0-preview.2" target="_blank" rel="noopener noreferrer" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20 transition">Release notes ›</a>
+        <a href="#macos" class="px-6 py-3 rounded-full bg-[#0071E3] text-white text-[17px] hover:bg-[#0077ED] transition">Download for macOS</a>
+        <a href="#windows" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20 transition">Windows &amp; Android ›</a>
       </div>
-      <p class="mt-6 text-[12px] text-white/75">macOS 14+ Apple Silicon · Windows x64 / ARM64 installers &amp; portable · Android APK · MIT Open Source</p>
+      <p class="mt-6 text-[12px] text-white/75">macOS 14+ Apple Silicon · Windows x64 / ARM64 · Android 8.0+ · MIT Open Source</p>
     </div>
 
     <!-- Product Showcase -->
     <div class="relative z-10 max-w-[1100px] mx-auto px-5 mt-14 sm:mt-16">
       <div class="rounded-[22px] overflow-hidden bg-white shadow-[0_30px_80px_rgba(10,30,60,0.28)] ring-1 ring-black/5">
-        <img id="hero-shot" src="./assets/workspace-en.jpg" data-img="workspace" alt="CalCode Workbench" class="w-full h-auto block" />
+        <img width="1800" height="1035" fetchpriority="high" id="hero-shot" src="./assets/workspace-en.jpg" data-img="workspace" alt="CalCode Workbench" class="w-full h-auto block" />
       </div>
       <div class="pt-7 pb-6 flex flex-col items-center gap-3">
         <div class="inline-flex p-1 rounded-full bg-[#E8E8ED] text-[12px] sm:text-[14px] text-[#1D1D1F]/70">
-          <button onclick="switchShot('workspace')" id="seg-workspace" class="seg-active px-4 py-1.5 rounded-full transition">Workbench</button>
-          <button onclick="switchShot('calendar')" id="seg-calendar" class="px-4 py-1.5 rounded-full transition">Calendar</button>
-          <button onclick="switchShot('review')" id="seg-review" class="px-4 py-1.5 rounded-full transition">Insights</button>
+          <button onclick="switchShot('workspace')" aria-pressed="true" id="seg-workspace" class="seg-active px-4 py-1.5 rounded-full transition">Workbench</button>
+          <button onclick="switchShot('calendar')" aria-pressed="false" id="seg-calendar" class="px-4 py-1.5 rounded-full transition">Calendar</button>
+          <button onclick="switchShot('review')" aria-pressed="false" id="seg-review" class="px-4 py-1.5 rounded-full transition">Insights</button>
         </div>
-        <p id="shot-caption" class="text-[14px] text-[#6E6E73] text-center">Plan on the left, live progress in the middle, and Main chat on the right to break down and steer.</p>
+        <p id="shot-caption" aria-live="polite" class="text-[14px] text-[#6E6E73] text-center">Plan on the left, live progress in the middle, and Main chat on the right to break down and steer.</p>
       </div>
     </div>
   </section>
@@ -118,7 +119,7 @@
 
     <div id="gallery" class="no-scrollbar flex gap-5 overflow-x-auto snap-x snap-mandatory scroll-smooth pb-8" style="padding-left:max(20px, calc((100vw - 1260px) / 2 + 40px));padding-right:max(20px, calc((100vw - 1260px) / 2 + 40px));scroll-padding-left:max(20px, calc((100vw - 1260px) / 2 + 40px));">
       <!-- Card 1: Plan Breakdown -->
-      <article class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
+      <article id="planning" class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
         <div class="p-7 sm:p-8">
           <p class="text-[14px] sm:text-[17px] font-semibold text-[#6E6E73]">Plan Breakdown</p>
           <h3 class="mt-2 text-[24px] sm:text-[28px] font-semibold tight leading-tight">State the goal.<br />Map the whole week.</h3>
@@ -172,7 +173,7 @@
       </article>
 
       <!-- Card 4: Inbox -->
-      <article class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
+      <article id="inbox" class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
         <div class="p-7 sm:p-8">
           <p class="text-[14px] sm:text-[17px] font-semibold text-[#6E6E73]">Inbox</p>
           <h3 class="mt-2 text-[24px] sm:text-[28px] font-semibold tight leading-tight">Interrupted only<br />when you’re needed.</h3>
@@ -199,7 +200,7 @@
       </article>
 
       <!-- Card 5: Insights -->
-      <article class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
+      <article id="insights" class="snap-start shrink-0 w-[300px] sm:w-[372px] h-[560px] sm:h-[680px] rounded-[28px] bg-white card-shadow card-lift relative overflow-hidden flex flex-col">
         <div class="p-7 sm:p-8">
           <p class="text-[14px] sm:text-[17px] font-semibold text-[#6E6E73]">Insights</p>
           <h3 class="mt-2 text-[24px] sm:text-[28px] font-semibold tight leading-tight">See where time went.<br />Run smoother tomorrow.</h3>
@@ -318,13 +319,14 @@
   <section id="compare" class="py-24">
     <div class="max-w-[980px] mx-auto px-5">
       <div class="flex items-end justify-between mb-14">
-        <h2 class="text-[34px] sm:text-[48px] font-semibold tighter leading-tight">Which CalCode is right for you?</h2>
-        <a href="https://github.com/Qingquanlv/calcode/releases/tag/v1.0.0-preview.2" target="_blank" rel="noopener noreferrer" class="hidden sm:inline text-[17px] text-[#0066CC] hover:underline shrink-0 ml-6">v1.0.0-preview.2 release assets ›</a>
+        <h2 class="text-[34px] sm:text-[48px] font-semibold tighter leading-tight">Download CalCode</h2>
+        <a href="#ecosystem" class="hidden sm:inline text-[17px] text-[#0066CC] hover:underline shrink-0 ml-6">See integrations ›</a>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-10 md:gap-6 text-center">
+      <p class="version"><a href="https://github.com/Qingquanlv/calcode/releases/tag/v1.0.0-preview.2">v1.0.0 Preview 2</a> · <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/SHA256SUMS.txt">SHA-256 checksums</a> · <a href="https://github.com/Qingquanlv/calcode/releases">All releases ↗</a></p>
+      <div class="platforms">
         <!-- macOS -->
-        <div class="flex flex-col items-center">
+        <div id="macos">
           <svg class="w-40 h-28" viewBox="0 0 160 112" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="mac-lid" x1="26" y1="12" x2="134" y2="88" gradientUnits="userSpaceOnUse">
@@ -368,18 +370,15 @@
             <path d="M67 88.5h26v1.4a2.2 2.2 0 0 1-2.2 2.2H69.2a2.2 2.2 0 0 1-2.2-2.2v-1.4Z" fill="#9E9EA4"/>
             <path d="M16 96.5h128l-2 1.8H18l-2-1.8Z" fill="#8E8E93"/>
           </svg>
-          <p class="mt-4 text-[12px] font-semibold text-[#BF4800]">Full experience</p>
+          <p class="mt-4 text-[12px] font-semibold text-[#6E6E73]">Desktop app</p>
           <h3 class="mt-1 text-[28px] font-semibold tight">macOS</h3>
-          <p class="mt-1 text-[14px] text-[#6E6E73]">macOS 14+ · Apple Silicon</p>
-          <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-1.0.0-arm64.dmg" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full bg-[#0071E3] text-white text-[14px] hover:bg-[#0077ED] transition">Download DMG</a>
-          <div class="mt-3 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[#6E6E73]">
-            <span>v1.0.0-preview.2</span>
-            <span class="text-[#86868B]" aria-hidden="true">·</span>
-            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/SHA256SUMS.txt" target="_blank" rel="noopener noreferrer" class="text-[#0066CC] hover:underline">SHA-256</a>
+          <p class="platform-info">macOS 14+ · Apple Silicon</p>
+          <div class="packages">
+            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-1.0.0-arm64.dmg" aria-label="Download macOS DMG">Download DMG ↓</a>
           </div>
         </div>
         <!-- Windows -->
-        <div class="flex flex-col items-center">
+        <div id="windows">
           <svg class="w-40 h-28" viewBox="0 0 160 112" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="win-frame" x1="20" y1="8" x2="140" y2="82" gradientUnits="userSpaceOnUse">
@@ -422,18 +421,16 @@
             <rect x="87" y="70.5" width="3" height="2.4" rx="0.6" fill="#8E8E93"/>
             <path d="M25.5 13.5h56L42 74.5H25.5V13.5Z" fill="url(#glass-sheen)"/>
           </svg>
-          <p class="mt-4 text-[12px] font-semibold text-[#6E6E73]">Local host</p>
+          <p class="mt-4 text-[12px] font-semibold text-[#6E6E73]">Desktop app</p>
           <h3 class="mt-1 text-[28px] font-semibold tight">Windows</h3>
-          <p class="mt-1 text-[14px] text-[#6E6E73]">Windows 10 / 11 · x64 &amp; ARM64</p>
-          <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-Setup-1.0.0-win-x64.exe" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full bg-[#0071E3] text-white text-[14px] hover:bg-[#0077ED] transition">Download Setup (x64)</a>
-          <div class="mt-3 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[#0066CC]">
-            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-Portable-1.0.0-win-x64.exe" rel="noopener noreferrer" class="hover:underline">Portable</a>
-            <span class="text-[#86868B]" aria-hidden="true">·</span>
-            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-Setup-1.0.0-win-arm64.exe" rel="noopener noreferrer" class="hover:underline">ARM64 Setup</a>
+          <p class="platform-info">Windows 10 / 11 · <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-Portable-1.0.0-win-x64.exe">Portable x64 ↓</a><br />Intel or AMD · x64 | Arm · ARM64</p>
+          <div class="packages">
+            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-Setup-1.0.0-win-x64.exe" aria-label="Download Windows x64">Download x64 ↓</a>
+            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-Setup-1.0.0-win-arm64.exe" aria-label="Download Windows ARM64">Download ARM64 ↓</a>
           </div>
         </div>
         <!-- Android -->
-        <div class="flex flex-col items-center">
+        <div id="android">
           <svg class="w-40 h-28" viewBox="0 0 160 112" fill="none" aria-hidden="true">
             <defs>
               <linearGradient id="and-body" x1="56" y1="6" x2="104" y2="100" gradientUnits="userSpaceOnUse">
@@ -466,20 +463,20 @@
             <rect x="73" y="91.5" width="14" height="2" rx="1" fill="#1D1D1F" fill-opacity="0.28"/>
             <path d="M60.4 10.4h26L65 95.6h-4.6V10.4Z" fill="url(#glass-sheen)"/>
           </svg>
-          <p class="mt-4 text-[12px] font-semibold text-[#6E6E73]">Pocket companion</p>
+          <p class="mt-4 text-[12px] font-semibold text-[#6E6E73]">Mobile app</p>
           <h3 class="mt-1 text-[28px] font-semibold tight">Android</h3>
-          <p class="mt-1 text-[14px] text-[#6E6E73]">Connects to your Mac or Windows</p>
-          <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-1.0.0-android-debug.apk" rel="noopener noreferrer" class="mt-5 px-5 py-2 rounded-full bg-[#0071E3] text-white text-[14px] hover:bg-[#0077ED] transition">Download APK</a>
-          <div class="mt-3 flex flex-wrap items-center justify-center gap-2 text-[12px] text-[#6E6E73]">
-            <span>Debug preview</span>
-            <span class="text-[#86868B]" aria-hidden="true">·</span>
-            <a href="https://github.com/Qingquanlv/calcode/blob/main/android/REMOTE_ACCESS.md" target="_blank" rel="noopener noreferrer" class="text-[#0066CC] hover:underline">Pairing guide ›</a>
+          <p class="platform-info">Android 8.0+ · Preview<br /><a href="#remote-access">Pair with desktop ›</a></p>
+          <div class="packages">
+            <a href="https://github.com/Qingquanlv/calcode/releases/download/v1.0.0-preview.2/CalCode-1.0.0-android-debug.apk" aria-label="Download Android APK">Download APK ↓</a>
           </div>
         </div>
       </div>
 
       <!-- Spec Rows -->
-      <div class="mt-14 border-t border-black/10">
+      <details class="specs">
+        <summary>Compare platform features</summary>
+        <div class="spec-labels"><strong>macOS</strong><strong>Windows</strong><strong>Android</strong></div>
+
         <div class="grid grid-cols-3 gap-6 py-6 border-b border-black/10 text-center text-[14px]">
           <div class="col-span-3 text-[12px] text-[#86868B] -mb-2">Plan breakdown &amp; calendar</div>
           <p>Main chat · Local calendar</p><p>Main chat · Local calendar</p><p>View &amp; adjust anywhere</p>
@@ -518,15 +515,31 @@
           <div class="flex justify-center"><span class="w-6 h-6 rounded-full bg-[#EBF3FF] text-[#0071E3] inline-flex items-center justify-center"><svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 8.2L6.6 11.3L12.6 4.8"/></svg></span></div>
           <p class="text-[#6E6E73]">View &amp; triage</p>
         </div>
-      </div>
-
-      <div id="quick-cmd" class="mt-10 rounded-[18px] bg-white px-6 py-5 flex flex-wrap items-center justify-between gap-4 text-[13px]">
-        <p class="text-[#6E6E73]">Developers — run from source (Node.js 24+):</p>
-        <div class="inline-flex items-center gap-3 font-mono text-[12px] max-w-full overflow-x-auto">
-          <code id="clone-cmd" class="whitespace-nowrap text-[#1D1D1F]">git clone https://github.com/Qingquanlv/calcode.git &amp;&amp; npm ci &amp;&amp; npm run dev</code>
-          <button onclick="copyCmd(this)" class="shrink-0 text-[#0066CC] font-sans text-[13px] hover:underline">Copy</button>
+      </details>
+      <details class="specs">
+        <summary>For developers · Run from source on Windows</summary>
+        <div id="quick-cmd">
+          <p>Requires Git and Node.js 24+</p>
+          <button onclick="copyCmd(this)">Copy</button>
+          <code id="clone-cmd">git clone https://github.com/Qingquanlv/calcode.git
+cd calcode
+npm ci
+npm run dev</code>
         </div>
-      </div>
+      </details>
+
+      <section id="remote-access">
+        <p class="kicker">Android · Remote access</p>
+        <h2>Pair your phone</h2>
+        <p>Agents run on your computer. Keep it awake and connected while you work from your phone.</p>
+        <ol>
+          <li><strong>Enable remote access</strong>On your computer, open Settings → Remote Access. Keep the default 127.0.0.1:18420 and apply the settings.</li>
+          <li><strong>Connect over HTTPS</strong>Use Tailscale Serve or your own reverse proxy. Enter the resulting HTTPS URL on the desktop and test the connection.</li>
+          <li><strong>Approve your phone</strong>Generate a code on desktop. Enter the HTTPS URL and six digits on Android within five minutes, then approve the request on desktop.</li>
+        </ol>
+        <a href="https://github.com/Qingquanlv/calcode/blob/main/android/REMOTE_ACCESS.en.md">Setup guide and troubleshooting ↗</a>
+        <a href="#android">Download APK ↑</a>
+      </section>
     </div>
   </section>
 
@@ -597,11 +610,59 @@
   <!-- ============ 6. INTEGRATIONS ACCORDION ============ -->
   <section id="ecosystem" class="py-24 bg-white">
     <div class="max-w-[1100px] mx-auto px-5">
-      <h2 class="text-[34px] sm:text-[48px] font-semibold tighter leading-tight mb-12">Works right alongside your tools.</h2>
-      <div class="rounded-[28px] bg-[#F5F5F7] p-6 sm:p-10 grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-        <div class="lg:col-span-5 divide-y divide-black/10" id="acc"></div>
-        <div class="lg:col-span-7">
-          <div id="acc-visual" class="rounded-[20px] overflow-hidden bg-white ring-1 ring-black/5 shadow-lg min-h-[300px] flex items-center justify-center"></div>
+      <h2 id="tool-heading" class="text-[34px] sm:text-[48px] font-semibold tighter leading-tight">Works right alongside your tools.</h2>
+      <div id="tool-picker" role="group" aria-labelledby="tool-heading">
+        <button type="button" id="tool-0" aria-pressed="true" aria-controls="preview-0">Coding Agents</button>
+        <button type="button" id="tool-1" aria-pressed="false" aria-controls="preview-1">GitHub & GitLab</button>
+        <button type="button" id="tool-2" aria-pressed="false" aria-controls="preview-2">Apple Calendar</button>
+        <button type="button" id="tool-3" aria-pressed="false" aria-controls="preview-3">Isolated Git Folders</button>
+      </div>
+      <div class="tool-panel" id="preview-0" aria-labelledby="tool-0" role="region">
+        <div class="tool-copy">
+          <h3>Choose your agents</h3>
+          <p>Detects Codex, Claude Code, OpenCode, AGY, and DeepSeek Harness on first launch. CalCode reads only the tools you check.</p>
+        </div>
+        <div class="tool-preview">
+          <img loading="lazy" width="1000" height="822" src="./assets/link-en.jpg" alt="Link local coding agents" class="w-full h-auto block" />
+        </div>
+      </div>
+      <div class="tool-panel" id="preview-1" aria-labelledby="tool-1" role="region" hidden>
+        <div class="tool-copy">
+          <h3>Schedule review work</h3>
+          <p>Bring issues, review comments, and CI failures onto your calendar by label and trusted author. Agents open PRs and pause; replies can wait for your approval.</p>
+        </div>
+        <div class="tool-preview">
+          <div class="w-full space-y-3 text-[13px]">
+            <div class="rounded-[16px] bg-[#F5F5F7] p-4 flex justify-between gap-3"><span class="font-semibold">Issue #128 · Export format fix</span><span class="text-[#30A46C] shrink-0">Scheduled</span></div>
+            <div class="rounded-[16px] bg-[#F5F5F7] p-4 flex justify-between gap-3"><span class="font-semibold">PR #42 · 2 review comments</span><span class="text-[#0066CC] shrink-0">Resumed</span></div>
+            <div class="rounded-[16px] bg-[#F5F5F7] p-4 flex justify-between gap-3"><span class="font-semibold">main branch CI failure</span><span class="text-[#FF3B30] shrink-0">P0 · Immediate</span></div>
+            <p class="text-[12px] text-[#86868B] pt-1">Trusted authors only · Never auto-merges · Draft external replies first</p>
+          </div>
+        </div>
+      </div>
+      <div class="tool-panel" id="preview-2" aria-labelledby="tool-2" role="region" hidden>
+        <div class="tool-copy">
+          <h3>Sync on your terms</h3>
+          <p>Local planning needs no permission. On macOS, pull from Apple Calendar or sync changes back anytime—holidays and birthday calendars stay out of the way.</p>
+        </div>
+        <div class="tool-preview">
+          <img loading="lazy" width="1600" height="905" src="./assets/calendar-en.jpg" alt="CalCode Calendar" class="w-full h-auto block" />
+        </div>
+      </div>
+      <div class="tool-panel" id="preview-3" aria-labelledby="tool-3" role="region" hidden>
+        <div class="tool-copy">
+          <h3>Give each task its own branch</h3>
+          <p>When isolation is enabled, every task gets its own branch and working directory. Closing a goal sweeps clean folders while preserving anything with local edits.</p>
+        </div>
+        <div class="tool-preview">
+          <div class="w-full font-mono text-[12px] bg-[#1D1D1F] text-[#F5F5F7] space-y-1.5">
+            <p class="text-[#86868B]">~/.calcode/worktrees</p>
+            <p>├── payments-backend <span class="text-[#30D158]">● Active</span></p>
+            <p>├── payments-frontend <span class="text-[#30D158]">● Active</span></p>
+            <p>└── release-notes <span class="text-[#86868B]">○ Queued</span></p>
+            <p class="pt-3 text-[#86868B]">~/.calcode/shared/payments-refactor</p>
+            <p>└── api-spec.md <span class="text-[#64D2FF]">Shared across all tasks</span></p>
+          </div>
         </div>
       </div>
     </div>
@@ -614,8 +675,8 @@
       <h2 class="text-[36px] sm:text-[60px] font-semibold tighter leading-[1.08]">The plan is set.<br />Let agents drive it home.</h2>
       <p class="mt-5 text-[17px] sm:text-[21px] text-white/80">Step in when a decision matters. Keep the rest of your day for deep work.</p>
       <div class="mt-9 flex flex-wrap items-center justify-center gap-4">
-        <a href="#compare" class="px-6 py-3 rounded-full bg-white text-[#1D1D1F] text-[17px] hover:bg-white/90 transition">Download v1.0.0-preview.2</a>
-        <a href="https://github.com/Qingquanlv/calcode/releases/tag/v1.0.0-preview.2" target="_blank" rel="noopener noreferrer" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20 transition">Release notes ›</a>
+        <a href="#compare" class="px-6 py-3 rounded-full bg-white text-[#1D1D1F] text-[17px] hover:bg-white/90">Download CalCode</a>
+        <a href="#remote-access" class="px-6 py-3 rounded-full glass-dark text-white text-[17px] hover:bg-white/20">Pair Android ›</a>
       </div>
     </div>
   </section>
@@ -629,22 +690,22 @@
       <div class="grid grid-cols-2 md:grid-cols-4 gap-8 py-8">
         <div class="space-y-2">
           <p class="font-semibold text-[#1D1D1F]">Explore</p>
-          <p><a href="#meet" class="hover:text-[#1D1D1F] hover:underline">Plan Breakdown</a></p>
+          <p><a href="#planning" class="hover:text-[#1D1D1F] hover:underline">Plan Breakdown</a></p>
           <p><a href="#orchestrate" class="hover:text-[#1D1D1F] hover:underline">Agent Orchestration</a></p>
-          <p><a href="#meet" class="hover:text-[#1D1D1F] hover:underline">Inbox</a></p>
-          <p><a href="#meet" class="hover:text-[#1D1D1F] hover:underline">Insights</a></p>
+          <p><a href="#inbox" class="hover:text-[#1D1D1F] hover:underline">Inbox</a></p>
+          <p><a href="#insights" class="hover:text-[#1D1D1F] hover:underline">Insights</a></p>
         </div>
         <div class="space-y-2">
           <p class="font-semibold text-[#1D1D1F]">Platforms</p>
-          <p><a href="#compare" class="hover:text-[#1D1D1F] hover:underline">macOS</a></p>
-          <p><a href="#compare" class="hover:text-[#1D1D1F] hover:underline">Windows</a></p>
-          <p><a href="#compare" class="hover:text-[#1D1D1F] hover:underline">Android</a></p>
+          <p><a href="#macos" class="hover:text-[#1D1D1F] hover:underline">macOS</a></p>
+          <p><a href="#windows" class="hover:text-[#1D1D1F] hover:underline">Windows</a></p>
+          <p><a href="#android" class="hover:text-[#1D1D1F] hover:underline">Android</a></p>
         </div>
         <div class="space-y-2">
           <p class="font-semibold text-[#1D1D1F]">Documentation</p>
           <p><a href="https://github.com/Qingquanlv/calcode#readme" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">User Guide</a></p>
           <p><a href="https://github.com/Qingquanlv/calcode/blob/main/docs/architecture.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">Architecture</a></p>
-          <p><a href="https://github.com/Qingquanlv/calcode/blob/main/android/REMOTE_ACCESS.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">Remote Pairing</a></p>
+          <p><a href="https://github.com/Qingquanlv/calcode/blob/main/android/REMOTE_ACCESS.en.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">Remote Pairing</a></p>
           <p><a href="https://github.com/Qingquanlv/calcode/blob/main/CHANGELOG.md" target="_blank" rel="noopener noreferrer" class="hover:text-[#1D1D1F] hover:underline">Changelog</a></p>
         </div>
         <div class="space-y-2">
@@ -703,16 +764,19 @@
     function switchShot(key) {
       var img = document.getElementById('hero-shot');
       img.src = IMG[key];
+      img.alt = document.getElementById('seg-' + key).textContent;
       document.getElementById('shot-caption').textContent = CAPTIONS[key];
       ['workspace', 'calendar', 'review'].forEach(function (k) {
         var b = document.getElementById('seg-' + k);
+        b.setAttribute('aria-pressed', String(k === key));
         b.className = (k === key ? 'seg-active ' : '') + 'px-4 py-1.5 rounded-full transition';
       });
     }
 
     function scrollGallery(dir) {
       var g = document.getElementById('gallery');
-      g.scrollBy({ left: dir * 392, behavior: 'smooth' });
+      var step = g.children[1].offsetLeft - g.children[0].offsetLeft;
+      g.scrollBy({ left: dir * step });
     }
 
     var MODALS = [
@@ -779,6 +843,7 @@
         '<div class="mt-8 space-y-5">' + m.paras.map(function (p) {
           return '<p class="text-[17px] sm:text-[19px] text-[#6E6E73] leading-relaxed">' + p + '</p>';
         }).join('') + '</div>';
+      if (i === 5) html += '<a class="modal-pair" href="#remote-access" onclick="closeModal()">Pair Android →</a>';
       if (m.img) {
         html += '<div class="mt-10 rounded-[18px] overflow-hidden ring-1 ring-black/5 shadow-lg"><img data-img="' + m.img + '" class="w-full h-auto block" alt="" /></div>';
       }
@@ -835,61 +900,29 @@
       btn.className = 'px-4 py-2 rounded-full text-[13px] bg-[#30A46C] text-white';
     }
 
-    var ACC = [
-      {
-        title: 'Coding Agents',
-        text: 'Detects Codex, Claude Code, OpenCode, AGY, and DeepSeek Harness on first launch. CalCode reads only the tools you check.',
-        visual: '<img data-img="link" alt="Link local coding agents" class="w-full h-auto block" />'
-      },
-      {
-        title: 'GitHub & GitLab',
-        text: 'Bring issues, review comments, and CI failures onto your calendar by label and trusted author. Agents open PRs and pause; replies can wait for your approval.',
-        visual: '<div class="w-full p-8 space-y-3 text-[13px]">' +
-          '<div class="rounded-[16px] bg-[#F5F5F7] p-4 flex justify-between gap-3"><span class="font-semibold">Issue #128 · Export format fix</span><span class="text-[#30A46C] shrink-0">Scheduled</span></div>' +
-          '<div class="rounded-[16px] bg-[#F5F5F7] p-4 flex justify-between gap-3"><span class="font-semibold">PR #42 · 2 review comments</span><span class="text-[#0066CC] shrink-0">Resumed</span></div>' +
-          '<div class="rounded-[16px] bg-[#F5F5F7] p-4 flex justify-between gap-3"><span class="font-semibold">main branch CI failure</span><span class="text-[#FF3B30] shrink-0">P0 · Immediate</span></div>' +
-          '<p class="text-[12px] text-[#86868B] pt-1">Trusted authors only · Never auto-merges · Draft external replies first</p></div>'
-      },
-      {
-        title: 'Apple Calendar',
-        text: 'Local planning needs no permission. On macOS, pull from Apple Calendar or sync changes back anytime—holidays and birthday calendars stay out of the way.',
-        visual: '<img data-img="calendar" alt="CalCode Calendar" class="w-full h-auto block" />'
-      },
-      {
-        title: 'Isolated Git Folders',
-        text: 'When isolation is enabled, every task gets its own branch and working directory. Closing a goal sweeps clean folders while preserving anything with local edits.',
-        visual: '<div class="w-full p-8 font-mono text-[12px] bg-[#1D1D1F] text-[#F5F5F7] space-y-1.5 min-h-[300px]">' +
-          '<p class="text-[#86868B]">~/.calcode/worktrees</p>' +
-          '<p>├── payments-backend <span class="text-[#30D158]">● Active</span></p>' +
-          '<p>├── payments-frontend <span class="text-[#30D158]">● Active</span></p>' +
-          '<p>└── release-notes <span class="text-[#86868B]">○ Queued</span></p>' +
-          '<p class="pt-3 text-[#86868B]">~/.calcode/shared/payments-refactor</p>' +
-          '<p>└── api-spec.md <span class="text-[#64D2FF]">Shared across all tasks</span></p></div>'
+    async function copyCmd(btn) {
+      var code = document.getElementById('clone-cmd');
+      try {
+        await navigator.clipboard.writeText(code.textContent);
+        btn.textContent = 'Copied';
+      } catch {
+        window.getSelection().selectAllChildren(code);
+        btn.textContent = 'Copy manually';
       }
-    ];
-    function renderAcc(active) {
-      document.getElementById('acc').innerHTML = ACC.map(function (a, i) {
-        var open = i === active;
-        return '<div class="py-5"><button onclick="renderAcc(' + i + ')" class="w-full flex items-center justify-between text-left">' +
-          '<span class="text-[19px] sm:text-[21px] font-semibold tight ' + (open ? 'text-[#1D1D1F]' : 'text-[#6E6E73]') + '">' + a.title + '</span>' +
-          '<svg class="w-4 h-4 text-[#86868B] transition-transform duration-200 ' + (open ? 'rotate-180 text-[#1D1D1F]' : '') + '" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 6L8 10.5 12.5 6"/></svg></button>' +
-          (open ? '<p class="mt-3 text-[15px] text-[#6E6E73] leading-relaxed">' + a.text + '</p>' : '') + '</div>';
-      }).join('');
-      var v = document.getElementById('acc-visual');
-      v.innerHTML = ACC[active].visual;
-      hydrate(v);
-    }
-
-    function copyCmd(btn) {
-      var text = document.getElementById('clone-cmd').textContent || '';
-      if (navigator.clipboard) navigator.clipboard.writeText(text).catch(function () {});
-      btn.textContent = 'Copied';
-      setTimeout(function () { btn.textContent = 'Copy'; }, 1500);
+      setTimeout(function () { btn.textContent = 'Copy'; }, 2000);
     }
 
     hydrate();
     pickTask(0);
-    renderAcc(0);
+    var toolButtons = document.querySelectorAll('#tool-picker button');
+    toolButtons.forEach(function (button) {
+      button.addEventListener('click', function () {
+        toolButtons.forEach(function (item) {
+          item.setAttribute('aria-pressed', String(item === button));
+          document.getElementById(item.getAttribute('aria-controls')).hidden = item !== button;
+        });
+      });
+    });
   </script>
 </body>
 </html>

@@ -36,6 +36,47 @@ describe('static site and GitHub Pages deployment', () => {
     expect(workflow).toContain('path: site')
   })
 
+  it.each(SITE_PAGES)('pairs every tool selector with a preview for $locale', ({ rel }) => {
+    const html = readFileSync(resolve(root, rel), 'utf8')
+    const buttons = [...html.matchAll(/<button[^>]+aria-controls="(preview-\d+)"[^>]*>/g)]
+    expect(new Set(buttons.map(([, id]) => id)).size).toBe(4)
+    expect(buttons.filter(([button]) => button.includes('aria-pressed="true"'))).toHaveLength(1)
+    for (const [button, id] of buttons) {
+      const panel = html.match(new RegExp(`<div[^>]+id="${id}"[^>]*>`))?.[0]
+      expect(panel).toBeDefined()
+      expect(panel?.includes(' hidden')).toBe(button.includes('aria-pressed="false"'))
+    }
+  })
+
+  it.each(SITE_PAGES)('resolves navigation, downloads and pairing docs for $locale', ({ rel, locale }) => {
+    const html = readFileSync(resolve(root, rel), 'utf8')
+    const hrefs = Array.from(html.matchAll(/<a\s[^>]*href="([^"]+)"/g), match => match[1])
+    for (const href of hrefs.filter(value => value.startsWith('#'))) {
+      expect(html, href).toContain(`id="${href.slice(1)}"`)
+    }
+
+    const downloads = hrefs.filter(value => value.startsWith('https://github.com/Qingquanlv/calcode/releases/download/'))
+    for (const suffix of ['-arm64.dmg', '-win-x64.exe', '-win-arm64.exe', '-android-debug.apk']) {
+      expect(downloads.some(url => url.endsWith(suffix)), suffix).toBe(true)
+    }
+    expect(new Set(downloads.map(url => url.split('/').at(-2))).size).toBe(1)
+
+    const android = html.match(/<div id="android">([\s\S]*?)<\/a>\s*<\/div>/)?.[1]
+    expect(android).toContain(locale === 'en' ? 'Download APK' : '下载 APK')
+    expect(android).not.toMatch(/Debug APK/i)
+
+    const guide = locale === 'en' ? 'android/REMOTE_ACCESS.en.md' : 'android/REMOTE_ACCESS.md'
+    expect(hrefs).toContain(`https://github.com/Qingquanlv/calcode/blob/main/${guide}`)
+    expect(hrefs).toContain('#remote-access')
+    const markdown = readFileSync(resolve(root, guide), 'utf8')
+    const prefix = locale === 'en' ? '' : 'zh-CN/'
+    expect(markdown).toContain(`https://qingquanlv.github.io/calcode/${prefix}#remote-access`)
+    const examples = readFileSync(resolve(root, 'android/REMOTE_ACCESS.md'), 'utf8')
+    for (const [, anchor] of markdown.matchAll(/\]\((?:REMOTE_ACCESS\.md)?#([\w-]+)\)/g)) {
+      expect(examples).toContain(`id="${anchor}"`)
+    }
+  })
+
   it.each(SITE_PAGES)('keeps %s page self-contained with valid local assets, links, and script', ({ rel, alternate, cssHref }) => {
     const fullPath = resolve(root, rel)
     const baseDir = dirname(fullPath)

@@ -4,7 +4,7 @@
 
 # CalCode
 
-**English** · [简体中文](README.zh-CN.md) · [Website](https://qingquanlv.github.io/calcode/) · [Releases](https://github.com/Qingquanlv/calcode/releases) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md) · [Remote Access](android/REMOTE_ACCESS.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+**English** · [简体中文](README.zh-CN.md) · [Website](https://qingquanlv.github.io/calcode/) · [Releases](https://github.com/Qingquanlv/calcode/releases) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Architecture](docs/architecture.md) · [Remote Access](android/REMOTE_ACCESS.en.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 **Break goals into plans, orchestrate coding agents, and drive work to completion—across macOS, Windows, and Android.**
 
@@ -24,9 +24,9 @@ Run the local desktop host on **macOS** or **Windows**, and pair the **Android**
 
 | Platform | Role | What works today |
 | --- | --- | --- |
-| **macOS** (`arm64`, macOS 14+) | Full local desktop host | Prebuilt `.dmg` installer, local SQLite calendar & Gantt board, native Apple Calendar (`EventKit`) sync, local/Apple voice input, multi-agent CLI & AGY Client Sidecar orchestration, and built-in remote access host. |
-| **Windows** | Local desktop host (run from source) | Local SQLite calendar & time-boxed scheduling, Gantt tracking, Main chat, multi-agent workflows, GitHub/GitLab automation, and built-in remote access host for Android pairing. *(Apple Calendar sync and macOS speech helpers are macOS-only; native Windows installers are planned.)* |
-| **Android** | Lightweight remote companion | Connects privately to your macOS or Windows desktop host over your own HTTPS reverse proxy or tunnel (Nginx, Caddy, Cloudflare Tunnel, Tailscale Serve, FRP) with 6-digit pairing codes, per-device encrypted tokens, Main chat, Gantt/Calendar views, Triage Inbox, and Insights—no cloud account or relay server required. See [Remote Access Guide](android/REMOTE_ACCESS.md). |
+| **macOS** (`arm64`, macOS 14+) | Desktop app | Prebuilt `.dmg` installer, local SQLite calendar & Gantt board, native Apple Calendar (`EventKit`) sync, local/Apple voice input, multi-agent CLI & AGY Client Sidecar orchestration, and built-in remote access host. |
+| **Windows** | Desktop app (x64 / ARM64) | Local SQLite calendar & time-boxed scheduling, Gantt tracking, Main chat, multi-agent workflows, GitHub/GitLab automation, and built-in remote access host for Android pairing. *(Apple Calendar sync and macOS speech helpers are macOS-only.)* |
+| **Android** | Mobile app | Connects privately to your macOS or Windows desktop host over your own HTTPS reverse proxy or tunnel (Nginx, Caddy, Cloudflare Tunnel, Tailscale Serve, FRP) with 6-digit pairing codes, per-device encrypted tokens, Main chat, Gantt/Calendar views, Triage Inbox, and Insights—no cloud account or relay server required. See [Remote Access Guide](android/REMOTE_ACCESS.en.md). |
 
 ## Install and get started
 
@@ -60,17 +60,19 @@ npm run dev
 
 On Windows, skip `npm run build:helper` and run `npm run dev` directly—local planning, scheduling, Gantt tracking, Main chat, and remote access work with the local SQLite store without macOS system helpers.
 
-### Android companion app
+### Windows and Android previews
 
-1. On your macOS or Windows host, open **Settings → Remote Access**, enable the local service (`127.0.0.1:18420`), expose it through your own HTTPS proxy or tunnel, and generate a 6-digit pairing code.
-2. Build the Android WebView bundle and APK from `android/` (requires JDK 17 and Gradle / Android SDK), or grab the CI Debug APK artifact:
+1. Choose the Windows x64 or ARM64 installer on the [download page](https://qingquanlv.github.io/calcode/#compare), or use the Mac DMG above. Install the Android APK (preview) on your phone.
+2. Open **Settings → Remote Access** on desktop. Follow the [pairing guide](android/REMOTE_ACCESS.en.md) to set up HTTPS, generate a code and approve the phone.
+
+The preview APK is a debug build. To build it yourself, install JDK 17, Gradle 8.11.1 and the Android SDK, then run from the repository root:
 
 ```sh
+npm ci
 npm run build:android:web
-cd android && ./gradlew assembleDebug
+cd android
+gradle assembleDebug
 ```
-
-3. Enter your HTTPS address and 6-digit pairing code (or paste a `calcode://pair` link) on your phone, then approve the device on desktop. Full proxy/tunnel examples are in [android/REMOTE_ACCESS.md](android/REMOTE_ACCESS.md).
 
 ## Turn your first goal into a schedule
 
