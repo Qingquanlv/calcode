@@ -8,6 +8,16 @@ function requiresInput(state: TaskChatState) {
   return state === 'question' || state === 'error'
 }
 
+export function isChatStateBusy(state: TaskChatState): boolean {
+  return (
+    state === 'queued' ||
+    state === 'thinking' ||
+    state === 'compacting' ||
+    state === 'tool' ||
+    state === 'streaming'
+  )
+}
+
 // Streaming and intermediate tool phases must not rebuild every calendar window.
 export function useChatAttention() {
   return states(snapshot => snapshot.attention)

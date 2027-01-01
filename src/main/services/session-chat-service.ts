@@ -1,5 +1,13 @@
 import { t } from '../../shared/i18n'
-import { DEFAULT_CLI_BY_TOOL, formatCliToolLabel, isAgentLauncherTool, TOOL_LABELS, sessionKey } from '../../shared/agents'
+import {
+  DEFAULT_CLI_BY_TOOL,
+  formatCliToolLabel,
+  formatCodexActiveWriterError,
+  isAgentLauncherTool,
+  isCodexActiveWriterConflict,
+  TOOL_LABELS,
+  sessionKey
+} from '../../shared/agents'
 import { parseRemoteSessionId } from '../../shared/remote-worker-session'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -41,6 +49,23 @@ const CLAUDE_STREAM_EVENT_TYPES = new Set([
   'result',
   'user'
 ])
+
+function formatGenericCliExitError(
+  tool: ToolType,
+  exitCode: number | null | undefined,
+  stderrText: string
+): string {
+  if (tool === 'codex' && isCodexActiveWriterConflict(stderrText)) {
+    return formatCodexActiveWriterError()
+  }
+  const authExpired =
+    tool === 'claude-code' &&
+    /authentication_failed|oauth.*expired|failed to authenticate|\b401\b/i.test(stderrText)
+  if (authExpired) {
+    return t('Claude Code 登录态已过期，请在终端执行 claude auth login 重新登录后重试')
+  }
+  return t('{0} 执行失败 (exit {1})，请检查原客户端', TOOL_LABELS[tool], exitCode ?? '—')
+}
 
 function createClaudeStreamLineHandler(
   emitChunk: (text: string) => void,
@@ -681,12 +706,11 @@ export class SessionChatService {
       } else if (isClaudeStreamJson && claudeStream.isFailed()) {
         error = claudeStream.getError() || t('{0} 执行失败 (exit {1})，请检查原客户端', TOOL_LABELS[input.tool], code ?? '—')
         outcome.resultError = error
+      } else if (input.tool === 'codex' && code !== 0 && isCodexActiveWriterConflict(stderrText)) {
+        error = formatCodexActiveWriterError()
+        outcome.resultError = error
       } else if (code !== 0 && stdoutLen === 0) {
-        const authExpired = input.tool === 'claude-code' &&
-          /authentication_failed|oauth.*expired|failed to authenticate|\b401\b/i.test(stderrText)
-        error = authExpired
-          ? t('Claude Code 登录态已过期，请在终端执行 claude auth login 重新登录后重试')
-          : t('{0} 执行失败 (exit {1})，请检查原客户端', TOOL_LABELS[input.tool], code ?? '—')
+        error = formatGenericCliExitError(input.tool, code, stderrText)
       }
       finish(error)
       this.deps.onTurnCompleted?.(input.tool, input.sessionId, outcome, turnOrigin)
@@ -899,12 +923,11 @@ export class SessionChatService {
       } else if (tool === 'claude-code' && claudeStream.isFailed()) {
         error = claudeStream.getError() || t('{0} 执行失败 (exit {1})，请检查原客户端', TOOL_LABELS[tool], finalMeta.exitCode ?? '—')
         outcome.resultError = error
+      } else if (tool === 'codex' && finalMeta.exitCode !== 0 && isCodexActiveWriterConflict(stderrText)) {
+        error = formatCodexActiveWriterError()
+        outcome.resultError = error
       } else if (finalMeta.exitCode !== 0 && stdoutLen === 0) {
-        const authExpired = tool === 'claude-code' &&
-          /authentication_failed|oauth.*expired|failed to authenticate|\b401\b/i.test(stderrText)
-        error = authExpired
-          ? t('Claude Code 登录态已过期，请在终端执行 claude auth login 重新登录后重试')
-          : t('{0} 执行失败 (exit {1})，请检查原客户端', TOOL_LABELS[tool], finalMeta.exitCode ?? '—')
+        error = formatGenericCliExitError(tool, finalMeta.exitCode, stderrText)
       }
       finish(error)
       this.deps.onTurnCompleted?.(tool, sessionId, outcome, turnOrigin)

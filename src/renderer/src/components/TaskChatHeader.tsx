@@ -152,7 +152,7 @@ export function TaskChatLiveStatus({
                   {liveSkill && t('「{0}」', t(CHAT_SKILLS[liveSkill].label))}
                   {streamingText
                     ? t('正在生成回复…')
-                    : liveSteps.some(step => step.status === 'running')
+                    : liveSteps.some(step => step.status === 'running') || chatState === 'tool'
                       ? t('正在通过本地工具查询与执行...')
                       : t('正在请求 {0} 规划工具调用...', apiModel || 'API')}
                 </>}

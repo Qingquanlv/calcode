@@ -544,6 +544,7 @@ export type HandoffOptionAction =
   | 'replay_comments'
   | 'trigger_start'
   | 'stop_subtask'
+  | 'open_native'
   | 'snooze'
   | 'dismiss'
 

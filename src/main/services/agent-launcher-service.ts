@@ -1,5 +1,13 @@
 import { t } from '../../shared/i18n'
-import { DEFAULT_CLI_BY_TOOL, formatCliToolLabel, LAUNCHER_TOOLS, sessionKey, TOOL_LABELS, type ToolType } from '../../shared/agents'
+import {
+  DEFAULT_CLI_BY_TOOL,
+  formatCliToolLabel,
+  isCodexActiveWriterConflict,
+  LAUNCHER_TOOLS,
+  sessionKey,
+  TOOL_LABELS,
+  type ToolType
+} from '../../shared/agents'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
@@ -283,6 +291,7 @@ export interface FirstTurnOutcome {
 export interface CliFailureDetail {
   summary: string
   isAuthError: boolean
+  isActiveWriterConflict?: boolean
 }
 
 const WORKER_REPORT_RE = /<calcode_worker_report>\s*([\s\S]*?)\s*<\/calcode_worker_report>/gi
@@ -473,7 +482,8 @@ export function extractCliFailureDetail(stderrTail: string, stdoutTail = ''): Cl
         if (summary) {
           return {
             summary,
-            isAuthError: AUTH_ERROR_RE.test(candidate) || AUTH_ERROR_RE.test(String(obj.error ?? ''))
+            isAuthError: AUTH_ERROR_RE.test(candidate) || AUTH_ERROR_RE.test(String(obj.error ?? '')),
+            isActiveWriterConflict: isCodexActiveWriterConflict(candidate)
           }
         }
       }
@@ -495,7 +505,9 @@ export function extractCliFailureDetail(stderrTail: string, stdoutTail = ''): Cl
     if (summary) {
       return {
         summary,
-        isAuthError: AUTH_ERROR_RE.test(prioritized) || AUTH_ERROR_RE.test(stderrTail)
+        isAuthError: AUTH_ERROR_RE.test(prioritized) || AUTH_ERROR_RE.test(stderrTail),
+        isActiveWriterConflict:
+          isCodexActiveWriterConflict(prioritized) || isCodexActiveWriterConflict(stderrTail)
       }
     }
   }

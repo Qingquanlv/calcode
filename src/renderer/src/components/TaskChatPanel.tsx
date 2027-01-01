@@ -6,6 +6,7 @@ import { parseChatControl, type CHAT_SKILLS } from '../../../shared/chat-command
 import { BriefingCard } from './BriefingCard'
 import { ChatHistory, useDraftRecovery } from './ChatHistory'
 import { useSettingsStore } from '../stores/settings-store'
+import { isChatStateBusy, useChatState } from '../stores/chat-state'
 import { useChatGuide, type ChatGuide } from './WorkspaceTips'
 import {
   STREAMDOWN_LINK_SAFETY,
@@ -174,8 +175,11 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const [apiEffort, setApiEffort] = useState<AgentEffortLevel>('default')
   const [apiConfigLoaded, setApiConfigLoaded] = useState(false)
   const [sending, setSending] = useState(false)
+  const serverChatState = useChatState(threadId)
+  const remoteBusy = !sending && isChatStateBusy(serverChatState)
+  const effectiveBusy = sending || remoteBusy
   const { tip, beginTurn } = useChatGuide({
-    tour: chatGuide, visible, provider: selectedProviderId, composer: composerRef, sending,
+    tour: chatGuide, visible, provider: selectedProviderId, composer: composerRef, sending: effectiveBusy,
     onOpenModel: onOpenSettings
   })
   const [liveSkill, setLiveSkill] = useState<keyof typeof CHAT_SKILLS | null>(null)
@@ -202,7 +206,8 @@ export const TaskChatPanel = memo(function TaskChatPanel({
   const manualStopRequestedRef = useRef(false)
   const activeSendKeyRef = useRef<string | null>(null)
   const sendingRef = useRef(false)
-  sendingRef.current = sending
+  sendingRef.current = effectiveBusy
+  const wasRemoteBusyRef = useRef(false)
   const dispatchQueuedTurnRef = useRef<(turn: QueuedChatTurn) => void>(() => {})
   const executeSendTurnRef = useRef<(options: {
     overrideText?: string
@@ -597,6 +602,46 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     }
   }, [refreshHistory, threadId])
 
+  useEffect(() => {
+    if (remoteBusy) {
+      wasRemoteBusyRef.current = true
+      setError((prev) => (prev === t('上一条消息正在处理，请稍候') ? null : prev))
+      return
+    }
+    if (!wasRemoteBusyRef.current) return
+    wasRemoteBusyRef.current = false
+    if (sending) return
+    setLiveSteps([])
+    setLiveSkill(null)
+    setLiveStage(null)
+    streamBufferRef.current?.reset()
+    setStreamingText('')
+    refreshHistory()
+    refreshMemoryStatus()
+
+    const wasManualStop = manualStopRequestedRef.current
+    manualStopRequestedRef.current = false
+    const latestQueue = getThreadQueue(queuesRef.current, MAIN_QUEUE_KEY)
+    if (wasManualStop) {
+      if (latestQueue.items.length > 0) {
+        commitQueues(setThreadQueuePaused(queuesRef.current, MAIN_QUEUE_KEY, true))
+      }
+      return
+    }
+    if (!latestQueue.paused && latestQueue.items.length > 0) {
+      if (!selectedProviderIdRef.current) {
+        commitQueues(setThreadQueuePaused(queuesRef.current, MAIN_QUEUE_KEY, true))
+        onOpenSettings()
+      } else {
+        const { map: nextMap, next } = dequeueNextTurn(queuesRef.current, MAIN_QUEUE_KEY)
+        if (next) {
+          commitQueues(nextMap)
+          dispatchQueuedTurnRef.current(next)
+        }
+      }
+    }
+  }, [remoteBusy, sending, refreshHistory, refreshMemoryStatus, commitQueues, onOpenSettings])
+
   const executeSendTurn = async (options: {
     overrideText?: string
     fromComposer?: boolean
@@ -958,7 +1003,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     } catch (err) {
       setError(formatIpcError(err, t('停止请求失败')))
     }
-  }, [commitQueues])
+  }, [commitQueues, threadId])
 
   const handleCancelComposer = useCallback(() => {
     void handleCancel()
@@ -1080,14 +1125,14 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       {/* Chat Messages */}
       <ChatHistory
         active={visible}
-        sending={sending}
+        sending={effectiveBusy}
         scrollContextKey={threadId ?? "main"}
         prependAnchorKey={renderedMessages[0]?.id}
         tailAnchorKey={renderedMessages[renderedMessages.length - 1]?.id}
         className="chat-history-body px-3.5 py-4 space-y-4 text-[14px] leading-[1.6]"
       >
         {activeMessagePool.length === 0 ? (
-          loadingHistory && !sending && !error ? (
+          loadingHistory && !effectiveBusy && !error ? (
             <div
               role="status"
               aria-busy="true"
@@ -1098,7 +1143,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
               <span>{t('加载中…')}</span>
             </div>
           ) : (
-            <TaskChatEmptyState sending={sending} onSelectStarter={handleSelectStarter} />
+            <TaskChatEmptyState sending={effectiveBusy} onSelectStarter={handleSelectStarter} />
           )
         ) : (
           <>
@@ -1118,7 +1163,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
 
         <TaskChatLiveStatus
           threadId={threadId}
-          sending={sending}
+          sending={effectiveBusy}
           streamingText={streamingText}
           liveStage={liveStage}
           liveSkill={liveSkill}
@@ -1157,7 +1202,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
       >
         <TaskChatQueueStrip
           queue={currentQueue}
-          sending={sending}
+          sending={effectiveBusy}
           onResume={handleResumeQueue}
           onClear={handleClearQueue}
           onMoveUp={handleMoveQueuedUp}
@@ -1170,7 +1215,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           ref={composerRef}
           visible={visible}
           tabHidden={tabHidden}
-          sending={sending}
+          sending={effectiveBusy}
           rows={rows}
           attachedRows={attachedRows}
           attachedEvents={attachedEvents}
@@ -1223,7 +1268,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
           locale={locale}
           selectedProviderId={selectedProviderId}
           apiModel={apiModel}
-          sending={sending}
+          sending={effectiveBusy}
           onMemoryStatusChange={setMemoryStatus}
           onClose={closeMemoryModal}
         />

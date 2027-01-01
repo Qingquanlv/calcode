@@ -838,6 +838,18 @@ export function TriageInboxPanel({
       case 'stop_subtask':
         await handleStopSubtask(item, meta)
         return
+      case 'open_native':
+        if (item.rowId) {
+          onOpenNativeByRowId(item.rowId)
+        } else if (item.tool !== 'event') {
+          void window.api.openNativeApp?.({
+            tool: item.tool,
+            sessionId: item.sessionId,
+            sessionTitle: item.taskTitle,
+            cwd: item.cwd
+          })
+        }
+        return
       case 'snooze':
         await handleSnooze(item, 30)
         return
@@ -912,6 +924,12 @@ export function TriageInboxPanel({
     if (chosenOption.action === 'send_error' || chosenOption.action === 'replay_comments') {
       return {
         label: t('确认 {0} 并带回 {1} 执行', chosenOption.key, activeToolMeta.shortLabel),
+        tone: 'brand' as const
+      }
+    }
+    if (chosenOption.action === 'open_native') {
+      return {
+        label: t('确认 {0}（打开 {1} 原客户端）', chosenOption.key, activeToolMeta.shortLabel),
         tone: 'brand' as const
       }
     }

@@ -1,4 +1,24 @@
+import { t } from './i18n'
 import { isWindowsAbsolutePath } from './platform'
+
+const CODEX_ACTIVE_WRITER_RE = /already has an active writer|thread-store conflict/i
+
+export const CODEX_ACTIVE_WRITER_ERROR_KEY =
+  '会话正在 Codex 原客户端打开中，请先关闭原窗口或切换会话' as const
+
+export function formatCodexActiveWriterError(): string {
+  return t(CODEX_ACTIVE_WRITER_ERROR_KEY)
+}
+
+export function isCodexActiveWriterConflict(text: string | null | undefined): boolean {
+  if (!text) return false
+  if (CODEX_ACTIVE_WRITER_RE.test(text)) return true
+  return (
+    text.includes(CODEX_ACTIVE_WRITER_ERROR_KEY) ||
+    text.includes(t(CODEX_ACTIVE_WRITER_ERROR_KEY)) ||
+    /currently open in the Codex app/i.test(text)
+  )
+}
 
 // Key order is also the display order for automatic matches on the board.
 export const TOOL_LABELS = {

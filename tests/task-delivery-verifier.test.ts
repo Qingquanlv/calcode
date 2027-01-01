@@ -1491,4 +1491,40 @@ if (mode === 'active') {
     const afterCommit = await getWorktreeSummary(worktreePath, 'main')
     expect(afterCommit.aheadCount).toBe(1)
   }, 15_000)
+
+  it('records a friendly Codex active-writer lock error instead of raw thread-store conflict stderr', async () => {
+    const db = new AppCacheDb(':memory:')
+    const workTaskService = new WorkTaskService({ cache: db })
+    const created = workTaskService.createScheduledTask({
+      title: 'Resume locked Codex thread',
+      agentTool: 'codex',
+      autoCreateSession: true,
+      startAt: Date.now(),
+      endAt: Date.now() + 45 * 60_000
+    })
+    db.updateCalendarAutomationRuntime(created.event.eventId, {
+      status: 'created',
+      runState: 'running',
+      createdSessionId: 'sess-codex-locked-1'
+    })
+
+    const verifier = new TaskDeliveryVerifier({ cache: db, workTaskService })
+    const updated = await verifier.verifySubtaskAfterTurn(
+      created.event.eventId,
+      {
+        exitCode: 1,
+        signal: null,
+        stdoutTail: '',
+        stderrTail:
+          'ERROR codex_core::session::session: failed to initialize thread persistence: thread-store conflict: thread sess-codex-locked-1 already has an active writer\n' +
+          'Error: thread/resume: thread/resume failed: thread sess-codex-locked-1 already has an active writer (code -32600)',
+        isTransientError: false
+      },
+      { origin: 'manual_chat' }
+    )
+
+    expect(updated?.runState).toBe('failed')
+    expect(updated?.lastError).toBe('会话正在 Codex 原客户端打开中，请先关闭原窗口或切换会话')
+    db.close()
+  })
 })
