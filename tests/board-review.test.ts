@@ -13,6 +13,7 @@ import {
   buildKpiDiagnosisPrompt,
   buildReviewHandoffPrompt,
   buildReviewRecommendationsHandoffPrompt,
+  dashboardOverview,
   scopeDashboard
 } from '../src/renderer/src/utils/dashboard-review'
 import { extractReviewRecommendations } from '../src/shared/review-recommendations'
@@ -379,7 +380,7 @@ describe('dashboard inline review & main chat handoff', () => {
     expect(tomorrow).toContain('52%')
   })
 
-  it('distinguishes current status from period delivery and keeps review collapsed in both languages', async () => {
+  it('renders the collapsed execution report bar without priority decisions or period delivery summary in both languages', async () => {
     const { DashboardInlineReview } = await vi.importActual<{
       DashboardInlineReview: ComponentType<Record<string, unknown>>
     }>('../src/renderer/src/components/ReviewDrawer')
@@ -392,58 +393,59 @@ describe('dashboard inline review & main chat handoff', () => {
             subtasks: [sampleDashboardSnapshot.subtasks[0], { ...sampleDashboardSnapshot.subtasks[1], completedAt: -1 }]
           },
           now: 300_000,
-          onSendToMainChat: () => {},
-          onJumpToSubtask: () => {}
+          onSendToMainChat: () => {}
         })
       )
     const zh = render()
     expect(zh).toContain('aria-expanded="false"')
-    expect(zh).toContain('复盘报告')
+    expect(zh).toContain('执行报告')
+    expect(zh).not.toContain('复盘报告')
     expect(zh).toContain('查看复盘')
     expect(zh).toContain('任务完成')
     expect(zh).toContain('1 / 2')
     expect(zh).toContain('(50%)')
     expect(zh).not.toContain('标签 / 任务')
-    expect(zh).toContain('期内任务交付')
-    expect(zh).toContain('0 / 目标 20 项')
-    expect(zh).toContain('回复反问')
-    expect(zh).toContain('超期未完成')
-    expect(zh).toContain('计划 / AI 活跃')
-    expect(zh).toContain('2.0h / 1.0h')
+    expect(zh).not.toContain('优先处理')
+    expect(zh).not.toContain('期内任务交付')
     expect(zh).toContain('阻塞 / 待审')
     expect(zh).toContain('1 / 0')
-    expect(zh).toContain('1.2M · $1.80')
     expect(zh).not.toContain('预算 $60')
     expect(zh).not.toContain('role="dialog"')
 
     setLanguagePreference('en')
     const en = render()
     expect(en).toContain('aria-expanded="false"')
-    expect(en).toContain('Review report')
+    expect(en).toContain('Execution report')
+    expect(en).not.toContain('Review report')
     expect(en).toContain('Tasks completed')
     expect(en).toContain('1 / 2')
-    expect(en).toContain('Planned / AI active')
     expect(en).toContain('Blocked / review')
-    expect(en).toContain('Tokens / cost')
-    expect(en).toContain('Tasks delivered this period')
-    expect(en).toContain('Reply to question')
+    expect(en).not.toContain('Next action')
+    expect(en).not.toContain('Tasks delivered this period')
     expect(en).not.toMatch(/[\u4e00-\u9fff]/)
     expect(en).not.toContain('查看复盘')
   })
 
   it('distinguishes empty, cancelled, finished and ongoing selections without fake spending or urgent actions', async () => {
-    const { DashboardInlineReview } = await vi.importActual<{
-      DashboardInlineReview: ComponentType<Record<string, unknown>>
-    }>('../src/renderer/src/components/ReviewDrawer')
-    const render = (subtasks: DashboardSnapshot['subtasks'], tasks: DashboardSnapshot['tasks'] = []) =>
-      renderToStaticMarkup(createElement(DashboardInlineReview, {
-        snapshot: {
-          ...sampleDashboardSnapshot, subtasks, tasks,
-          tokenBreakdown: { ...sampleDashboardSnapshot.tokenBreakdown, totalTokens: 0 },
-          summary: { ...sampleDashboardSnapshot.summary, totalCostUsd: 0 }
-        },
-        now: 300_000, onJumpToSubtask: vi.fn(), onInspect: vi.fn(), onClearFilters: vi.fn()
+    const { DashboardDecisions } = await vi.importActual<{
+      DashboardDecisions: ComponentType<Record<string, unknown>>
+    }>('../src/renderer/src/components/DashboardDecisions')
+    const render = (subtasks: DashboardSnapshot['subtasks'], tasks: DashboardSnapshot['tasks'] = []) => {
+      const snapshot = {
+        ...sampleDashboardSnapshot,
+        subtasks,
+        tasks,
+        tokenBreakdown: { ...sampleDashboardSnapshot.tokenBreakdown, totalTokens: 0 },
+        summary: { ...sampleDashboardSnapshot.summary, totalCostUsd: 0 }
+      }
+      return renderToStaticMarkup(createElement(DashboardDecisions, {
+        snapshot,
+        local: dashboardOverview(snapshot),
+        onJumpToSubtask: vi.fn(),
+        onInspect: vi.fn(),
+        onClearFilters: vi.fn()
       }))
+    }
     const [task, done] = sampleDashboardSnapshot.subtasks
     expect(render([])).toContain('当前筛选范围内没有任务')
     expect(render([{ ...task, status: 'cancelled' }])).toContain('所选范围内的任务均已取消')
@@ -537,7 +539,7 @@ describe('dashboard inline review & main chat handoff', () => {
     const sharedKeys = [
       '效能',
       '任务',
-      '复盘报告',
+      '执行报告',
       '查看复盘',
       'AI 昨日日报',
       'AI 今日当前时段汇总',

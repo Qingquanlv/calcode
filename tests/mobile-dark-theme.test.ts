@@ -121,25 +121,6 @@ it('keeps mobile dashboard review markdown, handoff, and custom range controls r
       <div class="mw mobile-dashboard">
         <button class="md-custom-pill"><span>2026/12/26 – 2026/12/30</span></button>
         <section class="md-review-card">
-          <div class="md-decisions">
-            <div class="md-decision-top">
-              <div class="md-decision-head">
-                <span class="md-decision-head-title"><strong>Priority</strong></span>
-                <button class="md-decision-link">Open 2</button>
-              </div>
-              <div class="md-decision-main">
-                <div class="md-decision-title">Fix layout</div>
-                <button class="md-decision-cta">Inspect</button>
-              </div>
-              <div class="md-decision-filters">
-                <button data-tone="coral"><span>Error</span><b>1</b></button>
-              </div>
-            </div>
-            <div class="md-decision-delivery">
-              <div class="md-decision-delivery-head"><span>Delivery</span><b>2 / 5</b></div>
-              <div class="md-decision-stat-row"><span>Token</span><b>400K</b></div>
-            </div>
-          </div>
           <div class="md-review-body">
             <div class="md-review-markdown markdown-body">
               <div class="chat-markdown">
@@ -155,11 +136,6 @@ it('keeps mobile dashboard review markdown, handoff, and custom range controls r
     </div>`
   checkText('.md-custom-pill')
   expect(window.getComputedStyle(document.querySelector('.md-custom-pill')!).display).toBe('flex')
-  checkText('.md-decision-title', '.md-review-card')
-  checkText('.md-decision-link', '.md-review-card')
-  checkText('.md-decision-cta')
-  checkText('.md-decision-filters button')
-  checkText('.md-decision-delivery-head b', '.md-review-card')
   checkText('.md-review-markdown h2', '.md-review-markdown')
   checkText('.md-review-markdown p', '.md-review-markdown')
   checkText('.md-review-markdown th')

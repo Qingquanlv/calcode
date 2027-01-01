@@ -423,7 +423,7 @@ export default {
   '目标数值': 'Target value',
   '保存目标': 'Save target',
   '输入 {0} · 输出 {1} · 缓存 {2}': 'In {0} · Out {1} · Cached {2}',
-  '复盘报告': 'Review report',
+  '执行报告': 'Execution report',
   'AI 昨日日报': 'AI yesterday report',
   'AI 今日当前时段汇总': 'AI today so far',
   '生成 AI 昨日工作日报': 'Generate AI yesterday report',

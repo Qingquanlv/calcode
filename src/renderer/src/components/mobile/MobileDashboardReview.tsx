@@ -1,49 +1,30 @@
-import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowDown,
   ArrowUpRight,
   CalendarClock,
   ChevronRight,
   ChevronUp,
   FileText,
-  ListChecks,
   LoaderCircle,
-  Sparkles,
-  Target
+  Sparkles
 } from 'lucide-react'
-import { formatSubtaskSessionLabel } from '../../../../shared/dashboard-completion'
 import { pad2 } from '../../../../shared/format'
 import { getLocale, t } from '../../../../shared/i18n'
 import { reviewTotals } from '../../../../shared/review-totals'
-import { UNAVAILABLE_SESSION_LABEL } from '../../../../shared/session-status'
 import type {
   DashboardSnapshot,
-  DashboardSubtaskRow,
   GanttRow,
   ReviewFactsSnapshot,
   ReviewRange,
   ReviewReport
 } from '../../../../shared/types'
 import {
-  formatCost,
-  formatDurationCompact,
-  formatHours,
-  formatTokens
-} from '../../utils/dashboard-format'
-import {
   buildReviewRecommendationsHandoffPrompt,
-  dashboardOverview,
-  type DashboardOverview
+  dashboardOverview
 } from '../../utils/dashboard-review'
-import {
-  isOpenOverdue,
-  resolveSubtaskDisplay,
-  type DashboardSubtaskStatusFilter
-} from '../../utils/dashboard-subtasks'
 import { formatDateTimeShort, formatDurationChinese as duration } from '../../utils/gantt-math'
-import { STATUS_META, TOOL_META } from '../../utils/ui-tokens'
+import { TOOL_META } from '../../utils/ui-tokens'
 import { MarkdownContent } from '../MarkdownRenderer'
-import { taskStyles } from './mobile-tasks'
 
 function formatLocalDayKey(ms: number): string {
   const d = new Date(ms)
@@ -140,221 +121,11 @@ function MobileReviewSources({
   )
 }
 
-function MobileDashboardDecisions({
-  snapshot,
-  local,
-  onInspect,
-  onJumpToSubtask,
-  onClearFilters
-}: {
-  snapshot: DashboardSnapshot
-  local: DashboardOverview
-  onInspect?: (filter: DashboardSubtaskStatusFilter) => void
-  onJumpToSubtask?: (subtask: DashboardSubtaskRow) => void
-  onClearFilters?: () => void
-}) {
-  const { subDone, targets } = snapshot.summary
-  const hasUsage = local.totalTokens > 0 || local.estimatedCostUsd > 0
-  const next = local.unfinished[0]
-  const deliveryTarget = Math.max(1, targets.subtaskDelivery)
-  const deliveryPct = Math.min(100, (subDone / deliveryTarget) * 100)
-
-  let nextActionBody: ReactNode
-  if (!next || next.status === 'cancelled' || next.status === 'completed') {
-    const empty = !snapshot.subtasks.length
-    const openElsewhere =
-      local.subtaskCount > 0 && snapshot.tasks.some((task) => task.status === 'in_progress')
-    nextActionBody = (
-      <div className="md-decision-empty">
-        <div className="min-w-0 flex-1">
-          <div className="md-decision-title">
-            {empty
-              ? t('当前筛选范围内没有任务')
-              : local.subtaskCount
-                ? t('当前筛选内的有效任务均已完成')
-                : t('所选范围内的任务均已取消')}
-          </div>
-          {empty && <p className="md-decision-sub">{t('试试其他时段、标签或智能体。')}</p>}
-          {openElsewhere && (
-            <p className="md-decision-sub">{t('同一标签下，其他智能体仍有未完成任务。')}</p>
-          )}
-        </div>
-        <div className="md-decision-empty-actions">
-          {(empty || openElsewhere) && onClearFilters && (
-            <button
-              type="button"
-              data-mobile-decisions-clear=""
-              className="md-decision-link"
-              onClick={onClearFilters}
-            >
-              {t('清除筛选条件')}
-            </button>
-          )}
-          {!empty && onInspect && (
-            <button
-              type="button"
-              data-mobile-decisions-all=""
-              className="md-decision-link"
-              onClick={() => onInspect('all')}
-            >
-              <span>{t('全部任务')}</span>
-              <ArrowDown size={13} />
-            </button>
-          )}
-        </div>
-      </div>
-    )
-  } else {
-    const { primary, visibleSessions, jumpTarget } = resolveSubtaskDisplay(next, 'open')
-    const future =
-      next.status === 'unlinked' &&
-      next.plannedStartAt != null &&
-      next.plannedStartAt > snapshot.generatedAt
-    const monitoring = future || (next.status === 'answering' && !next.overdueMs)
-    const unavailable = next.status === 'unlinked' && primary.bindingSource === 'unavailable'
-    const actionLabel = {
-      error: t('排查报错'),
-      questioning: t('回复反问'),
-      answered: t('核对结果'),
-      answering: t('查看进度'),
-      unlinked: unavailable ? t('检查关联') : t('查看排期')
-    }[next.status]
-    const statusTone = taskStyles[next.status].tone
-    const errors = local.blockers.filter((s) => s.status === 'error').length
-    const filters = [
-      ['error', STATUS_META.error.label, errors, taskStyles.error.tone],
-      ['questioning', STATUS_META.questioning.label, local.blockerCount - errors, taskStyles.questioning.tone],
-      ['answered', STATUS_META.answered.label, local.reviewPendingCount, taskStyles.answered.tone],
-      ['overdue', t('超期未完成'), local.unfinished.filter(isOpenOverdue).length, 'coral']
-    ] as const
-
-    nextActionBody = (
-      <>
-        <div className="md-decision-head">
-          <span className="md-decision-head-title">
-            <ListChecks size={15} style={{ color: 'var(--brand)' }} />
-            <strong>{monitoring ? t('当前进展') : t('优先处理')}</strong>
-          </span>
-          <button
-            type="button"
-            data-mobile-decisions-open=""
-            disabled={!onInspect}
-            onClick={() => onInspect?.('open')}
-            className="md-decision-link"
-          >
-            <span>{t('未完成 {0} 项', local.unfinished.length)}</span>
-            {onInspect && <ArrowDown size={13} />}
-          </button>
-        </div>
-
-        <div className="md-decision-main">
-          <div className="min-w-0 flex-1">
-            <div className="md-decision-title">{next.title}</div>
-            <div className="md-decision-meta">
-              <span data-tone={statusTone} style={{ color: 'var(--tone)', fontWeight: 600 }}>
-                {unavailable
-                  ? t(UNAVAILABLE_SESSION_LABEL)
-                  : future
-                    ? t('尚未到计划时间')
-                    : STATUS_META[next.status].label}
-              </span>
-              {next.priority && <span>{next.priority}</span>}
-              {next.overdueMs > 0 && (
-                <span data-tone="coral" style={{ color: 'var(--tone)' }}>
-                  {t('超期 {0}', formatDurationCompact(next.overdueMs))}
-                </span>
-              )}
-              {future && <span>{formatDateTimeShort(next.plannedStartAt ?? null)}</span>}
-              {primary.tool && <span>{formatSubtaskSessionLabel(primary, visibleSessions)}</span>}
-              <span className="truncate">{next.taskGroupName || t('无标签')}</span>
-            </div>
-          </div>
-          {onJumpToSubtask && (
-            <button
-              type="button"
-              data-mobile-decisions-cta=""
-              onClick={() => onJumpToSubtask(jumpTarget)}
-              className="md-decision-cta"
-            >
-              <span>{actionLabel}</span>
-              <ArrowUpRight size={14} />
-            </button>
-          )}
-        </div>
-
-        <div className="md-decision-filters">
-          {filters.map(([filter, label, count, tone]) => (
-            <button
-              key={filter}
-              type="button"
-              data-mobile-decisions-filter={filter}
-              data-tone={count ? tone : undefined}
-              disabled={!count || !onInspect}
-              onClick={() => onInspect?.(filter)}
-            >
-              <span>{label}</span>
-              <b style={count ? { color: 'var(--tone)' } : undefined}>{count}</b>
-            </button>
-          ))}
-        </div>
-      </>
-    )
-  }
-
-  return (
-    <div className="md-decisions" data-mobile-dashboard-decisions="">
-      <div className="md-decision-top">{nextActionBody}</div>
-      <div className="md-decision-delivery">
-        <div className="md-decision-delivery-head">
-          <span className="md-decision-head-title">
-            <Target size={14} style={{ color: 'var(--brand)' }} />
-            <strong>{t('期内任务交付')}</strong>
-          </span>
-          <b className="tabular-nums">
-            {local.subtaskCount
-              ? t('{0} / 目标 {1} 项', subDone, targets.subtaskDelivery)
-              : '—'}
-          </b>
-        </div>
-        {local.subtaskCount > 0 && (
-          <div className="md-decision-bar" aria-hidden="true">
-            <span style={{ width: `${deliveryPct}%` }} />
-          </div>
-        )}
-        <div className="md-decision-stat-row">
-          <span>{t('计划 / AI 活跃')}</span>
-          <b className="tabular-nums">
-            {local.subtaskCount
-              ? `${formatHours(local.plannedMs)} / ${formatHours(local.activeAiMs)}`
-              : '—'}
-          </b>
-        </div>
-        <div className="md-decision-stat-row">
-          <span>{t('Token / 花费')}</span>
-          <span className="tabular-nums">
-            {hasUsage && snapshot.tokenBreakdown.hasEstimated && (
-              <span className="mr-1">{t('含估算')}</span>
-            )}
-            <b>
-              {hasUsage
-                ? `${formatTokens(local.totalTokens)} · ${formatCost(local.estimatedCostUsd)}`
-                : t('无用量样本')}
-            </b>
-          </span>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export interface MobileDashboardReviewProps {
   snapshot: DashboardSnapshot
   now: number
   boardRows?: GanttRow[]
   isReadOnly?: boolean
-  onInspect?: (filter: DashboardSubtaskStatusFilter) => void
-  onJumpToSubtask?: (subtask: DashboardSubtaskRow) => void
-  onClearFilters?: () => void
   onSelectRow?: (row: GanttRow) => void
   onOpenMainChat?: (draftText?: string) => void
 }
@@ -364,9 +135,6 @@ export function MobileDashboardReview({
   now,
   boardRows = [],
   isReadOnly = false,
-  onInspect,
-  onJumpToSubtask,
-  onClearFilters,
   onSelectRow,
   onOpenMainChat
 }: MobileDashboardReviewProps) {
@@ -498,17 +266,10 @@ export function MobileDashboardReview({
 
   return (
     <section
-      aria-label={t('复盘报告')}
+      aria-label={t('执行报告')}
       data-mobile-dashboard-review=""
       className="md-review-card"
     >
-      <MobileDashboardDecisions
-        snapshot={snapshot}
-        local={local}
-        onInspect={onInspect}
-        onJumpToSubtask={onJumpToSubtask}
-        onClearFilters={onClearFilters}
-      />
       <button
         type="button"
         data-mobile-review-toggle=""
@@ -518,7 +279,7 @@ export function MobileDashboardReview({
       >
         <span className="md-review-toggle-title">
           <FileText size={16} style={{ color: 'var(--brand)' }} />
-          <strong>{t('复盘报告')}</strong>
+          <strong>{t('执行报告')}</strong>
         </span>
         <span className="md-review-toggle-stats">
           <span>
@@ -546,7 +307,7 @@ export function MobileDashboardReview({
 
       {expanded && (
         <div className="md-review-body">
-          <div className="md-review-tabs" role="group" aria-label={t('复盘报告')}>
+          <div className="md-review-tabs" role="group" aria-label={t('执行报告')}>
             {tabs.map((tab) => (
               <button
                 key={tab.id}

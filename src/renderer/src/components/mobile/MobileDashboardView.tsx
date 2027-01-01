@@ -159,15 +159,6 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
   const [error, setError] = useState<string | null>(null)
   const requestId = useRef(0)
   const lastRefreshNonce = useRef(refreshNonce)
-  const dimensionsRef = useRef<HTMLElement | null>(null)
-
-  const inspectTasks = useCallback((filter: DashboardSubtaskStatusFilter) => {
-    setDim('subtask')
-    setStatusFilter(filter)
-    requestAnimationFrame(() => {
-      dimensionsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    })
-  }, [])
 
   const loadSnapshot = useCallback(async () => {
     const id = ++requestId.current
@@ -561,17 +552,6 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
                 now={nowMs ?? snapshot.generatedAt}
                 boardRows={boardRows}
                 isReadOnly={isReadOnly}
-                onInspect={inspectTasks}
-                onJumpToSubtask={onSelectSubtask}
-                onClearFilters={
-                  selectedTaskGroup !== null || toolFilter !== 'all'
-                    ? () => {
-                        setSelectedTaskGroup(null)
-                        setToolFilter('all')
-                        setStatusFilter('open')
-                      }
-                    : undefined
-                }
                 onSelectRow={onSelectRow}
                 onOpenMainChat={onOpenMainChat}
               />
@@ -653,7 +633,7 @@ export function MobileDashboardView(props: MobileDashboardViewProps) {
             </section>
 
             <div className="divider mt-3" />
-            <section ref={dimensionsRef} className="sectionwrap pt-2">
+            <section className="sectionwrap pt-2">
               <div className="views" data-mobile-dashboard-dim="">
                 {(
                   [

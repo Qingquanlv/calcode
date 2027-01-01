@@ -113,7 +113,7 @@ Check the prompt, verification command, post-run action and external reply polic
 
 ## Review today to sharpen tomorrow’s plan
 
-In **Insights**, filter by date range, tag and agent to inspect deliveries, concurrency, waiting time and estimated cost. The **Tasks completed** and **Blocked / review** counts in the **Review report** bar use those filters and are calculated locally. Opening **View review** or browsing history makes no model request.
+In **Insights**, filter by date range, tag and agent to inspect deliveries, concurrency, waiting time and estimated cost. The **Tasks completed** and **Blocked / review** counts in the **Execution report** bar use those filters and are calculated locally. Opening **View review** or browsing history makes no model request.
 
 **Start with local data.** If there are tasks in the selected period, choose **Send recommendations to main chat** to draft a message with open items and blockers. If you have an AI review, the draft includes its recommendations. Read it and send it yourself. It asks for a calendar preview before changes and separate confirmation before saving lasting rules to memory.
 

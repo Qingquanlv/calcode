@@ -348,7 +348,6 @@ describe('Android dashboard Mac parity & Strategy-1 task completion', () => {
 
     const onOpenMainChat = vi.fn()
     const onSelectRow = vi.fn()
-    const onSelectSubtask = vi.fn()
     const boardRow = {
       rowId: 'task-open::codex::sess-open',
       taskKey: 'task-open',
@@ -372,29 +371,20 @@ describe('Android dashboard Mac parity & Strategy-1 task completion', () => {
           boardRows: [boardRow],
           onOpenMainChat,
           onSelectRow,
-          onSelectSubtask,
           isReadOnly: false
         })
       )
     )
 
-    // Omits redundant Chief-of-Staff briefing and renders Mac-aligned priority decisions + delivery progress above review report
+    // Omits Chief-of-Staff briefing, priority decisions, and period delivery summary; labels report as 执行报告
     expect(host.querySelector('[data-mobile-cos-briefing]')).toBeNull()
-    const decisions = host.querySelector('[data-mobile-dashboard-decisions]')
-    expect(decisions).toBeTruthy()
-    expect(decisions?.textContent).toContain('优先处理')
-    expect(decisions?.textContent).toContain('对齐自定义时间段')
-    expect(decisions?.textContent).toContain('期内任务交付')
-    expect(decisions?.textContent).toContain('2 / 目标 5 项')
+    expect(host.querySelector('[data-mobile-dashboard-decisions]')).toBeNull()
+    expect(host.textContent).not.toContain('优先处理')
+    expect(host.textContent).not.toContain('期内任务交付')
+    expect(host.querySelector('[data-mobile-dashboard-review]')?.textContent).toContain('执行报告')
+    expect(host.querySelector('[data-mobile-dashboard-review]')?.textContent).not.toContain('复盘报告')
 
-    await click('[data-mobile-decisions-cta]')
-    expect(onSelectSubtask).toHaveBeenCalledWith(expect.objectContaining({ taskKey: 'task-open' }))
-
-    await click('[data-mobile-decisions-filter="answered"]')
-    expect(host.querySelector('[data-mobile-dashboard-dim-tab="subtask"]')?.getAttribute('aria-pressed')).toBe('true')
-    expect(host.querySelector('[data-mobile-dashboard-subtasks]')).toBeTruthy()
-
-    // Expand inline review report
+    // Expand inline execution report
     expect(host.querySelector('[data-mobile-dashboard-review]')).toBeTruthy()
     await click('[data-mobile-review-toggle]')
     expect(listReviewReports).toHaveBeenCalledWith({ range: 'today', limit: 7 })

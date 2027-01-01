@@ -20,7 +20,6 @@ import type {
   ReviewRange,
   ReviewReport
 } from '../../../shared/types'
-import { DashboardDecisions, type DashboardDecisionActions } from './DashboardDecisions'
 import {
   dashboardOverview,
   buildReviewRecommendationsHandoffPrompt
@@ -105,7 +104,7 @@ function Sources({ report, rows, open }: {
   )
 }
 
-export interface DashboardInlineReviewProps extends DashboardDecisionActions {
+export interface DashboardInlineReviewProps {
   snapshot: DashboardSnapshot
   now: number
   boardRows?: GanttRow[]
@@ -120,10 +119,7 @@ export function DashboardInlineReview({
   boardRows = [],
   onSelectRow,
   onOpenSettings,
-  onSendToMainChat,
-  onJumpToSubtask,
-  onInspect,
-  onClearFilters
+  onSendToMainChat
 }: DashboardInlineReviewProps) {
   const locale = getLocale()
   const [scope, setScope] = useState<ReviewRange>('today')
@@ -250,22 +246,20 @@ export function DashboardInlineReview({
 
   return (
     <section
-      aria-label={t('复盘报告')}
+      aria-label={t('执行报告')}
       className="@container rounded-xl border border-[#E5E7EB] bg-white overflow-hidden"
     >
-      <DashboardDecisions snapshot={snapshot} local={local} onJumpToSubtask={onJumpToSubtask}
-        onInspect={onInspect} onClearFilters={onClearFilters} />
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className={`w-full cursor-pointer border-t border-[#EBEDF0] bg-[#FAFBFD] hover:bg-[#F3F6FC] focus-visible:outline-offset-[-2px] flex flex-wrap items-center gap-x-5 gap-y-1.5 px-4 py-2.5 text-left text-xs text-text-secondary [&_b]:font-semibold [&_b]:text-text-primary transition-colors ${
-          expanded ? 'border-b' : ''
+        className={`w-full cursor-pointer bg-[#FAFBFD] hover:bg-[#F3F6FC] focus-visible:outline-offset-[-2px] flex flex-wrap items-center gap-x-5 gap-y-1.5 px-4 py-2.5 text-left text-xs text-text-secondary [&_b]:font-semibold [&_b]:text-text-primary transition-colors ${
+          expanded ? 'border-b border-[#EBEDF0]' : ''
         }`}
       >
         <span className="flex items-center gap-2 text-[13px] font-semibold text-text-primary">
           <FileText className="size-4 text-primary" />
-          {t('复盘报告')}
+          {t('执行报告')}
         </span>
         <span className="flex flex-wrap items-baseline gap-x-1.5 @max-[580px]:order-last">
           {t('任务完成')}
