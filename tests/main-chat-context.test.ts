@@ -376,6 +376,40 @@ describe('main chat request boundaries', () => {
     expect(body(1).messages.at(-1).content).toContain('Skill')
   })
 
+  it('recalls recent main chat messages for an explicit empty query and accepts a follow-up search', async () => {
+    for (const [role, content] of [['user', '项目进度'], ['assistant', '等待验收'], ['tool', '内部记录']] as const) {
+      cache.appendChatTranscriptEntry({ sessionId: session.sessionId, turnId: 'previous', role, content, createdAt: now })
+    }
+    fetchFn.mockResolvedValueOnce(tools(call('search_chat_history', { query: '', limit: 8 })))
+      .mockResolvedValueOnce(completion('已查询'))
+      .mockResolvedValueOnce(tools(call('search_chat_history', { query: '验收' })))
+      .mockResolvedValueOnce(completion('已核对'))
+    const first = await service.sendMessage(prompt)
+    const recent = JSON.parse(body(1).messages.at(-1).content)
+    expect(recent).not.toHaveProperty('error')
+    expect(recent.hits.map((h: { snippet: string }) => h.snippet)).toEqual(['等待验收', '项目进度'])
+    expect(first.assistantMessage.toolTrace).toMatchObject([{ name: 'search_chat_history', ok: true }])
+    await service.sendMessage(prompt)
+    expect(JSON.parse(body(3).messages.at(-1).content).hits).toMatchObject([{ snippet: '等待验收' }])
+    expect(service.getChatStates().main).toBe('answered')
+  })
+
+  it.each([{}, { query: null }, { query: '', turnOfSeq: 0 }])(
+    'keeps invalid history arguments %j recoverable without returning recent messages',
+    async args => {
+      const search = vi.spyOn(cache, 'searchChatTranscript')
+      fetchFn.mockResolvedValueOnce(tools(call('search_chat_history', args)))
+        .mockResolvedValueOnce(tools(call('search_chat_history', { query: '进度' })))
+        .mockResolvedValueOnce(completion('已重试'))
+      const { assistantMessage } = await service.sendMessage(prompt)
+      expect(JSON.parse(body(1).messages.at(-1).content)).toHaveProperty('error')
+      expect(search).toHaveBeenCalledTimes(1)
+      expect(search).toHaveBeenCalledWith('进度', expect.anything())
+      expect(assistantMessage.toolTrace).toMatchObject([{ ok: false }, { ok: true }])
+      expect(service.getChatStates().main).toBe('answered')
+    }
+  )
+
   it('expands a previous answer in order without exposing unrelated turns or tool data', async () => {
     const add = (sessionId: string, role: 'user' | 'assistant' | 'tool', content: string) =>
       cache.appendChatTranscriptEntry({ sessionId, turnId: 'same-id', role, content })

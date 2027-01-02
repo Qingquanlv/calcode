@@ -262,14 +262,14 @@ export function pruneToolResultsInMemory(
     if (length <= threshold) continue
     const text = messages[index].content
     if (typeof text !== 'string') continue
-    const marker = `\n...[已裁剪旧工具 ${name} 输出 ${length - head - tail} 字符，检索原文用 search_chat_history(includeTools=true)]...\n`
+    const marker = `\n...[已裁剪旧工具 ${name} 输出 ${length - head - tail} 字符，检索原文用 search_chat_history(query="关键词", includeTools=true)]...\n`
     if (replace(index, headTail(text, head, tail, marker))) softTrimmedCount++
   }
 
   for (const { index, name, length } of tools) {
     if (tokens <= target || index >= protectFrom) break
     if (length <= 160 || name === 'memory_write') continue
-    if (replace(index, `[旧工具输出已清空: ${name} (${length} 字符)，检索原文用 search_chat_history(includeTools=true)]`)) {
+    if (replace(index, `[旧工具输出已清空: ${name} (${length} 字符)，检索原文用 search_chat_history(query="关键词", includeTools=true)]`)) {
       hardClearedCount++
     }
   }

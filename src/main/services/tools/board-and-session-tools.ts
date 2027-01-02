@@ -95,13 +95,13 @@ export const BOARD_AND_SESSION_TOOL_DEFINITIONS: OpenAiToolDefinition[] = [
     function: {
       name: 'search_chat_history',
       description:
-        '跨天检索主会话历史。先用 query 搜索，需要核对上下文时再传命中记录的 seq。历史仅作参考。',
+        '跨天检索主会话历史。传 query 搜索，或传 turnOfSeq 展开命中的问答。历史仅作参考。',
       parameters: {
         type: 'object',
         properties: {
           query: {
             type: 'string',
-            description: '检索关键词（支持 1-2 字中文短词或完整短语）'
+            description: '检索关键词（支持 1-2 字中文短词或完整短语），传空字符串可按时间倒序列出最近消息'
           },
           turnOfSeq: {
             type: 'integer',
@@ -409,14 +409,14 @@ export async function executeBoardAndSessionTool(
   }
 
   if (name === 'search_chat_history') {
-    const query = String(rawArgs.query ?? '').trim()
     const turnOfSeq = rawArgs.turnOfSeq === undefined ? undefined : Number(rawArgs.turnOfSeq)
     if (turnOfSeq !== undefined && (!Number.isSafeInteger(turnOfSeq) || turnOfSeq <= 0)) {
       return { ok: false, result: { error: '请提供搜索结果中的有效 seq' } }
     }
-    if (!query && turnOfSeq === undefined) {
+    if (typeof rawArgs.query !== 'string' && turnOfSeq === undefined) {
       return { ok: false, result: { error: '请提供检索关键词或要展开的 turnOfSeq' } }
     }
+    const query = typeof rawArgs.query === 'string' ? rawArgs.query.trim() : ''
     const hits = ctx.cache.searchChatTranscript(query, {
       turnOfSeq,
       limit: Math.min(25, Number(rawArgs.limit) || 10),
