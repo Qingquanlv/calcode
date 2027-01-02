@@ -1,4 +1,3 @@
-import { BriefingCard } from './BriefingCard'
 import { CheckCircle2, Loader2, Sparkles, XCircle } from 'lucide-react'
 import { t } from '../../../shared/i18n'
 import { CHAT_SKILLS, displaySlash } from '../../../shared/chat-commands'
@@ -29,7 +28,6 @@ export function TaskChatEmptyState({
           <>{t('模型按需调用本地工具与 Agent Skills，也可在输入框敲')} <code className="px-1 py-0.5 rounded bg-[#EAECEF] text-[#1F2329] font-mono">/</code> {t('手动指定')}</>
         </div>
       </div>
-      <BriefingCard compact={false} />
       <div className="space-y-1.5 text-left">
         {STARTER_PROMPTS.map((item) => (
           <button

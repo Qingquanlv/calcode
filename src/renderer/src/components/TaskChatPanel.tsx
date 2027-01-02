@@ -3,7 +3,6 @@ import { AGENT_DEFAULT_MODEL_ID, parseAgentProviderId, supportsCli, toAgentProvi
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { Loader2 } from 'lucide-react'
 import { parseChatControl, type CHAT_SKILLS } from '../../../shared/chat-commands'
-import { BriefingCard } from './BriefingCard'
 import { ChatHistory, useDraftRecovery } from './ChatHistory'
 import { useSettingsStore } from '../stores/settings-store'
 import { isChatStateBusy, useChatState } from '../stores/chat-state'
@@ -1123,7 +1122,6 @@ export const TaskChatPanel = memo(function TaskChatPanel({
 
   return (
     <section className={!isSectionHidden ? 'flex-1 min-h-0 w-full bg-white flex flex-col relative select-none overflow-clip' : 'hidden'}>
-      {!threadId && !isSectionHidden && activeMessagePool.length > 0 && <BriefingCard compact />}
       {/* Chat Messages */}
       <ChatHistory
         active={visible}
