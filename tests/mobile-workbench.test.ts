@@ -1781,6 +1781,23 @@ describe('Android workspace', () => {
     expect(host.textContent).not.toContain('暂未解析到该会话的问答轮次记录')
   })
 
+  it('clears a failed main history read when the next chat update succeeds', async () => {
+    let refresh!: () => void
+    const getTaskChatHistory = vi.fn().mockRejectedValueOnce(new Error('Rate limit exceeded'))
+      .mockResolvedValueOnce([{ id: 'reply', role: 'assistant', content: '已恢复', createdAt: 100 }])
+    await renderChat({ mainChat: true }, {
+      getTaskChatHistory,
+      onTaskChatUpdated: (listener: () => void) => {
+        refresh = listener
+        return () => {}
+      }
+    })
+    expect(host.textContent).toContain('暂时无法读取历史消息')
+    await act(async () => refresh())
+    expect(host.textContent).toContain('已恢复')
+    expect(host.textContent).not.toContain('暂时无法读取历史消息')
+  })
+
   it('supports Android notification settings controls, decision deep-link focus, and GPT-style mobile composer input', async () => {
     const { MobileProfileView } = await vi.importActual<{
       MobileProfileView: ComponentType<Record<string, unknown>>

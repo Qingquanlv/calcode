@@ -1080,7 +1080,7 @@ export class RemoteClientController {
     return key
   }
 
-  private async invokeRpc(channel: string, args: unknown[]): Promise<unknown> {
+  private async invokeRpc(channel: string, args: unknown[], retryHistory = true): Promise<unknown> {
     const host = this.getActiveHost()
     if (!host) {
       throw new RemoteClientError(t('尚未连接桌面端电脑，请先完成配对。'), 401, 'UNPAIRED')
@@ -1162,6 +1162,16 @@ export class RemoteClientController {
       this.lastError = payload?.error || t('协议版本不兼容')
       this.notifyStateChanged()
       throw new RemoteClientError(this.lastError, 426, 'PROTOCOL_MISMATCH')
+    }
+    if (retryHistory && channel === IPC_REQUESTS.getTaskChatHistory &&
+        response.status === 429 && payload?.code === 'RATE_LIMITED') {
+      // The desktop's per-device window is one minute. Never replay a send.
+      const seconds = Number(response.headers.get('retry-after'))
+      if (Number.isInteger(seconds) && seconds > 0 && seconds <= 60) {
+        await new Promise(resolve => setTimeout(resolve, seconds * 1000))
+        assertCurrent()
+        return this.invokeRpc(channel, args, false)
+      }
     }
     if (!response.ok || payload?.ok !== true) {
       throw new RemoteClientError(

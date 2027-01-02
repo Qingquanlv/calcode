@@ -1058,6 +1058,46 @@ describe('CalCode remote access security, pairing, idempotency, SSE & mobile UX'
     expect(handlers.get('revokeAllRemoteDevices')?.()).toEqual({ ok: false, revokedCount: 0 })
   })
 
+  it('retries a rate-limited mobile history read once after Retry-After, never a send', async () => {
+    const limited = () => Response.json({ ok: false, code: 'RATE_LIMITED', error: 'Rate limit exceeded' },
+      { status: 429, headers: { 'retry-after': '2' } })
+    const history = vi.fn().mockImplementationOnce(limited)
+      .mockResolvedValueOnce(Response.json({ ok: true, result: [{ id: 'recent' }] }))
+      .mockImplementation(limited)
+    const send = vi.fn().mockImplementation(limited)
+    const client = new RemoteClientController({
+      storage: createMemoryStorage(),
+      fetchImpl: async (url: string, init: RequestInit) => {
+        if (url.endsWith('task-chat%3Ahistory')) return history(init.body)
+        if (url.endsWith('task-chat%3Asend')) return send()
+        return Response.json({ ok: true, identity: makeIdentity(), ticket: 'ticket' })
+      }
+    })
+    try {
+      await client.addOrSelectHost({
+        baseUrl: 'https://example.test', deviceId: 'fixture', token: 'fixture', identity: makeIdentity()
+      })
+      vi.useFakeTimers()
+      const read = expect(client.api.getTaskChatHistory({ limit: 8 })).resolves.toEqual([{ id: 'recent' }])
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(history).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      await read
+      expect(history.mock.calls[1]).toEqual(history.mock.calls[0])
+
+      const failed = expect(client.api.getTaskChatHistory()).rejects.toMatchObject({ code: 'RATE_LIMITED' })
+      await vi.advanceTimersByTimeAsync(2000)
+      await failed
+      expect(history).toHaveBeenCalledTimes(4)
+      await expect(client.api.sendTaskChatMessage({ text: 'hello' })).rejects.toMatchObject({ status: 429 })
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(client.getSnapshot().status).toBe('connected')
+    } finally {
+      vi.useRealTimers()
+      client.dispose()
+    }
+  })
+
   it.each(['auth', 'ticket', 'rpc'])('ignores a late %s response from the previous desktop', async (stage) => {
     let release!: (res: Response) => void
     const delayed = new Promise<Response>(resolve => { release = resolve })

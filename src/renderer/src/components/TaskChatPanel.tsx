@@ -436,6 +436,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
     if (messagesRef.current.length === 0) setLoadingHistory(true)
     void window.api.getTaskChatHistory({ ...(threadId && {threadId}), limit: INITIAL_HISTORY_LIMIT }).then(history => {
       if (request !== historyRequest.current) return
+      setError(prev => prev === t('暂时无法读取历史消息') ? null : prev)
       const { preservedOlder } = mergeRefreshedChatHistory(messagesRef.current, history)
       setMessages(previous => mergeRefreshedChatHistory(previous, history).messages)
       setHasOlderInDb(prev => (preservedOlder ? prev : history.length >= INITIAL_HISTORY_LIMIT))
@@ -466,6 +467,7 @@ export const TaskChatPanel = memo(function TaskChatPanel({
         beforeMessageId: oldestId
       })
       if (request !== historyRequest.current) return
+      setError(prev => prev === t('暂时无法读取更早的历史消息') ? null : prev)
       setHasOlderInDb(older.length >= HISTORY_PAGE_SIZE)
       if (older.length > 0) {
         setRenderLimit((prev) => prev + Math.min(LOAD_MORE_STEP, older.length))
