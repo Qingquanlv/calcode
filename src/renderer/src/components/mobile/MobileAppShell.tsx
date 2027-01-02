@@ -24,10 +24,10 @@ import {
 } from 'lucide-react'
 import calcodeIcon from '../../assets/calcode.svg'
 import { applySessionUpdate } from '../../utils/session-update'
-import { connectChatStates } from '../../stores/chat-state'
+import { connectChatStates, isChatStateBusy } from '../../stores/chat-state'
 import { useQuotaSnapshot } from '../../hooks/useQuotaSnapshot'
 import { dispatchSessionChatFollowup } from '../SessionDetailDrawer'
-import { singlePlannedBlock } from '../../../../shared/calendar-events'
+import { overlapsRange, singlePlannedBlock } from '../../../../shared/calendar-events'
 import { applyPendingOpsToEvents } from '../../../../shared/calendar-cache'
 import { TOOL_LABELS } from '../../../../shared/agents'
 import { getLanguagePreference, subscribeLanguage, t } from '../../../../shared/i18n'
@@ -243,10 +243,15 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     return () => controller.setConfirmSensitiveHandler(undefined)
   }, [controller, askForConfirmation])
 
-  // Board blocks own the task title and time. Only enrich those blocks with calendar metadata.
-  const { taskEvents, eventById } = useMemo(() => {
+  const anchor = localDay(calendarJumpDateMs ?? nowMs)
+  const today = localDay(nowMs)
+  // Cover whole month grids (six weeks including adjacent months) and the home workspace.
+  const windowStart = Math.min(localDay(today, -14), localDay(anchor, -36))
+  const windowEnd = Math.max(localDay(today, 30), localDay(anchor, 42))
+
+  // Keep standalone calendar entries. Board blocks own the title and time for linked tasks.
+  const { events, eventById } = useMemo(() => {
     const eventById = new Map(calendarEvents.map((event) => [event.eventId, event]))
-    const slots = new Map<string, CalendarEventItem>()
     for (const row of rows) {
       for (const { eventId, startAt, endAt, calendarName } of row.plannedBlocks) {
         if (!eventId || !Number.isFinite(startAt) || !Number.isFinite(endAt)) continue
@@ -262,12 +267,12 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
           isReadOnly: false
         }
         const event = { ...metadata, title: row.taskTitle, startAt, endAt }
-        slots.set(eventId, event)
         eventById.set(eventId, event)
       }
     }
-    return { taskEvents: [...slots.values()], eventById }
-  }, [calendarEvents, rows])
+    const events = [...eventById.values()].filter(event => overlapsRange(event, windowStart, windowEnd))
+    return { events, eventById }
+  }, [calendarEvents, rows, windowStart, windowEnd])
 
   // Live-derived Task Detail target so schedule shifts / SSE updates are never stale
   const detailTarget = useMemo<MobileTaskDetailTarget | null>(() => {
@@ -359,11 +364,6 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
     }
   }, [showPairFlow, snapshot.hosts.length, activeTab, selectedSessionRowId, mainChat])
 
-  const anchor = localDay(calendarJumpDateMs ?? nowMs)
-  const today = localDay(nowMs)
-  // Cover whole month grids (six weeks including adjacent months) and the home workspace.
-  const windowStart = Math.min(localDay(today, -14), localDay(anchor, -36))
-  const windowEnd = Math.max(localDay(today, 30), localDay(anchor, 42))
   const loadSequence = useRef(0)
   const loadedCalendarRangesRef = useRef<Array<{ start: number; end: number }>>([])
   const calendarRangeReqIdRef = useRef(0)
@@ -517,6 +517,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
         .catch(() => undefined)
     })
 
+    // Main chat can commit a standalone draft without changing the board or any automation.
+    const unsubChat = controller.api.onTaskChatState?.((thread, state) => {
+      if (thread === 'main' && !isChatStateBusy(state)) refresh()
+    })
     const unsubAuto = controller.api.onCalendarAutomationUpdated(refresh)
     const unsubResync = controller.onResyncRequired(resyncWithChatState)
     const unsubSession = controller.api.onSessionUpdated((state) => {
@@ -528,6 +532,7 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
       detachChatStates?.()
       unsubBoard()
       unsubTriage()
+      unsubChat?.()
       unsubAuto()
       unsubResync()
       unsubSession()
@@ -1353,7 +1358,8 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             key={focusKey}
             toolbar={toolbar}
             rows={rows}
-            events={taskEvents}
+            events={events}
+            onSelectEvent={(event) => setDetailKey({ eventId: event.eventId })}
             nowMs={nowMs}
             day={anchor}
             view={tasksSubView}
@@ -1378,11 +1384,10 @@ export function MobileAppShell({ controller }: { controller: RemoteClientControl
             onOpenSession={openSessionForRow}
             onToggleCompletion={handleToggleRowCompletion}
             pendingCompletionId={pendingCompletionKey}
-            renderAdvanced={(visible) => {
-              const ids = new Set(visible.flatMap((row) => row.plannedBlocks.map((b) => b.eventId)))
+            renderAdvanced={(visible, visibleEvents) => {
               return (
                 <MobileCalendarView
-                  events={taskEvents.filter((e) => ids.has(e.eventId))}
+                  events={visibleEvents}
                   rows={visible}
                   nowMs={nowMs}
                   isReadOnly={isReadOnly}

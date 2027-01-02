@@ -22,10 +22,13 @@ import { MobileBottomSheet } from './MobileBottomSheet'
 import { MobileCompleteButton } from './MobileCompleteButton'
 import type { MobileTasksSubView } from './MobileAppShell'
 import {
+  calendarProjectLabel,
+  calendarSlots,
   clock,
   dayLabel,
   defaultStatuses,
   emptyFilters,
+  filterStandaloneEvents,
   filterTasks,
   formatStatusSelectionLabel,
   hourSpan,
@@ -35,7 +38,6 @@ import {
   overlaps,
   projectLabel,
   statuses,
-  taskSlots,
   taskStyles,
   taskWeek,
   toggleStatusFilter,
@@ -66,7 +68,8 @@ interface MobileTaskListViewProps {
   onOpenSession: (rowId: string) => void
   onToggleCompletion?: (row: GanttRow) => Promise<boolean> | void
   pendingCompletionId?: string | null
-  renderAdvanced: (rows: GanttRow[]) => ReactNode
+  onSelectEvent: (event: CalendarEventItem) => void
+  renderAdvanced: (rows: GanttRow[], events: CalendarEventItem[]) => ReactNode
 }
 
 export function TaskViewButtons({ view, onView }: Pick<MobileTaskListViewProps, 'view' | 'onView'>) {
@@ -109,6 +112,7 @@ export function MobileTaskListView({
   onFilters,
   onSchedule,
   onSelectRow,
+  onSelectEvent,
   onOpenSession,
   onToggleCompletion,
   pendingCompletionId = null,
@@ -153,10 +157,25 @@ export function MobileTaskListView({
   const nowHour = firstDay === today ? new Date(nowMs).getHours() : -1
   const nowPct =
     firstDay === today && end > firstDay ? ((nowMs - firstDay) / (end - firstDay)) * 100 : null
-  const slots = view === 'calendar' ? taskSlots(scheduled, firstDay, end) : []
+  // Identify ownership before filtering so a hidden task cannot reappear as a calendar-only event.
+  const standalone = useMemo(() => {
+    if (!calendar) return []
+    const owned = new Set(rows.flatMap(row => row.plannedBlocks.map(block => block.eventId)))
+    return events.filter(event => !owned.has(event.eventId))
+  }, [calendar, rows, events])
+  const matchingEvents = filterStandaloneEvents(standalone, filters)
+  const visibleSlots = calendarSlots(calendar ? matching : [], matchingEvents)
+  const weekSlots = [...visibleSlots.values()].filter(({ block }) => overlaps(block, days[0], weekEnd))
+  const slots = weekSlots
+    .filter(({ block }) => overlaps(block, firstDay, end))
+    .sort((a, b) => a.block.startAt - b.block.startAt || a.block.endAt - b.block.endAt)
   const update = (changes: Partial<TaskFilters>) => onFilters({ ...filters, ...changes })
   const projectCounts = new Map<string, number>()
   for (const r of rows) projectCounts.set(projectLabel(r), (projectCounts.get(projectLabel(r)) ?? 0) + 1)
+  for (const event of standalone) {
+    const name = calendarProjectLabel(event)
+    projectCounts.set(name, (projectCounts.get(name) ?? 0) + 1)
+  }
   const selectedStatuses = filters.statuses ?? defaultStatuses
   const allStatusesSelected = isAllStatusesSelected(selectedStatuses)
   const statusChanged = !isDefaultStatusSelection(selectedStatuses)
@@ -498,7 +517,7 @@ export function MobileTaskListView({
           <div className="subbar">
             <button type="button" className="scope-pill" onClick={() => setSheet('project')}>
               <span>
-                {filters.project || t('全部项目')} · {t('{0} 项', matching.length)}
+                {filters.project || t('全部项目')} · {t('{0} 项', matching.length + matchingEvents.length)}
               </span>
               <ChevronDown size={14} />
             </button>
@@ -525,7 +544,7 @@ export function MobileTaskListView({
               <ChevronRight size={16} />
             </button>
             <span className="count">
-              {t('{0} 项', calendar ? new Set(slots.map((s) => s.row.rowId)).size : ganttScheduled.length)}
+              {t('{0} 项', calendar ? slots.length : ganttScheduled.length)}
             </span>
             <button className="link" onClick={() => onDay(today)}>
               {t('今天')}
@@ -543,9 +562,7 @@ export function MobileTaskListView({
             <>
               <div className="week">
                 {days.map((d) => {
-                  const count = scheduled.filter((row) =>
-                    row.plannedBlocks.some((b) => overlaps(b, d, localDay(d, 1)))
-                  ).length
+                  const count = weekSlots.filter(({ block }) => overlaps(block, d, localDay(d, 1))).length
                   return (
                     <button
                       key={d}
@@ -564,11 +581,11 @@ export function MobileTaskListView({
               <div className="schedule">
                 {slots.length
                   ? slots.map(({ row, block }) => {
-                      const state = taskStyles[row.status]
+                      const state = row ? taskStyles[row.status] : taskStyles.unlinked
                       return (
                         <div
-                          key={row.rowId + ':' + block.eventId}
-                          className={'slot' + focus(row)}
+                          key={block.eventId}
+                          className={'slot' + (row ? focus(row) : '')}
                           data-tone={state.tone}
                         >
                           <time>
@@ -589,25 +606,26 @@ export function MobileTaskListView({
                           </time>
                           <span className="rail" />
                           <div className="slotcard">
-                            {completionButton(row)}
-                            <button className="mainline" onClick={() => open(row, block)}>
+                            {row && completionButton(row)}
+                            <button className="mainline" onClick={() => row ? open(row, block) : onSelectEvent(block)}>
                               <span className="lines">
                                 <b
                                   className={
-                                    row.completion || row.status === 'completed'
+                                    row?.completion || row?.status === 'completed'
                                       ? 'is-completed-title'
                                       : undefined
                                   }
                                 >
-                                  {row.taskTitle}
+                                  {row ? row.taskTitle : block.title}
                                 </b>
                                 <small>
-                                  <em>{state.label()}</em>
-                                  {[projectLabel(row), toolLabel(row)].filter(Boolean).join(' · ')}
+                                  <em>{row ? state.label() : t('日程')}</em>
+                                  {row ? [projectLabel(row), toolLabel(row)].filter(Boolean).join(' · ')
+                                    : block.projectName || block.calendarName}
                                 </small>
                               </span>
                             </button>
-                            {session(row)}
+                            {row && session(row)}
                           </div>
                         </div>
                       )
@@ -721,7 +739,7 @@ export function MobileTaskListView({
             </div>
           ))}
       </div>
-      {showAdvanced && renderAdvanced(matching)}
+      {showAdvanced && renderAdvanced(matching, events.filter(event => visibleSlots.has(event.eventId)))}
       <MobileBottomSheet
         isOpen={!!sheet}
         title={sheet === 'filter' ? t('更多筛选条件') : sheet === 'project' ? t('全部项目') : t('未排期')}
@@ -740,7 +758,7 @@ export function MobileTaskListView({
                 }}
               >
                 {name || t('全部项目')}
-                <small>{name ? projectCounts.get(name) : rows.length}</small>
+                <small>{name ? projectCounts.get(name) : rows.length + standalone.length}</small>
               </button>
             ))}
           {sheet === 'unscheduled' && <div className="sectionwrap">{unscheduled.map(listItem)}</div>}

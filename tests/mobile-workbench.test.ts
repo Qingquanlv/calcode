@@ -4,6 +4,7 @@ import type { HTMLButtonElement, HTMLDivElement, HTMLTextAreaElement, Window } f
 import { act, createElement, type ComponentType } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AppCacheDb } from '../src/main/db/app-cache'
 
 declare const window: Window
 const { MobileHomeView, buildHomeOverview } = await vi.importActual<{
@@ -1237,8 +1238,7 @@ describe('Android workspace', () => {
     expect(onOpenMainChat).toHaveBeenCalledWith(expect.stringContaining('研发效能看板'))
   })
 
-  it('uses Scheme A bottom nav with C-position Main Chat CTA, relocated New Task button in Tasks, and Dashboard navigation', async () => {
-
+  function connectedWorkspace() {
     const mockApi = {
       getBoard: vi.fn(async () => ({ rows: [], warnings: [], lastSyncedAt: 100 })),
       listTriageQueue: vi.fn(async () => []),
@@ -1311,7 +1311,7 @@ describe('Android workspace', () => {
       onCalendarAutomationUpdated: vi.fn(() => () => {}),
       onSessionUpdated: vi.fn(() => () => {}),
       onTaskChatProgress: vi.fn(() => () => {}),
-      onTaskChatState: vi.fn(() => () => {}),
+      onTaskChatState: vi.fn((_listener: (thread: string, state: string) => void) => () => {}),
       onTaskChatUpdated: vi.fn(() => () => {}),
       onVoiceInputEvent: vi.fn(() => () => {}),
       getTaskChatStates: vi.fn(async () => ({}))
@@ -1352,6 +1352,97 @@ describe('Android workspace', () => {
       api: mockApi
     }
 
+    return { controller, mockApi }
+  }
+
+  it('shows standalone calendar drafts alongside a simultaneous agent task after a main chat turn', async ({ onTestFinished }) => {
+    const at = (hour: number) => new Date(2027, 0, 2, hour).getTime()
+    const now = vi.spyOn(Date, 'now').mockReturnValue(at(12))
+    onTestFinished(() => now.mockRestore())
+    const db = new AppCacheDb(':memory:')
+    onTestFinished(() => db.close())
+    const draft = (title: string, start: number, end: number) =>
+      db.createLocalCalendarEvent({ title, startAt: at(start), endAt: at(end) })
+    draft('看卷子', 14, 15)
+    draft('沟通卷子的事情', 18, 19)
+    expect(db.listAllTasks()).toHaveLength(0)
+
+    const { controller, mockApi } = connectedWorkspace()
+    const block = db.createLocalCalendarEvent({
+      title: 'Cached title', projectName: 'Work', startAt: at(16), endAt: at(18)
+    })
+    const agent = { ...rows[2], taskTitle: 'Agent review', tool: 'codex', plannedBlocks: [block] }
+    const getCalendarCache = vi.fn(async () => JSON.parse(JSON.stringify(db.getLocalCalendarCache())))
+    Object.assign(mockApi, {
+      getCalendarCache,
+      getBoard: async () => ({ rows: [agent] }),
+      listCalendarEvents: async () => ({ ok: false }),
+      inspectSubtaskDelivery: async () => null
+    })
+    await act(async () => root.render(createElement(MobileAppShell, { controller })))
+    await click('[data-mobile-nav-tab="tasks"]')
+    const titles = () => Array.from(host.querySelectorAll('.schedule .mainline b'), b => b.textContent)
+    expect(titles()).toEqual(['看卷子', 'Agent review', '沟通卷子的事情'])
+    await click('.slot:first-child .mainline')
+    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('看卷子')
+    await click('[role="dialog"] [aria-label="关闭"]')
+
+    const added = draft('确认卷子的事情', 16, 18)
+    expect(added).toMatchObject({ projectName: null, calendarName: '' })
+    expect(db.getCalendarAutomation(added.eventId)).toBeNull()
+    const notify = (state: string) => act(async () => {
+      for (const [listener] of mockApi.onTaskChatState.mock.calls) listener('main', state)
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    getCalendarCache.mockClear()
+    await notify('streaming')
+    expect(getCalendarCache).not.toHaveBeenCalled()
+    await notify('answered')
+    expect(getCalendarCache).toHaveBeenCalledTimes(1)
+    expect(titles()).toEqual(['看卷子', 'Agent review', added.title, '沟通卷子的事情'])
+    expect(host.querySelector('.dayline .count')?.textContent).toContain('4')
+
+    const titlesBeforeGrid = titles()
+    await click('button[aria-label="更多筛选条件"]')
+    const grid = Array.from(host.querySelectorAll<HTMLButtonElement>('button.pick')).find(b =>
+      b.textContent?.includes('时间网格'))
+    await act(async () => grid!.click())
+    const card = (title: string) => host.querySelector<HTMLButtonElement>(`[aria-label="${title} 16:00–18:00"]`)!
+    expect(card(added.title).style.left).not.toBe(card('Agent review').style.left)
+    for (const title of titlesBeforeGrid) expect(host.textContent).toContain(title)
+
+    db.deleteLocalCalendarEvent({ eventId: added.eventId })
+    await notify('answered')
+    expect(card(added.title)).toBeNull()
+    expect(card('Agent review')).toBeTruthy()
+  })
+
+  it('filters standalone events without reviving hidden tasks or adding Gantt rows', async () => {
+    const day = new Date(2027, 0, 2).getTime()
+    const event = {
+      eventId: 'meeting', title: 'Meeting', projectName: null, calendarName: '',
+      startAt: day, endAt: day + 3600_000
+    }
+    const done = { ...event, eventId: 'done', title: 'Hidden task' }
+    const render = async (filters = {}, view = 'calendar') => {
+      await act(async () => root.render(createElement(MobileTaskListView, {
+        day, nowMs: day, view, filters: { ...emptyFilters, ...filters },
+        rows: [{ ...rows[0], status: 'completed', taskTitle: done.title, plannedBlocks: [done] }],
+        events: [event, done]
+      })))
+      return Array.from(host.querySelectorAll('.mainline b, .gtitle'), b => b.textContent)
+    }
+    expect(await render()).toEqual(['Meeting'])
+    expect(await render({ project: '未分组', query: 'meet' })).toEqual(['Meeting'])
+    for (const filters of [{ query: 'other' }, { project: 'Work' }, { tag: 'Work' }, { priority: 'P1' }]) {
+      expect(await render(filters)).toEqual([])
+    }
+    expect(await render({ statuses: ['completed'] })).toEqual(['Hidden task'])
+    expect(await render({}, 'gantt')).toEqual([])
+  })
+
+  it('uses Scheme A bottom nav with C-position Main Chat CTA, relocated New Task button in Tasks, and Dashboard navigation', async () => {
+    const { controller } = connectedWorkspace()
     await act(async () => root.render(createElement(MobileAppShell, { controller })))
 
     // Bottom nav has C-position Main Chat CTA and replaces Sessions tab with Dashboard tab

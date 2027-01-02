@@ -162,12 +162,31 @@ export function overlaps(block: PlannedBlock, start: number, end: number) {
   )
 }
 
-export function taskSlots(rows: GanttRow[], start: number, end: number) {
-  return rows
-    .flatMap((row) =>
-      row.plannedBlocks.filter((block) => overlaps(block, start, end)).map((block) => ({ row, block }))
-    )
-    .sort((a, b) => a.block.startAt - b.block.startAt || a.block.endAt - b.block.endAt)
+export const calendarProjectLabel = (event: CalendarEventItem) => event.projectName || t('未分组')
+
+export function filterStandaloneEvents(events: CalendarEventItem[], filters: TaskFilters) {
+  // A standalone appointment has no tag, priority or session. Treat it as unlinked in the status picker.
+  if (filters.tag || filters.priority || !(filters.statuses ?? defaultStatuses).includes('unlinked')) return []
+  const query = filters.query.trim().toLowerCase()
+  return events.filter(event =>
+    (!filters.project || calendarProjectLabel(event) === filters.project) &&
+    (!query || [event.title, event.projectName, event.calendarName].join(' ').toLowerCase().includes(query))
+  )
+}
+
+type CalendarSlot = { row: GanttRow; block: PlannedBlock } | { row: null; block: CalendarEventItem }
+
+export function calendarSlots(rows: GanttRow[], standalone: CalendarEventItem[]) {
+  const slots = new Map<string, CalendarSlot>()
+  for (const row of rows) {
+    for (const block of row.plannedBlocks) {
+      if (!slots.has(block.eventId)) slots.set(block.eventId, { row, block })
+    }
+  }
+  for (const block of standalone) {
+    slots.set(block.eventId, { row: null, block })
+  }
+  return slots
 }
 
 export function weekSpan(block: PlannedBlock, days: number[]) {
